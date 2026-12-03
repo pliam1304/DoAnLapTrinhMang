@@ -43,3 +43,6 @@ node_modules/
 .docusaurus/
 website/build/
 .cache-loader/
+
+# Local generated artifacts
+/project-graph.html

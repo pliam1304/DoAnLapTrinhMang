@@ -56,6 +56,12 @@ const sidebars: SidebarsConfig = {
         'nhat-ky-va-minh-chung/nhat-ky-su-co-va-sua-loi',
       ],
     },
+    {
+      type: 'category',
+      label: 'Phần IV: Bàn Giao Kỹ Thuật',
+      collapsed: false,
+      items: ['ban-giao/ban-giao-ky-thuat'],
+    },
   ],
 };
 

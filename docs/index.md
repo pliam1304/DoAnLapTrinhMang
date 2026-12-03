@@ -43,6 +43,9 @@ Tổng hợp ma trận đối chiếu mức độ hoàn thiện giữa các tín
 ### Phần III: Minh Chứng & Nhật Ký Kỹ Thuật (Engineering Audit Trail)
 Ghi nhận nguyên trạng lịch sử Git Commits từ kho lưu trữ `pliam1304/DoAnLapTrinhMang`, các quyết định thiết kế kiến trúc quan trọng (Architecture Decision Records - ADR) và các sự cố mạng/hệ điều hành thực tế đã phân tích, xử lý trong quá trình phát triển (macOS `SO_REUSEPORT`, `No route to host` khi Broadcast, khung hình khởi tạo ban đầu, khóa an toàn `.env` & MSBuild sandbox).
 
+### Phần IV: Bàn Giao Kỹ Thuật (Technical Handover)
+Tài liệu dành cho người **tiếp nhận mã nguồn để tiếp tục phát triển**. Mô tả kiến trúc thực tế đang vận hành, bản đồ trách nhiệm từng tệp, vòng đời trạng thái và các điểm ghi đồng thời, danh sách lỗ hổng bảo mật đã biết kèm vị trí dòng mã, nợ kỹ thuật xếp hạng `P0`–`P2`, cùng lộ trình tối ưu 5 giai đoạn (an toàn → kiến trúc → hiệu năng → hoàn thiện F03/F04 → F08).
+
 ---
 
 ## 3. Bản Đồ Tra Cứu Tài Liệu
@@ -63,3 +66,4 @@ Ghi nhận nguyên trạng lịch sử Git Commits từ kho lưu trữ `pliam130
 | **[Lịch sử Git Commits](03-nhat-ky-va-minh-chung/01-lich-su-commit-github.md)** | Trích xuất các commit thực tế trên nhánh `main` của repository | Minh chứng quá trình phát triển |
 | **[Quyết định Kỹ thuật (ADR)](03-nhat-ky-va-minh-chung/02-nhat-ky-quyet-dinh-ky-thuat.md)** | 6 quyết định kiến trúc cốt lõi (TCP Reverse Connect, Framing, Pure C# JPEG/QR) | Năng lực phân tích đánh đổi |
 | **[Nhật ký Sự cố & Sửa lỗi](03-nhat-ky-va-minh-chung/03-nhat-ky-su-co-va-sua-loi.md)** | Root Cause Analysis cho các lỗi macOS Broadcast, HTTP 404 frame đầu, Build Sandbox | Kinh nghiệm gỡ lỗi mạng thực chiến |
+| **[Bàn giao Kỹ thuật](04-ban-giao/01-ban-giao-ky-thuat.md)** | Trạng thái đo được, bản đồ tệp, lỗ hổng bảo mật, nợ kỹ thuật `P0`–`P2`, lộ trình tối ưu 5 giai đoạn | Khả năng chuyển giao & duy trì dài hạn |
