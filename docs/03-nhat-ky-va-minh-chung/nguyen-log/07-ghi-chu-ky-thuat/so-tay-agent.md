@@ -34,15 +34,24 @@ title: Sổ tay bàn giao và kinh nghiệm cho agent
 - Test loopback phải bind `IPAddress.Loopback`; `TcpControlServer` có tham số `bindAddress` (mặc định `Any`) để không mở cổng ra LAN khi test. Fixture dùng `tcpPort: 0` + `BoundPort`, không probe-rồi-đóng.
 - **Danh tính phiên bất biến:** `ClientSession` từ chối và đóng phiên khi có handshake thứ hai (cùng hoặc khác `ClientId`). Không được gán lại `ClientId`, vì `OnSessionClosed` chỉ gỡ được một ID.
 - Quan sát chưa rõ nguyên nhân: sau khi `cp` hoàn nguyên file, `dotnet test` có lần báo fail đúng như mutation vừa gỡ; build `--no-incremental` rồi chạy lại thì hết. **Giả thuyết** là MSBuild dùng lại binary cũ, chưa có log compiler/timestamp chứng minh — cứ build lại không tăng dần trước khi kết luận.
-- Handshake gate, ACK theo phiên và deadline handshake **chưa** làm (P1b).
+- Deadline handshake, giới hạn phiên chưa xác thực, command ledger và TLS **chưa** làm (P2/P3).
 - Chưa chạy build website Docusaurus/MDX (`website/` đọc `../docs`).
 
+### Sau P1b (WB-03, commit `4829a84`)
+
+- Cổng handshake nằm ngay trong `ReceiveLoopAsync`: `ClientId is null` → mọi gói phải qua `TryAcceptHandshakeAsync`; sai loại/JSON/rỗng/HMAC → đóng phiên, không chạm registry hay bộ đếm.
+- Thứ tự kiểm tra cố ý: loại gói → JSON → `ClientId` → HMAC. Test handshake rỗng phải kèm HMAC hợp lệ, nếu không nó bị chặn ở nhánh HMAC và không chứng minh được nhánh `ClientId`.
+- ACK so khớp `ClientId` bằng `OrdinalIgnoreCase` cho khớp `ConcurrentDictionary` của registry; ACK sai bị chặn trước `UpdateAckState`/`RecordAlertAck`.
+- ACK sai ID **không** đóng phiên (tránh vòng reconnect do lỗi Agent); chỉ log và bỏ qua.
+- Test dùng `[ModuleInitializer]` đặt `NEGA_CLUSTER_KEY` trước khi `NegaRuntimeConfig.Current` nạp lần đầu — nhờ vậy kiểm tra HMAC không phụ thuộc `.env`, và không được đổi thứ tự này.
+- Chưa có deadline handshake hay giới hạn phiên chưa xác thực: kết nối "câm" vẫn giữ socket tới khi server dừng.
 
 ## Trạng thái bàn giao
 
 - WB-01: khảo sát xong, Codex kiểm chứng những điểm chính và viết kế hoạch.
-- WB-02 / P0 + P1a: đã qua review vòng 1 (Codex kết luận **chưa đóng**, nêu R1/R2/R3) và đã sửa trong WB-02R; hiện **chờ review vòng 2**. Branch `codex/nguyen-network-hardening`; commit `2b2fdf8` (code + test vòng 1), `0aba3c5` (docs vòng 1), `9da59bd` (sửa R1/R2 + test). Test 41/41 pass trên loopback macOS; chưa chạy Windows, chưa chạy 30 phiên, chưa build website.
-- Việc tiếp theo (chưa làm): P1b — handshake gate, ACK ràng buộc phiên, deadline handshake, giới hạn phiên chưa xác thực. Chỉ bắt đầu sau khi P1a được duyệt.
+- WB-02 / P0 + P1a: **đã được Codex chấp nhận** tại `fa08ab7` (chạy độc lập 41/41 pass). Branch `codex/nguyen-network-hardening`; commit `2b2fdf8` (code + test vòng 1), `0aba3c5` (docs vòng 1), `9da59bd` (sửa R1/R2 + test), `b1a73d5` (docs R).
+- WB-03 / P1b: xong phần triển khai, **chờ Codex review**. Commit `4829a84` (code + test) + commit tài liệu riêng. Test 51/51 pass trên loopback macOS; chưa chạy Windows, chưa chạy 30 phiên, chưa build website.
+- Việc tiếp theo (chưa làm): P2 — deadline handshake, giới hạn số phiên chưa xác thực, command ledger/`CommandId`, phát lệnh độc lập có deadline, heartbeat/reconnect. Chỉ bắt đầu sau khi P1b được duyệt.
 - Thay đổi có sẵn cần giữ: nhật ký `01-tien-trinh/nhat-ky-lam-viec.md`, `docs/index.md`, thư mục tài liệu hướng phát triển và `.workbuddy-ai/memory/2026-12-06.md`. Kiểm tra lại status vì danh sách có thể đổi.
 
 ## Mẫu ghi sau mỗi lượt
