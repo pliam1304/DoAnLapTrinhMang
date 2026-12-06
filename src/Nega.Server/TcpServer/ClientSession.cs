@@ -11,17 +11,20 @@ namespace Nega.Server.TcpServer;
 /// Quản lý phiên kết nối TCP song công (Full-Duplex) với một máy trạm cụ thể tại Nega Server.
 /// - Luồng Đọc (ReceiveLoop): Giải mã khung nhị phân PacketFramer (0x01 HANDSHAKE, 0x02 SCREEN_FRAME, 0x07 ACK, 0x08 PONG).
 /// - Luồng Ghi (SendPacketAsync): Đồng bộ hóa bằng SemaphoreSlim để tránh trộn byte giữa gói Ping và gói lệnh điều khiển.
+/// Vòng đời: mọi nhánh kết thúc (EOF, lỗi, cancel) đều đóng socket, chờ hai vòng lặp dừng rồi mới báo phiên đã đóng.
 /// </summary>
 public sealed class ClientSession : IAsyncDisposable
 {
     private readonly System.Net.Sockets.TcpClient _tcpClient;
     private readonly WorkstationRegistry _registry;
     private readonly TelemetryService _telemetry;
-    private readonly Action<string, ClientSession> _onHandshakeRegistered;
-    private readonly Action<string> _onDisconnected;
+    private readonly Func<HandshakePayload, ClientSession, Task> _onHandshake;
+    private readonly Action<ClientSession> _onClosed;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
 
     private NetworkStream? _stream;
+    private int _closed;
+
     public string? ClientId { get; private set; }
     public string RemoteIp { get; }
 
@@ -29,27 +32,31 @@ public sealed class ClientSession : IAsyncDisposable
         System.Net.Sockets.TcpClient tcpClient,
         WorkstationRegistry registry,
         TelemetryService telemetry,
-        Action<string, ClientSession> onHandshakeRegistered,
-        Action<string> onDisconnected)
+        Func<HandshakePayload, ClientSession, Task> onHandshake,
+        Action<ClientSession> onClosed)
     {
         _tcpClient = tcpClient;
         _tcpClient.NoDelay = true;
         _registry = registry;
         _telemetry = telemetry;
-        _onHandshakeRegistered = onHandshakeRegistered;
-        _onDisconnected = onDisconnected;
+        _onHandshake = onHandshake;
+        _onClosed = onClosed;
         RemoteIp = (_tcpClient.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "127.0.0.1";
     }
 
     public async Task RunSessionAsync(CancellationToken ct)
     {
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task? readTask = null;
+        Task? pingTask = null;
+
         try
         {
             _stream = _tcpClient.GetStream();
-            Task readTask = ReceiveLoopAsync(_stream, linkedCts.Token);
-            Task pingTask = PingLoopAsync(linkedCts.Token);
+            readTask = ReceiveLoopAsync(_stream, linkedCts.Token);
+            pingTask = PingLoopAsync(linkedCts.Token);
 
+            // Vòng nào kết thúc trước cũng kết thúc phiên; vòng còn lại được cancel và chờ ở finally.
             await Task.WhenAny(readTask, pingTask).ConfigureAwait(false);
         }
         catch
@@ -59,18 +66,58 @@ public sealed class ClientSession : IAsyncDisposable
         finally
         {
             linkedCts.Cancel();
-            if (!string.IsNullOrEmpty(ClientId))
+            Close(); // đóng socket trước để bỏ chặn read/write đang chờ
+
+            if (readTask is not null && pingTask is not null)
             {
-                _registry.MarkTcpDisconnected(ClientId);
-                _onDisconnected(ClientId);
+                try
+                {
+                    await Task.WhenAll(readTask, pingTask).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Hai vòng lặp chỉ thoát bằng cancel hoặc socket đã đóng; đã quan sát exception tại đây.
+                }
             }
+
+            _onClosed(this);
+        }
+    }
+
+    /// <summary>
+    /// Đóng socket của phiên. Idempotent: gọi được từ server khi thay phiên/dừng server và từ chính phiên.
+    /// </summary>
+    public void Close()
+    {
+        if (Interlocked.Exchange(ref _closed, 1) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            // Shutdown đánh thức read đang chờ trên mọi nền tảng trước khi dispose.
+            _tcpClient.Client.Shutdown(SocketShutdown.Both);
+        }
+        catch
+        {
+            // Socket đã đóng hoặc chưa kết nối
+        }
+
+        try
+        {
+            _tcpClient.Close();
+        }
+        catch
+        {
+            // Ignore
         }
     }
 
     public async Task<bool> SendPacketAsync(PacketEnvelope envelope, CancellationToken ct = default)
     {
         NetworkStream? stream = _stream;
-        if (stream is null || !_tcpClient.Connected)
+        if (stream is null || Volatile.Read(ref _closed) != 0)
         {
             return false;
         }
@@ -116,9 +163,8 @@ public sealed class ClientSession : IAsyncDisposable
                         }
 
                         ClientId = hs.ClientId;
-                        WorkstationState state = _registry.UpsertFromTcpHandshake(hs, RemoteIp);
-                        _onHandshakeRegistered(hs.ClientId, this);
-                        _telemetry.AddLog("TCP", $"Kết nối TCP thành công: {state.Hostname} ({state.IpAddress})");
+                        // Server đăng ký phiên và cập nhật registry trong cùng một mục; chờ tại đây để phiên cũ kịp đóng.
+                        await _onHandshake(hs, this).ConfigureAwait(false);
                     }
                     break;
                 }
@@ -182,15 +228,7 @@ public sealed class ClientSession : IAsyncDisposable
 
     public ValueTask DisposeAsync()
     {
-        try
-        {
-            _tcpClient.Close();
-            _tcpClient.Dispose();
-        }
-        catch
-        {
-            // Ignore
-        }
+        Close();
         return ValueTask.CompletedTask;
     }
 }

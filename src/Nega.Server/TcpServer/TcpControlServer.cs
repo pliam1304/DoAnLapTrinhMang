@@ -23,21 +23,28 @@ public sealed class TcpControlServer : BackgroundService
     private readonly WorkstationRegistry _registry;
     private readonly TelemetryService _telemetry;
     private readonly int _tcpPort;
+    private readonly IPAddress _bindAddress;
+
+    // Chỉ một phiên hiện hành cho mỗi ClientId; _sessionGate giữ dictionary phiên và trạng thái registry luôn khớp nhau.
     private readonly ConcurrentDictionary<string, ClientSession> _sessions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<ClientSession, Task> _runningSessions = new();
+    private readonly object _sessionGate = new();
 
     public TcpControlServer(
         WorkstationRegistry registry,
         TelemetryService telemetry,
-        int tcpPort = ProtocolConstants.DefaultTcpControlPort)
+        int tcpPort = ProtocolConstants.DefaultTcpControlPort,
+        IPAddress? bindAddress = null)
     {
         _registry = registry;
         _telemetry = telemetry;
         _tcpPort = tcpPort;
+        _bindAddress = bindAddress ?? IPAddress.Any;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var listener = new TcpListener(IPAddress.Any, _tcpPort);
+        var listener = new TcpListener(_bindAddress, _tcpPort);
         listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
         listener.Start();
 
@@ -52,10 +59,17 @@ public sealed class TcpControlServer : BackgroundService
                     tcpClient,
                     _registry,
                     _telemetry,
-                    RegisterClientSession,
-                    UnregisterClientSession);
+                    RegisterClientSessionAsync,
+                    OnSessionClosed);
 
-                _ = Task.Run(() => session.RunSessionAsync(stoppingToken), stoppingToken);
+                // Theo dõi cả phiên chưa handshake để dừng server không bỏ sót socket nào.
+                Task run = session.RunSessionAsync(stoppingToken);
+                _runningSessions[session] = run;
+                if (run.IsCompleted)
+                {
+                    // Phiên lỗi ngay trước khi kịp theo dõi thì tự gỡ ở OnSessionClosed, không để lại mục rác.
+                    _runningSessions.TryRemove(session, out _);
+                }
             }
         }
         catch (OperationCanceledException)
@@ -65,22 +79,94 @@ public sealed class TcpControlServer : BackgroundService
         finally
         {
             listener.Stop();
-            foreach (var session in _sessions.Values)
+
+            KeyValuePair<ClientSession, Task>[] open = _runningSessions.ToArray();
+            foreach (var pair in open)
             {
-                await session.DisposeAsync().ConfigureAwait(false);
+                pair.Key.Close();
+            }
+
+            foreach (var pair in open)
+            {
+                try
+                {
+                    await pair.Value.ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Phiên đã được đóng; exception của vòng đọc/ghi không còn giá trị xử lý ở đây.
+                }
             }
         }
     }
 
-    private void RegisterClientSession(string clientId, ClientSession session)
+    /// <summary>
+    /// Đăng ký phiên hiện hành cho ClientId. Phiên cũ cùng ClientId bị đóng và chờ kết thúc
+    /// để không còn task/socket nào của phiên cũ chạm vào trạng thái của phiên mới.
+    /// </summary>
+    private async Task RegisterClientSessionAsync(HandshakePayload hs, ClientSession session)
     {
-        _sessions[clientId] = session;
+        ClientSession? replaced;
+        WorkstationState state;
+
+        // OnWorkstationUpdated chạy trong lock này; handler không được gọi lại đăng ký/hủy phiên.
+        lock (_sessionGate)
+        {
+            _sessions.TryGetValue(hs.ClientId, out replaced);
+            _sessions[hs.ClientId] = session;
+            state = _registry.UpsertFromTcpHandshake(hs, session.RemoteIp);
+        }
+
+        _telemetry.AddLog("TCP", $"Kết nối TCP thành công: {state.Hostname} ({state.IpAddress})");
+
+        if (replaced is not null && !ReferenceEquals(replaced, session))
+        {
+            _telemetry.AddLog("TCP", $"Phiên TCP cũ của {hs.ClientId} bị thay thế, đã đóng kết nối cũ");
+            replaced.Close();
+
+            if (_runningSessions.TryGetValue(replaced, out Task? oldRun))
+            {
+                try
+                {
+                    await oldRun.ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Phiên cũ đã đóng; lỗi của nó không ảnh hưởng phiên mới.
+                }
+            }
+        }
     }
 
-    private void UnregisterClientSession(string clientId)
+    /// <summary>
+    /// Gỡ phiên khỏi danh sách chạy. Chỉ phiên đang là hiện hành của ClientId mới được đánh dấu ngắt,
+    /// nên phiên cũ đóng muộn không xóa nhầm phiên mới.
+    /// </summary>
+    private void OnSessionClosed(ClientSession session)
     {
-        _sessions.TryRemove(clientId, out _);
-        _telemetry.AddLog("TCP", $"Máy trạm {clientId} đã ngắt kết nối TCP");
+        _runningSessions.TryRemove(session, out _);
+
+        string? clientId = session.ClientId;
+        if (string.IsNullOrEmpty(clientId))
+        {
+            return;
+        }
+
+        bool removed = false;
+        lock (_sessionGate)
+        {
+            if (_sessions.TryGetValue(clientId, out ClientSession? current) && ReferenceEquals(current, session))
+            {
+                _sessions.TryRemove(clientId, out _);
+                _registry.MarkTcpDisconnected(clientId);
+                removed = true;
+            }
+        }
+
+        if (removed)
+        {
+            _telemetry.AddLog("TCP", $"Máy trạm {clientId} đã ngắt kết nối TCP");
+        }
     }
 
     /// <summary>
