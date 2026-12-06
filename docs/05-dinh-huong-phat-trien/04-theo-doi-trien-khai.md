@@ -11,7 +11,7 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 | Phase | Đầu ra | Cổng hoàn thành | Trạng thái |
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
-| P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b xong — **CHỜ REVIEW** (`4829a84`, 51/51 pass, loopback macOS) |
+| P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b xong, đã xử lý R1 casing — **CHỜ REVIEW vòng 2** (`4829a84` + WB-03R, 53/53 pass, loopback macOS) |
 | P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | Chưa làm |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
@@ -56,3 +56,11 @@ Cổng handshake (gói đầu phải là Handshake hợp lệ, sai thì đóng p
 ## Gói tiếp theo WB-03 / P1b
 
 Codex chấp nhận P1a sau review `9da59bd` và 41/41 test pass tại HEAD `b1a73d5`. Gói WB-03 chỉ làm handshake gate (gói đầu phải là handshake hợp lệ) và ACK đúng ClientId của phiên. Test loopback: ACK/frame/PONG trước handshake, handshake sai/rỗng, ACK giả ID khác và ACK hợp lệ. Chưa làm command ledger/retry, TLS, heartbeat hay OS. Deadline handshake và giới hạn kết nối tách gói tiếp theo; chưa tuyên bố an toàn triển khai chỉ nhờ gate này.
+
+## Review WB-03
+
+Codex: 51 test hiện có pass; regression mới `AlertAck_CaseVariantsFromSameSession_CountOnce` fail Expected 1 / Actual 2. Gate so ID không phân biệt hoa/thường nhưng telemetry đếm có phân biệt. P1b chưa đóng; WB-03R sửa tính nhất quán identity. Xem `nguyen-log/04-kiem-thu/2026-12-06-review-wb-03.md`.
+
+## WB-03R — xử lý review vòng 2 (06/12/2026)
+
+Chuẩn hóa `ack.ClientId` theo `ClientSession.ClientId` trước khi chuyển sang registry/telemetry, và đổi `AlertBroadcastRecord.AcknowledgedWorkstations` sang `StringComparer.OrdinalIgnoreCase`. Thêm `AlertAck_ReconnectWithDifferentCasing_CountsOnce`; giữ nguyên test ACK giả máy khác và ACK hợp lệ. Mutation H (bỏ comparer, giữ chuẩn hóa) làm test reconnect đỏ `Expected 1, Actual 2` còn test cùng phiên vẫn xanh — hai test phủ hai mặt khác nhau. Build sạch 0 warning/0 error, 53/53 test pass (lặp 2 lần, 264 ms và 290 ms). Trạng thái: **chờ review vòng 2**, chưa chuyển P2. Giới hạn giữ nguyên: chưa command ledger, deadline handshake, giới hạn phiên chưa xác thực, TLS/heartbeat, chưa chạy Windows/30 máy/website.

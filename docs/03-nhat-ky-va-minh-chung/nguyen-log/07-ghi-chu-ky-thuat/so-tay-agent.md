@@ -46,11 +46,19 @@ title: Sổ tay bàn giao và kinh nghiệm cho agent
 - Test dùng `[ModuleInitializer]` đặt `NEGA_CLUSTER_KEY` trước khi `NegaRuntimeConfig.Current` nạp lần đầu — nhờ vậy kiểm tra HMAC không phụ thuộc `.env`, và không được đổi thứ tự này.
 - Chưa có deadline handshake hay giới hạn phiên chưa xác thực: kết nối "câm" vẫn giữ socket tới khi server dừng.
 
+### Sau WB-03R (chuẩn hóa danh tính downstream)
+
+- Gate ACK so `OrdinalIgnoreCase` **không** đủ: nơi đếm phải cùng quy tắc. `TelemetryService.AcknowledgedWorkstations` nay dùng `StringComparer.OrdinalIgnoreCase`, khớp `WorkstationRegistry`.
+- Trước khi chuyển ACK sang registry/telemetry, `ClientSession` ghi đè `ack.ClientId = ClientId!` — downstream chỉ thấy ClientId chuẩn của phiên, không thấy casing Agent gửi.
+- Hai lớp sửa bù nhau: chuẩn hóa theo phiên xử lý cùng phiên; comparer xử lý reconnect đổi casing (vì `ClientSession.ClientId` mới là chuỗi khác). Mutation chỉ tắt một lớp sẽ đỏ đúng một test.
+- Khi mutation test: nhớ phục hồi file và `grep` sạch dấu mutation trước khi build, nếu không kết quả 53/53 là của bản đã sửa dở.
+
 ## Trạng thái bàn giao
 
 - WB-01: khảo sát xong, Codex kiểm chứng những điểm chính và viết kế hoạch.
 - WB-02 / P0 + P1a: **đã được Codex chấp nhận** tại `fa08ab7` (chạy độc lập 41/41 pass). Branch `codex/nguyen-network-hardening`; commit `2b2fdf8` (code + test vòng 1), `0aba3c5` (docs vòng 1), `9da59bd` (sửa R1/R2 + test), `b1a73d5` (docs R).
 - WB-03 / P1b: xong phần triển khai, **chờ Codex review**. Commit `4829a84` (code + test) + commit tài liệu riêng. Test 51/51 pass trên loopback macOS; chưa chạy Windows, chưa chạy 30 phiên, chưa build website.
+- WB-03R: đã xử lý R1 (casing), **chờ review vòng 2**. 53/53 pass sau khi phục hồi mutation; chưa chuyển P2.
 - Việc tiếp theo (chưa làm): P2 — deadline handshake, giới hạn số phiên chưa xác thực, command ledger/`CommandId`, phát lệnh độc lập có deadline, heartbeat/reconnect. Chỉ bắt đầu sau khi P1b được duyệt.
 - Thay đổi có sẵn cần giữ: nhật ký `01-tien-trinh/nhat-ky-lam-viec.md`, `docs/index.md`, thư mục tài liệu hướng phát triển và `.workbuddy-ai/memory/2026-12-06.md`. Kiểm tra lại status vì danh sách có thể đổi.
 
@@ -67,3 +75,9 @@ Codex đã tái hiện handshake lần hai đổi ClientId để lại identity 
 ## WB-02R đã review
 
 Codex chạy độc lập tại `b1a73d5`: 41/41 pass, exit 0. Chấp nhận P0/P1a trong phạm vi loopback macOS. Danh tính không đổi sau handshake; fixture bind port 0 trực tiếp. WB-03 sẽ xử lý handshake gate/ACK đúng ClientId, chưa có command ledger hoặc deadline handshake. Không dùng kết quả này để tuyên bố sẵn sàng 30 máy thật.
+
+## Review WB-03
+
+Codex: 51 test hiện có pass; regression mới `AlertAck_CaseVariantsFromSameSession_CountOnce` fail Expected 1 / Actual 2. Gate so ID không phân biệt hoa/thường nhưng telemetry đếm có phân biệt. P1b chưa đóng; WB-03R sửa tính nhất quán identity. Xem `nguyen-log/04-kiem-thu/2026-12-06-review-wb-03.md`.
+
+**Đã xử lý trong WB-03R:** chuẩn hóa `ack.ClientId` theo `ClientSession.ClientId` trước khi chuyển downstream, và đổi `AcknowledgedWorkstations` sang `OrdinalIgnoreCase`. Test của Codex nay xanh; thêm regression reconnect khác casing; mutation H (bỏ comparer) làm đúng test reconnect đỏ `Expected 1, Actual 2` trong khi test cùng phiên vẫn xanh. Toàn bộ 53/53 pass. P1b **vẫn chờ review vòng 2**, không tự đóng.
