@@ -54,3 +54,7 @@ title: Sổ tay bàn giao và kinh nghiệm cho agent
 Codex đã tái hiện handshake lần hai đổi ClientId để lại identity TCP-connected sau khi socket đóng (38 pass, 1 regression mới fail). Danh tính phiên phải bất biến; callback theo instance chưa đủ nếu ClientId có thể đổi. Xem báo cáo `04-kiem-thu/2026-12-06-review-wb-02.md`; test đỏ đang chờ WB-02R sửa. Chưa đóng P1a.
 
 **Đã xử lý trong WB-02R:** handshake lặp (cùng/khác ID) bị từ chối và đóng phiên; test đỏ của Codex nay xanh; thêm 2 regression; fixture chuyển sang `tcpPort: 0` + `BoundPort`. Toàn bộ 41/41 pass. P1a **vẫn chờ review**, không tự đóng.
+
+## WB-02R đã review
+
+Codex chạy độc lập tại `b1a73d5`: 41/41 pass, exit 0. Chấp nhận P0/P1a trong phạm vi loopback macOS. Danh tính không đổi sau handshake; fixture bind port 0 trực tiếp. WB-03 sẽ xử lý handshake gate/ACK đúng ClientId, chưa có command ledger hoặc deadline handshake. Không dùng kết quả này để tuyên bố sẵn sàng 30 máy thật.

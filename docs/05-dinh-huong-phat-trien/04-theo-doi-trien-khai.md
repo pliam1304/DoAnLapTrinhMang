@@ -10,8 +10,8 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 
 | Phase | Đầu ra | Cổng hoàn thành | Trạng thái |
 |---|---|---|---|
-| P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Xong — chờ review (baseline 34/34, branch `codex/nguyen-network-hardening`) |
-| P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a — review vòng 1 **chưa đóng**; đã sửa R1–R3 (`9da59bd`), 41/41 pass, **CHỜ REVIEW vòng 2**. P1b chưa làm |
+| P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
+| P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập 41/41 pass; P1b chuẩn bị giao WB-03 |
 | P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | Chưa làm |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
@@ -48,3 +48,7 @@ OS đích và quyền thao tác máy thật cần chốt trước P4. Không th�
 06/12/2026: 38 test hiện có pass nhưng regression bổ sung handshake đổi ClientId fail (1/39). P1a cần bổ sung trước khi đóng; xem `nguyen-log/04-kiem-thu/2026-12-06-review-wb-02.md`. WB-02R xử lý định danh bất biến, kiểm thử và hiệu chỉnh hồ sơ; chưa chuyển phase.
 
 06/12/2026 (WB-02R): R1 sửa bằng quy tắc danh tính bất biến — handshake lặp cùng/khác ID bị từ chối và đóng phiên; R2 chuyển fixture sang `tcpPort: 0` + `BoundPort`; R3 đổi kết luận MSBuild thành quan sát + giả thuyết, ghi rõ chưa build website. Commit `9da59bd`, 41/41 test pass. Trạng thái: **chờ review vòng 2**, chưa đóng P1a, chưa chuyển P1b/P2.
+
+## Gói tiếp theo WB-03 / P1b
+
+Codex chấp nhận P1a sau review `9da59bd` và 41/41 test pass tại HEAD `b1a73d5`. Gói WB-03 chỉ làm handshake gate (gói đầu phải là handshake hợp lệ) và ACK đúng ClientId của phiên. Test loopback: ACK/frame/PONG trước handshake, handshake sai/rỗng, ACK giả ID khác và ACK hợp lệ. Chưa làm command ledger/retry, TLS, heartbeat hay OS. Deadline handshake và giới hạn kết nối tách gói tiếp theo; chưa tuyên bố an toàn triển khai chỉ nhờ gate này.
