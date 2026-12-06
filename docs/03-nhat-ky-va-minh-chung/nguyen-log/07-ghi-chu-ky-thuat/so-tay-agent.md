@@ -31,18 +31,26 @@ title: Sổ tay bàn giao và kinh nghiệm cho agent
 - Danh tính phiên = **instance** `ClientSession`, không phải `ClientId`. `TcpControlServer._sessionGate` bọc đồng thời đổi `_sessions` và `UpsertFromTcpHandshake`; `OnSessionClosed` chỉ xóa/đánh dấu ngắt khi `ReferenceEquals` với phiên hiện hành.
 - `_runningSessions` theo dõi cả kết nối chưa handshake, cần cho đường dừng server.
 - Dừng server đóng phiên theo **hai** đường: cancel `stoppingToken` (mọi phiên) và `Close()` tường minh. Vì vậy test dừng server không phân biệt được hai đường này.
-- Test loopback phải bind `IPAddress.Loopback`; `TcpControlServer` có tham số `bindAddress` (mặc định `Any`) để không mở cổng ra LAN khi test.
-- Sau khi hoàn nguyên file từ bản sao lưu, `dotnet test` có thể dùng binary cũ và báo sai — phải `dotnet build --no-incremental` trước khi kết luận.
+- Test loopback phải bind `IPAddress.Loopback`; `TcpControlServer` có tham số `bindAddress` (mặc định `Any`) để không mở cổng ra LAN khi test. Fixture dùng `tcpPort: 0` + `BoundPort`, không probe-rồi-đóng.
+- **Danh tính phiên bất biến:** `ClientSession` từ chối và đóng phiên khi có handshake thứ hai (cùng hoặc khác `ClientId`). Không được gán lại `ClientId`, vì `OnSessionClosed` chỉ gỡ được một ID.
+- Quan sát chưa rõ nguyên nhân: sau khi `cp` hoàn nguyên file, `dotnet test` có lần báo fail đúng như mutation vừa gỡ; build `--no-incremental` rồi chạy lại thì hết. **Giả thuyết** là MSBuild dùng lại binary cũ, chưa có log compiler/timestamp chứng minh — cứ build lại không tăng dần trước khi kết luận.
 - Handshake gate, ACK theo phiên và deadline handshake **chưa** làm (P1b).
+- Chưa chạy build website Docusaurus/MDX (`website/` đọc `../docs`).
 
 
 ## Trạng thái bàn giao
 
 - WB-01: khảo sát xong, Codex kiểm chứng những điểm chính và viết kế hoạch.
-- WB-02 / P0 + P1a: xong phần triển khai, **chờ Codex review**. Branch `codex/nguyen-network-hardening`, commit `2b2fdf8` (code + test), commit tài liệu riêng cùng đợt. Test 38/38 pass trên loopback macOS; chưa chạy Windows, chưa chạy 30 phiên.
+- WB-02 / P0 + P1a: đã qua review vòng 1 (Codex kết luận **chưa đóng**, nêu R1/R2/R3) và đã sửa trong WB-02R; hiện **chờ review vòng 2**. Branch `codex/nguyen-network-hardening`; commit `2b2fdf8` (code + test vòng 1), `0aba3c5` (docs vòng 1), `9da59bd` (sửa R1/R2 + test). Test 41/41 pass trên loopback macOS; chưa chạy Windows, chưa chạy 30 phiên, chưa build website.
 - Việc tiếp theo (chưa làm): P1b — handshake gate, ACK ràng buộc phiên, deadline handshake, giới hạn phiên chưa xác thực. Chỉ bắt đầu sau khi P1a được duyệt.
 - Thay đổi có sẵn cần giữ: nhật ký `01-tien-trinh/nhat-ky-lam-viec.md`, `docs/index.md`, thư mục tài liệu hướng phát triển và `.workbuddy-ai/memory/2026-12-06.md`. Kiểm tra lại status vì danh sách có thể đổi.
 
 ## Mẫu ghi sau mỗi lượt
 
 `Task / ngày / branch + base SHA → vấn đề → thay đổi → lệnh test + kết quả → commit → bài học đã chứng minh → việc tiếp theo hoặc điều chưa kiểm chứng`.
+
+## Review WB-02 — cần nhớ
+
+Codex đã tái hiện handshake lần hai đổi ClientId để lại identity TCP-connected sau khi socket đóng (38 pass, 1 regression mới fail). Danh tính phiên phải bất biến; callback theo instance chưa đủ nếu ClientId có thể đổi. Xem báo cáo `04-kiem-thu/2026-12-06-review-wb-02.md`; test đỏ đang chờ WB-02R sửa. Chưa đóng P1a.
+
+**Đã xử lý trong WB-02R:** handshake lặp (cùng/khác ID) bị từ chối và đóng phiên; test đỏ của Codex nay xanh; thêm 2 regression; fixture chuyển sang `tcpPort: 0` + `BoundPort`. Toàn bộ 41/41 pass. P1a **vẫn chờ review**, không tự đóng.
