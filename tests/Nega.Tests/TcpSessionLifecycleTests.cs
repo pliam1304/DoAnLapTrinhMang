@@ -525,6 +525,99 @@ public sealed class TcpSessionLifecycleTests
         }
     }
 
+    [Fact]
+    public async Task AlertAck_CaseVariantsFromSameSession_CountOnce()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("case-client");
+            await WaitUntilAsync(() => registry.GetById("case-client")?.IsTcpConnected == true,
+                "session not registered");
+            telemetry.RegisterAlertBroadcast(new EmergencyAlertPayload
+                { AlertId = "case-alert", Title = "Test", Message = "Test" }, 1);
+            foreach (string id in new[] { "case-client", "CASE-CLIENT" })
+            {
+                await peer.SendJsonAsync(PacketType.Ack, new AckResponsePayload
+                {
+                    ClientId = id, CommandId = "case-alert", CommandType = "ALERT_READ",
+                    Hostname = "TEST-PC", Success = true
+                });
+            }
+            await peer.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 4242);
+            await WaitUntilAsync(() => registry.GetById("case-client")?.PingMs >= 4242,
+                "ACK barrier not reached");
+            object summary = Assert.Single(telemetry.GetAlertSummaries());
+            int count = (int)summary.GetType().GetProperty("AckCount")!.GetValue(summary)!;
+            Assert.Equal(1, count);
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task AlertAck_ReconnectWithDifferentCasing_CountsOnce()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            telemetry.RegisterAlertBroadcast(new EmergencyAlertPayload
+                { AlertId = "reconn-alert", Title = "Test", Message = "Test" }, 1);
+
+            await using (Peer first = await Peer.ConnectAsync(port))
+            {
+                await first.SendHandshakeAsync("reconn-client");
+                await WaitUntilAsync(
+                    () => registry.GetById("reconn-client")?.IsTcpConnected == true,
+                    "phiên đầu chưa đăng ký");
+                await first.SendJsonAsync(PacketType.Ack, new AckResponsePayload
+                {
+                    ClientId = "reconn-client", CommandId = "reconn-alert", CommandType = "ALERT_READ", Hostname = "TEST-PC"
+                });
+                await first.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 4242);
+                await WaitUntilAsync(
+                    () => registry.GetById("reconn-client")?.PingMs >= 4242,
+                    "ACK barrier phiên đầu chưa tới");
+            }
+
+            await WaitUntilAsync(
+                () => registry.GetById("reconn-client")?.IsTcpConnected == false,
+                "phiên đầu chưa đóng");
+
+            // Kết nối lại với casing khác: cùng một máy, không được tính thành hai.
+            await using (Peer second = await Peer.ConnectAsync(port))
+            {
+                await second.SendHandshakeAsync("RECONN-CLIENT");
+                await WaitUntilAsync(
+                    () => registry.GetById("reconn-client")?.IsTcpConnected == true,
+                    "phiên sau chưa đăng ký");
+                await second.SendJsonAsync(PacketType.Ack, new AckResponsePayload
+                {
+                    ClientId = "RECONN-CLIENT", CommandId = "reconn-alert", CommandType = "ALERT_READ", Hostname = "TEST-PC"
+                });
+                await second.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 7777);
+                await WaitUntilAsync(
+                    () => registry.GetById("reconn-client")?.PingMs >= 7777,
+                    "ACK barrier phiên sau chưa tới");
+            }
+
+            object summary = Assert.Single(telemetry.GetAlertSummaries());
+            int count = (int)summary.GetType().GetProperty("AckCount")!.GetValue(summary)!;
+            Assert.Equal(1, count);
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
     private static async Task<(TcpControlServer Server, int Port)> StartServerAsync(
         WorkstationRegistry registry,
         TelemetryService telemetry)

@@ -188,6 +188,9 @@ public sealed class ClientSession : IAsyncDisposable
                         break;
                     }
 
+                    // Chuẩn hóa về ClientId của phiên để nơi tiêu thụ phía sau không tái tạo khác biệt hoa/thường.
+                    ack.ClientId = ClientId!;
+
                     _registry.UpdateAckState(ack);
                     _telemetry.RecordAlertAck(ack);
                     _telemetry.AddLog(ack.CommandType, $"[ACK] {ack.Detail}");

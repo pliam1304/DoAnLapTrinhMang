@@ -19,7 +19,7 @@ public sealed class AlertBroadcastRecord
     public string Severity { get; set; } = "urgent";
     public string SentAtText { get; set; } = DateTime.Now.ToString("HH:mm:ss");
     public int TargetCount { get; set; }
-    public ConcurrentDictionary<string, string> AcknowledgedWorkstations { get; } = new();
+    public ConcurrentDictionary<string, string> AcknowledgedWorkstations { get; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>
