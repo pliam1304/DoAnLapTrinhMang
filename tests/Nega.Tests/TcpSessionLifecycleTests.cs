@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using Nega.Common.Models;
 using Nega.Common.Protocol;
 using Nega.Common.Security;
@@ -249,6 +250,281 @@ public sealed class TcpSessionLifecycleTests
         }
     }
 
+    [Theory]
+    [InlineData(PacketType.ScreenFrame)]
+    [InlineData(PacketType.Ack)]
+    [InlineData(PacketType.PingPong)]
+    public async Task PacketBeforeHandshake_IsRejectedWithoutStateChange(PacketType type)
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+
+            PacketEnvelope probe = type switch
+            {
+                PacketType.Ack => PacketEnvelope.FromJson(type, new AckResponsePayload
+                {
+                    ClientId = "ghost",
+                    CommandType = "LOCK",
+                    Detail = "before-handshake"
+                }),
+                PacketType.ScreenFrame => new PacketEnvelope(type, new byte[] { 0xFF, 0xD8, 0xFF, 0xD9 }),
+                _ => PacketEnvelope.FromJson(type, new PingPongPayload { IsPong = true, SentAtUnixMs = 1 })
+            };
+
+            await peer.SendRawAsync(probe.Type, probe.Payload);
+
+            Assert.True(
+                await peer.WaitForCloseAsync(WaitTimeout),
+                $"Gói {type} trước handshake không bị đóng phiên");
+            Assert.Empty(registry.GetAllSorted());
+            Assert.Equal(0, telemetry.TcpFramesCount);
+            Assert.DoesNotContain(telemetry.GetRecentLogs(60), log => log.Category == "LOCK");
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task AckBeforeHandshake_DoesNotModifyExistingWorkstation()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        registry.UpsertFromUdpDiscovery(new UdpAnnounceMessage
+        {
+            ClientId = "seeded",
+            Hostname = "MAY-SEED",
+            IpAddress = "10.0.0.9",
+            IsSimulated = true
+        }, "10.0.0.9");
+        Assert.False(registry.GetById("seeded")!.IsLocked);
+
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendJsonAsync(PacketType.Ack, new AckResponsePayload
+            {
+                ClientId = "seeded",
+                CommandType = "LOCK",
+                Detail = "forged-before-handshake"
+            });
+
+            Assert.True(await peer.WaitForCloseAsync(WaitTimeout), "ACK trước handshake không bị đóng phiên");
+            Assert.False(registry.GetById("seeded")!.IsLocked);
+            Assert.DoesNotContain(telemetry.GetRecentLogs(60), log => log.Message.Contains("forged-before-handshake"));
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task Handshake_WithEmptyPayload_IsRejected()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendRawAsync(PacketType.Handshake, Array.Empty<byte>());
+
+            Assert.True(await peer.WaitForCloseAsync(WaitTimeout), "Handshake rỗng không bị đóng phiên");
+            Assert.Empty(registry.GetAllSorted());
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task Handshake_WithEmptyClientId_IsRejected()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            // HMAC hợp lệ cho chính ClientId rỗng, để chỉ còn kiểm tra ClientId có chặn được hay không.
+            await peer.SendHandshakeAsync("   ");
+
+            Assert.True(await peer.WaitForCloseAsync(WaitTimeout), "Handshake ClientId rỗng không bị đóng phiên");
+            Assert.Empty(registry.GetAllSorted());
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task Handshake_WithInvalidJson_IsRejected()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendRawAsync(PacketType.Handshake, Encoding.UTF8.GetBytes("{\"clientId\": "));
+
+            Assert.True(await peer.WaitForCloseAsync(WaitTimeout), "Handshake JSON lỗi không bị đóng phiên");
+            Assert.Empty(registry.GetAllSorted());
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task Handshake_WithBadAuthTag_IsRejected()
+    {
+        // Test cần cluster key khác rỗng; TestEnvironment đặt NEGA_CLUSTER_KEY trước khi config được nạp.
+        Assert.False(
+            string.IsNullOrWhiteSpace(NegaRuntimeConfig.Current.ClusterKey),
+            "Test cần NEGA_CLUSTER_KEY khác rỗng để kiểm tra HMAC");
+
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("bad-auth-id", authTag: "DEADBEEF");
+
+            Assert.True(await peer.WaitForCloseAsync(WaitTimeout), "Handshake sai HMAC không bị đóng phiên");
+            Assert.Null(registry.GetById("bad-auth-id"));
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task Ack_WithMismatchedClientId_IsRejectedBeforeSideEffects()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer a = await Peer.ConnectAsync(port);
+            await a.SendHandshakeAsync("ack-a");
+            await WaitUntilAsync(
+                () => registry.GetById("ack-a")?.IsTcpConnected == true,
+                "phiên A chưa được đăng ký");
+
+            await using Peer b = await Peer.ConnectAsync(port);
+            await b.SendHandshakeAsync("ack-b");
+            await WaitUntilAsync(
+                () => registry.GetById("ack-b")?.IsTcpConnected == true,
+                "phiên B chưa được đăng ký");
+
+            telemetry.RegisterAlertBroadcast(
+                new EmergencyAlertPayload { AlertId = "alert-1", Title = "Test", Message = "Test" },
+                2);
+
+            // A giả danh B: một ACK đổi trạng thái khóa, một ACK xác nhận thông báo.
+            await a.SendJsonAsync(PacketType.Ack, new AckResponsePayload
+            {
+                ClientId = "ack-b",
+                CommandType = "LOCK",
+                Detail = "forged-lock"
+            });
+            await a.SendJsonAsync(PacketType.Ack, new AckResponsePayload
+            {
+                ClientId = "ack-b",
+                CommandId = "alert-1",
+                CommandType = "ALERT_READ",
+                Hostname = "FAKE-HOST",
+                Detail = "forged-alert"
+            });
+
+            // Barrier: pong của A chỉ được xử lý sau hai ACK trên cùng một luồng.
+            await a.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 4242);
+            await WaitUntilAsync(
+                () => registry.GetById("ack-a")?.PingMs >= 4242,
+                "server chưa xử lý pong");
+
+            WorkstationState target = registry.GetById("ack-b")!;
+            Assert.False(target.IsLocked);
+            Assert.Equal("Sẵn sàng", target.LastAckDetail);
+            Assert.DoesNotContain(telemetry.GetRecentLogs(60), log => log.Message.Contains("forged-"));
+
+            // Không có ACK nào được ghi nhận cho thông báo (RecordAlertAck chạy cùng khối với log ở trên).
+            object summary = Assert.Single(telemetry.GetAlertSummaries());
+            int ackCount = (int)summary.GetType().GetProperty("AckCount")!.GetValue(summary)!;
+            Assert.Equal(0, ackCount);
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task ValidSession_AcceptsFrameAckAndPong()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("valid-01");
+            await WaitUntilAsync(
+                () => registry.GetById("valid-01")?.IsTcpConnected == true,
+                "phiên chưa được đăng ký");
+
+            await peer.SendRawAsync(PacketType.ScreenFrame, new byte[] { 0xFF, 0xD8, 0x11, 0x22 });
+            await peer.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 4242);
+            await WaitUntilAsync(
+                () => registry.GetById("valid-01")?.PingMs >= 4242,
+                "PONG hợp lệ không được xử lý");
+
+            await peer.SendJsonAsync(PacketType.Ack, new AckResponsePayload
+            {
+                ClientId = "valid-01",
+                CommandType = "LOCK",
+                Detail = "locked-ok"
+            });
+            await WaitUntilAsync(
+                () => registry.GetById("valid-01")!.IsLocked,
+                "ACK hợp lệ không cập nhật trạng thái khóa");
+
+            WorkstationState state = registry.GetById("valid-01")!;
+            Assert.Equal(1, state.TotalFramesReceived);
+            Assert.Equal(1, telemetry.TcpFramesCount);
+            Assert.Equal("locked-ok", state.LastAckDetail);
+
+            // So khớp ClientId theo OrdinalIgnoreCase như dictionary: khác hoa/thường vẫn hợp lệ.
+            await peer.SendJsonAsync(PacketType.Ack, new AckResponsePayload
+            {
+                ClientId = "VALID-01",
+                CommandType = "UNLOCK",
+                Detail = "unlocked-ok"
+            });
+            await WaitUntilAsync(
+                () => !registry.GetById("valid-01")!.IsLocked,
+                "ACK khác hoa/thường bị từ chối nhầm");
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
     private static async Task<(TcpControlServer Server, int Port)> StartServerAsync(
         WorkstationRegistry registry,
         TelemetryService telemetry)
@@ -306,7 +582,7 @@ public sealed class TcpSessionLifecycleTests
             return new Peer(client);
         }
 
-        public async Task SendHandshakeAsync(string clientId)
+        public async Task SendHandshakeAsync(string clientId, string? authTag = null)
         {
             long timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var payload = new HandshakePayload
@@ -318,29 +594,34 @@ public sealed class TcpSessionLifecycleTests
                 IpAddress = string.Empty,
                 IsSimulated = true,
                 TimestampUnixMs = timestamp,
-                AuthTag = PacketAuthHelper.ComputeTag(
+                AuthTag = authTag ?? PacketAuthHelper.ComputeTag(
                     NegaRuntimeConfig.Current.ClusterKey,
                     clientId,
                     "TEST-PC",
                     timestamp.ToString())
             };
 
-            await SendAsync(PacketType.Handshake, payload);
+            await SendJsonAsync(PacketType.Handshake, payload);
         }
 
         public Task SendPongAsync(long sentAtUnixMs)
         {
-            return SendAsync(PacketType.PingPong, new PingPongPayload
+            return SendJsonAsync(PacketType.PingPong, new PingPongPayload
             {
                 IsPong = true,
                 SentAtUnixMs = sentAtUnixMs
             });
         }
 
-        private async Task SendAsync<T>(PacketType type, T payload)
+        public async Task SendJsonAsync<T>(PacketType type, T payload)
         {
             PacketEnvelope envelope = PacketEnvelope.FromJson(type, payload);
-            await PacketFramer.WritePacketAsync(_stream, envelope.Type, envelope.Payload, _writeLock);
+            await SendRawAsync(envelope.Type, envelope.Payload);
+        }
+
+        public async Task SendRawAsync(PacketType type, byte[] payload)
+        {
+            await PacketFramer.WritePacketAsync(_stream, type, payload, _writeLock);
         }
 
         public async Task<PacketEnvelope?> ReadUntilTypeAsync(PacketType type, TimeSpan timeout)

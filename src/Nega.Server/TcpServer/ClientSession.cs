@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using Nega.Common.Models;
 using Nega.Common.Protocol;
 using Nega.Common.Security;
@@ -143,41 +144,23 @@ public sealed class ClientSession : IAsyncDisposable
                 break; // Client đóng kết nối
             }
 
+            // Cổng handshake: phiên chỉ nhận gói nghiệp vụ sau khi handshake đầu tiên hợp lệ.
+            if (ClientId is null)
+            {
+                if (!await TryAcceptHandshakeAsync(packet).ConfigureAwait(false))
+                {
+                    return;
+                }
+                continue;
+            }
+
             switch (packet.Type)
             {
                 case PacketType.Handshake:
-                {
-                    var hs = packet.DeserializeJson<HandshakePayload>();
-                    if (hs is null || string.IsNullOrWhiteSpace(hs.ClientId))
-                    {
-                        break;
-                    }
-
-                    if (ClientId is not null)
-                    {
-                        // Danh tính phiên bất biến sau handshake đầu: nhận handshake lặp sẽ để lại identity mồ côi
-                        // trong registry vì OnSessionClosed chỉ gỡ được ClientId cuối cùng.
-                        _telemetry.AddLog("TCP", $"Từ chối Handshake lặp từ {RemoteIp}: phiên đã đăng ký là {ClientId}");
-                        return;
-                    }
-
-                    if (!PacketAuthHelper.VerifyTag(
-                        NegaRuntimeConfig.Current.ClusterKey,
-                        hs.AuthTag,
-                        hs.TimestampUnixMs,
-                        hs.ClientId,
-                        hs.Hostname,
-                        hs.TimestampUnixMs.ToString()))
-                    {
-                        _telemetry.AddLog("TCP", $"Từ chối Handshake từ {RemoteIp} ({hs.Hostname}): Sai khóa xác thực NEGA_CLUSTER_KEY");
-                        return;
-                    }
-
-                    ClientId = hs.ClientId;
-                    // Server đăng ký phiên và cập nhật registry trong cùng một mục; chờ tại đây để phiên cũ kịp đóng.
-                    await _onHandshake(hs, this).ConfigureAwait(false);
-                    break;
-                }
+                    // Danh tính phiên bất biến sau handshake đầu: nhận handshake lặp sẽ để lại identity mồ côi
+                    // trong registry vì OnSessionClosed chỉ gỡ được ClientId cuối cùng.
+                    _telemetry.AddLog("TCP", $"Từ chối Handshake lặp từ {RemoteIp}: phiên đã đăng ký là {ClientId}");
+                    return;
 
                 case PacketType.ScreenFrame:
                 {
@@ -192,12 +175,22 @@ public sealed class ClientSession : IAsyncDisposable
                 case PacketType.Ack:
                 {
                     var ack = packet.DeserializeJson<AckResponsePayload>();
-                    if (ack is not null)
+                    if (ack is null)
                     {
-                        _registry.UpdateAckState(ack);
-                        _telemetry.RecordAlertAck(ack);
-                        _telemetry.AddLog(ack.CommandType, $"[ACK] {ack.Detail}");
+                        break;
                     }
+
+                    // ACK phải thuộc đúng phiên đã handshake; so khớp như dictionary (OrdinalIgnoreCase).
+                    // Từ chối trước mọi cập nhật registry/telemetry để máy này không đổi trạng thái máy khác.
+                    if (!string.Equals(ack.ClientId, ClientId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _telemetry.AddLog("TCP", $"Từ chối ACK từ {RemoteIp}: ClientId '{ack.ClientId}' không khớp phiên '{ClientId}'");
+                        break;
+                    }
+
+                    _registry.UpdateAckState(ack);
+                    _telemetry.RecordAlertAck(ack);
+                    _telemetry.AddLog(ack.CommandType, $"[ACK] {ack.Detail}");
                     break;
                 }
 
@@ -213,6 +206,53 @@ public sealed class ClientSession : IAsyncDisposable
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Cổng handshake: gói đầu tiên của phiên phải là Handshake hợp lệ (đúng loại, có ClientId, JSON đọc được,
+    /// đúng HMAC). Trả false nghĩa là phiên phải đóng; không có cập nhật registry/telemetry nghiệp vụ nào xảy ra.
+    /// </summary>
+    private async Task<bool> TryAcceptHandshakeAsync(PacketEnvelope packet)
+    {
+        if (packet.Type != PacketType.Handshake)
+        {
+            _telemetry.AddLog("TCP", $"Đóng phiên {RemoteIp}: gói đầu tiên phải là Handshake, nhận 0x{(byte)packet.Type:X2}");
+            return false;
+        }
+
+        HandshakePayload? hs;
+        try
+        {
+            hs = packet.DeserializeJson<HandshakePayload>();
+        }
+        catch (JsonException)
+        {
+            _telemetry.AddLog("TCP", $"Đóng phiên {RemoteIp}: Handshake không phải JSON hợp lệ");
+            return false;
+        }
+
+        if (hs is null || string.IsNullOrWhiteSpace(hs.ClientId))
+        {
+            _telemetry.AddLog("TCP", $"Đóng phiên {RemoteIp}: Handshake thiếu ClientId");
+            return false;
+        }
+
+        if (!PacketAuthHelper.VerifyTag(
+            NegaRuntimeConfig.Current.ClusterKey,
+            hs.AuthTag,
+            hs.TimestampUnixMs,
+            hs.ClientId,
+            hs.Hostname,
+            hs.TimestampUnixMs.ToString()))
+        {
+            _telemetry.AddLog("TCP", $"Từ chối Handshake từ {RemoteIp} ({hs.Hostname}): Sai khóa xác thực NEGA_CLUSTER_KEY");
+            return false;
+        }
+
+        ClientId = hs.ClientId;
+        // Server đăng ký phiên và cập nhật registry trong cùng một mục; chờ tại đây để phiên cũ kịp đóng.
+        await _onHandshake(hs, this).ConfigureAwait(false);
+        return true;
     }
 
     private async Task PingLoopAsync(CancellationToken ct)
