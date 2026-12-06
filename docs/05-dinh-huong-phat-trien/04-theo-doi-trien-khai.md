@@ -1,0 +1,44 @@
+---
+title: Theo dõi các phase triển khai
+---
+
+# Theo dõi triển khai — Cao Khôi Nguyên
+
+Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Người phụ trách phần công việc này: Cao Khôi Nguyên; WorkBuddy hỗ trợ đọc và triển khai, Codex giao việc và kiểm chứng. Không tự nhận phần đóng góp của thành viên khác.
+
+## Phase và cổng hoàn thành
+
+| Phase | Đầu ra | Cổng hoàn thành | Trạng thái |
+|---|---|---|---|
+| P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Xong — chờ review (baseline 34/34, branch `codex/nguyen-network-hardening`) |
+| P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a xong — **CHỜ REVIEW** (`2b2fdf8`, 38/38 pass, loopback macOS). P1b chưa làm |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | Chưa làm |
+| P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
+| P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
+| P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
+| P6 — Nghiệm thu nhóm | CI, tài liệu chức năng, cài đặt/firewall, hạn chế, bàn giao | Test tái lập, review và commit rõ ràng; không còn tuyên bố thiếu bằng chứng | Chưa làm |
+
+Test và docs đi cùng mọi phase; P6 là tổng hợp, không phải thời điểm bắt đầu test. Mỗi phase có thể chia thành nhiều lượt nhỏ. Trạng thái agent báo xong chỉ là **chờ review**, chưa mặc định hoàn thành.
+
+## Quy tắc làm việc nhóm
+
+- Branch `codex/nguyen-network-hardening` nếu chưa tồn tại; không thay Git identity, không commit trên main. Nếu branch tồn tại phải kiểm tra trạng thái trước khi tiếp tục.
+- Không reset/clean/stash tự động, không sửa hoặc stage phần thay đổi có sẵn không thuộc nhiệm vụ. Stage từng file/hunk; kiểm tra diff staged trước commit.
+- Không push/merge hoặc sửa lịch sử commit trong lượt giao việc này. Mỗi commit chỉ một nhóm thay đổi có test và docs liên quan.
+- Trước sửa, đọc quy ước lập trình, tài liệu bàn giao, nhật ký quyết định và báo cáo cũ; ghi điểm kế thừa hoặc bất đồng có bằng chứng, không viết lại lịch sử.
+- Mỗi lần giao WorkBuddy một gói hữu hạn, lưu task ID, phạm vi file, điều kiện hoàn thành và kết quả. Giao việc dài xong dừng để người dùng báo lại; việc dưới 3 phút có thể chờ.
+- Chỉ ghi kết quả test thực chạy, kèm command, môi trường, exit code và test count. Không suy hiệu năng từ thời gian unit test trên máy đang chạy nhiều ứng dụng.
+
+## Đợt đang thực hiện
+
+**WB-02 / P0 + P1a:** kế thừa hồ sơ; sửa vòng đời đăng ký/hủy phiên TCP và dispose/task cleanup, thêm regression test. Giữ nguyên giao thức wire và các chức năng OS. P1b (handshake gate/ACK) giao sau review P1a để diff dễ kiểm chứng.
+
+Kết quả lượt này (06/12/2026): code + test tại commit `2b2fdf8`; 38/38 test pass trên loopback macOS; mutation đỏ đã ghi trong nhật ký phiên. Trạng thái **chờ Codex review**, chưa chuyển P1b. Hạn chế: chờ phiên cũ không có deadline, chưa chạy Windows, chưa có 30 phiên, chưa giới hạn phiên chưa handshake.
+
+Đầu ra: mã và test phạm vi P1a, log kiểm thử trong `nguyen-log/04-kiem-thu/`, ghi chú lỗi trong nhật ký hoặc tệp mới tương ứng, commit hash và báo cáo bàn giao. Không ghi đè nhật ký đang dirty; dùng file phiên mới rồi liên kết sau review.
+
+## Khi cần người dùng chuẩn bị môi trường đo
+
+P0–P3 ưu tiên unit/integration loopback với cổng ngẫu nhiên, tải nhẹ; không cần đóng các ứng dụng đang dùng. Trước P5, thông báo mục đích đo, số Agent/thiết bị, NIC/LAN, thời gian, dữ liệu thu, mức tải dự kiến và cách dừng. Chỉ chạy benchmark có ý nghĩa sau khi người dùng xác nhận khoảng thời gian phù hợp. Máy bận vẫn dùng kiểm tra chức năng, nhưng số CPU/FPS/latency không coi là baseline nghiệm thu.
+
+OS đích và quyền thao tác máy thật cần chốt trước P4. Không thử khóa/tắt máy phát triển đang dùng.

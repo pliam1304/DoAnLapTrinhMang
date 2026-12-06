@@ -1,0 +1,48 @@
+---
+title: Sổ tay bàn giao và kinh nghiệm cho agent
+---
+
+# Sổ tay agent — Nega / Cao Khôi Nguyên
+
+Đây là điểm đọc đầu mỗi lượt làm việc, lưu kiến thức đã kiểm chứng và trạng thái tiếp nối; không thay thế code hoặc log test. Cập nhật ngắn gọn sau mỗi task, không chép toàn bộ hội thoại, không lưu credentials.
+
+## Quy trình
+
+1. Đọc `git status`, branch/HEAD, hướng dẫn AGENTS nếu có và task hiện hành trong `docs/05-dinh-huong-phat-trien/04-theo-doi-trien-khai.md`.
+2. Đọc tài liệu hiện có liên quan, tìm caller trước sửa; dùng skill ponytail khi có: thay đổi nhỏ nhất giải quyết đủ vấn đề, có test cho lỗi thật.
+3. Không đụng thay đổi người khác; stage rõ file/hunk. Build/test và kiểm diff trước commit. Giữ Git identity máy local.
+4. Ghi task, lý do, file/symbol, test thực chạy, commit và việc còn lại. Khi bất đồng với tài liệu cũ, ghi hiệu chỉnh có căn cứ, không nhận định quá mức.
+
+## Kiến thức đã kiểm chứng ngày 06/12/2026
+
+- `TcpClientAgent.UpdateDiscoveredServer` chỉ đổi đích lần kết nối sau, không ngắt phiên hiện tại.
+- JPEG và ACK/PONG cùng chiều Agent → Server dùng chung write lock. Lệnh Server → Agent thuộc chiều TCP khác.
+- CLI `--simulate 30` chạy các Agent dùng socket thật; không tương đương 30 máy thật.
+- `ClientSession` có callback ngắt chỉ ClientId; phiên cũ có thể xóa phiên mới. P1a phải xử lý cả registry và dictionary session, không chỉ dispose.
+- Task `WhenAny` cần thu hồi task còn lại, đóng socket khi kết thúc; kiểm tra cả phiên chưa handshake.
+- ACK hiện không chứng minh OS đã thực hiện. Capture Windows, input lock và alert thật chưa hoàn thiện.
+- Báo cáo WB-01 có hiệu chỉnh trong `02-danh-gia-va-ke-hoach-phat-trien.md`; đọc cùng nhau.
+- Dùng KiB/Mbps nhất quán, không biến estimate thành benchmark. Máy local đang chạy nhiều ứng dụng.
+
+### Sau P1a (WB-02, commit `2b2fdf8`)
+
+- `ClientSession.Close()` là điểm đóng socket duy nhất, idempotent bằng `Interlocked`; `Shutdown(Both)` trước `TcpClient.Close()` để đánh thức read đang chờ.
+- `RunSessionAsync` cancel token liên kết rồi `await Task.WhenAll(readTask, pingTask)` — exception của hai vòng lặp được quan sát, không còn task bỏ rơi.
+- Danh tính phiên = **instance** `ClientSession`, không phải `ClientId`. `TcpControlServer._sessionGate` bọc đồng thời đổi `_sessions` và `UpsertFromTcpHandshake`; `OnSessionClosed` chỉ xóa/đánh dấu ngắt khi `ReferenceEquals` với phiên hiện hành.
+- `_runningSessions` theo dõi cả kết nối chưa handshake, cần cho đường dừng server.
+- Dừng server đóng phiên theo **hai** đường: cancel `stoppingToken` (mọi phiên) và `Close()` tường minh. Vì vậy test dừng server không phân biệt được hai đường này.
+- Test loopback phải bind `IPAddress.Loopback`; `TcpControlServer` có tham số `bindAddress` (mặc định `Any`) để không mở cổng ra LAN khi test.
+- Sau khi hoàn nguyên file từ bản sao lưu, `dotnet test` có thể dùng binary cũ và báo sai — phải `dotnet build --no-incremental` trước khi kết luận.
+- Handshake gate, ACK theo phiên và deadline handshake **chưa** làm (P1b).
+
+
+## Trạng thái bàn giao
+
+- WB-01: khảo sát xong, Codex kiểm chứng những điểm chính và viết kế hoạch.
+- WB-02 / P0 + P1a: xong phần triển khai, **chờ Codex review**. Branch `codex/nguyen-network-hardening`, commit `2b2fdf8` (code + test), commit tài liệu riêng cùng đợt. Test 38/38 pass trên loopback macOS; chưa chạy Windows, chưa chạy 30 phiên.
+- Việc tiếp theo (chưa làm): P1b — handshake gate, ACK ràng buộc phiên, deadline handshake, giới hạn phiên chưa xác thực. Chỉ bắt đầu sau khi P1a được duyệt.
+- Thay đổi có sẵn cần giữ: nhật ký `01-tien-trinh/nhat-ky-lam-viec.md`, `docs/index.md`, thư mục tài liệu hướng phát triển và `.workbuddy-ai/memory/2026-12-06.md`. Kiểm tra lại status vì danh sách có thể đổi.
+
+## Mẫu ghi sau mỗi lượt
+
+`Task / ngày / branch + base SHA → vấn đề → thay đổi → lệnh test + kết quả → commit → bài học đã chứng minh → việc tiếp theo hoặc điều chưa kiểm chứng`.
