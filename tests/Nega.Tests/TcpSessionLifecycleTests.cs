@@ -160,14 +160,103 @@ public sealed class TcpSessionLifecycleTests
         }
     }
 
+    [Fact]
+    public async Task RepeatedHandshake_WithDifferentId_DoesNotLeaveGhostWorkstation()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using (Peer peer = await Peer.ConnectAsync(port))
+            {
+                await peer.SendHandshakeAsync("original-id");
+                await WaitUntilAsync(
+                    () => registry.GetById("original-id")?.IsTcpConnected == true,
+                    "first identity not registered");
+                await peer.SendHandshakeAsync("changed-id");
+                // Accept either rejecting the second handshake or ignoring it. In both cases,
+                // closing the peer must leave neither identity marked TCP-connected.
+            }
+
+            await WaitUntilAsync(
+                () => registry.GetById("original-id")?.IsTcpConnected != true
+                    && registry.GetById("changed-id")?.IsTcpConnected != true,
+                "closed session left a ghost TCP-connected identity after repeated handshake");
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task RepeatedHandshake_WithSameId_ClosesSession()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("same-id");
+            await WaitUntilAsync(
+                () => registry.GetById("same-id")?.IsTcpConnected == true,
+                "phiên chưa được đăng ký");
+
+            await peer.SendHandshakeAsync("same-id");
+
+            Assert.True(
+                await peer.WaitForCloseAsync(WaitTimeout),
+                "Handshake lặp cùng ClientId không đóng phiên");
+            await WaitUntilAsync(
+                () => registry.GetById("same-id")?.IsTcpConnected == false,
+                "Handshake lặp cùng ClientId để lại trạng thái TCP-connected");
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task RepeatedHandshake_WithDifferentId_ClosesSessionAndClearsFirstIdentity()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("first-id");
+            await WaitUntilAsync(
+                () => registry.GetById("first-id")?.IsTcpConnected == true,
+                "phiên chưa được đăng ký");
+
+            await peer.SendHandshakeAsync("second-id");
+
+            Assert.True(
+                await peer.WaitForCloseAsync(WaitTimeout),
+                "Handshake lặp khác ClientId không đóng phiên");
+            await WaitUntilAsync(
+                () => registry.GetById("first-id")?.IsTcpConnected == false,
+                "Danh tính đầu vẫn TCP-connected sau khi phiên đóng");
+            Assert.Null(registry.GetById("second-id"));
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
     private static async Task<(TcpControlServer Server, int Port)> StartServerAsync(
         WorkstationRegistry registry,
         TelemetryService telemetry)
     {
-        int port = GetFreeLoopbackPort();
-        var server = new TcpControlServer(registry, telemetry, port, IPAddress.Loopback);
+        // Cổng 0: server giữ cổng OS cấp suốt thời gian test, không có khoảng trống như probe-rồi-đóng.
+        var server = new TcpControlServer(registry, telemetry, 0, IPAddress.Loopback);
         await server.StartAsync(CancellationToken.None);
-        return (server, port);
+        return (server, server.BoundPort);
     }
 
     private static async Task StopServerAsync(TcpControlServer server)
@@ -180,15 +269,6 @@ public sealed class TcpSessionLifecycleTests
         {
             server.Dispose();
         }
-    }
-
-    private static int GetFreeLoopbackPort()
-    {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        int port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        return port;
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, string because)

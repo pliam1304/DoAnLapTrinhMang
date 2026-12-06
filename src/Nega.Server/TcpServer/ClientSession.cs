@@ -148,24 +148,34 @@ public sealed class ClientSession : IAsyncDisposable
                 case PacketType.Handshake:
                 {
                     var hs = packet.DeserializeJson<HandshakePayload>();
-                    if (hs is not null && !string.IsNullOrWhiteSpace(hs.ClientId))
+                    if (hs is null || string.IsNullOrWhiteSpace(hs.ClientId))
                     {
-                        if (!PacketAuthHelper.VerifyTag(
-                            NegaRuntimeConfig.Current.ClusterKey,
-                            hs.AuthTag,
-                            hs.TimestampUnixMs,
-                            hs.ClientId,
-                            hs.Hostname,
-                            hs.TimestampUnixMs.ToString()))
-                        {
-                            _telemetry.AddLog("TCP", $"Từ chối Handshake từ {RemoteIp} ({hs.Hostname}): Sai khóa xác thực NEGA_CLUSTER_KEY");
-                            return;
-                        }
-
-                        ClientId = hs.ClientId;
-                        // Server đăng ký phiên và cập nhật registry trong cùng một mục; chờ tại đây để phiên cũ kịp đóng.
-                        await _onHandshake(hs, this).ConfigureAwait(false);
+                        break;
                     }
+
+                    if (ClientId is not null)
+                    {
+                        // Danh tính phiên bất biến sau handshake đầu: nhận handshake lặp sẽ để lại identity mồ côi
+                        // trong registry vì OnSessionClosed chỉ gỡ được ClientId cuối cùng.
+                        _telemetry.AddLog("TCP", $"Từ chối Handshake lặp từ {RemoteIp}: phiên đã đăng ký là {ClientId}");
+                        return;
+                    }
+
+                    if (!PacketAuthHelper.VerifyTag(
+                        NegaRuntimeConfig.Current.ClusterKey,
+                        hs.AuthTag,
+                        hs.TimestampUnixMs,
+                        hs.ClientId,
+                        hs.Hostname,
+                        hs.TimestampUnixMs.ToString()))
+                    {
+                        _telemetry.AddLog("TCP", $"Từ chối Handshake từ {RemoteIp} ({hs.Hostname}): Sai khóa xác thực NEGA_CLUSTER_KEY");
+                        return;
+                    }
+
+                    ClientId = hs.ClientId;
+                    // Server đăng ký phiên và cập nhật registry trong cùng một mục; chờ tại đây để phiên cũ kịp đóng.
+                    await _onHandshake(hs, this).ConfigureAwait(false);
                     break;
                 }
 

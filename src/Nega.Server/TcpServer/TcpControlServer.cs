@@ -30,6 +30,9 @@ public sealed class TcpControlServer : BackgroundService
     private readonly ConcurrentDictionary<ClientSession, Task> _runningSessions = new();
     private readonly object _sessionGate = new();
 
+    /// <summary>Cổng thực tế listener đang giữ; hữu ích khi cấu hình cổng 0 để OS cấp cổng.</summary>
+    public int BoundPort { get; private set; }
+
     public TcpControlServer(
         WorkstationRegistry registry,
         TelemetryService telemetry,
@@ -47,8 +50,9 @@ public sealed class TcpControlServer : BackgroundService
         var listener = new TcpListener(_bindAddress, _tcpPort);
         listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
         listener.Start();
+        BoundPort = ((IPEndPoint)listener.LocalEndpoint).Port;
 
-        _telemetry.AddLog("TCP", $"Khởi động máy chủ TCP Control & JPEG Stream trên cổng :{_tcpPort}");
+        _telemetry.AddLog("TCP", $"Khởi động máy chủ TCP Control & JPEG Stream trên cổng :{BoundPort}");
 
         try
         {
