@@ -12,7 +12,7 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
 | P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b hoàn thành sau review độc lập 53/53 pass (`84d7ec6`). P1c hoàn thành sau review độc lập tại `3344735` (67/67 pass, loopback macOS) |
-| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a hoàn thành: Codex 79/79 pass tại `01f9f3f`. Giao WB-06 / P2b1 ràng buộc ACK với lệnh |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a xong (Codex 79/79 tại `01f9f3f`). P2b1 xong phần triển khai, **CHỜ REVIEW**: pending ledger + cổng ACK (93/93 pass, loopback macOS). P2b2 chưa làm |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
 | P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
@@ -132,3 +132,21 @@ Giữ wire và return API sentCount hiện tại (chỉ gửi thành công, khô
 Test: ACK hợp lệ qua đường gửi thật, ACK đúng ClientId nhưng không có lệnh, sai loại/ID/target, duplicate, casing ClientId, ACK đến nhanh trong write, write fail/cancel, hết hạn, phiên thay thế, bounded capacity và cleanup. Sửa fixture ACK hợp lệ cũ để tạo lệnh thật, giữ nguyên các assertion bảo vệ P1. Tách test ledger/ACK ra file mới nếu hợp lý, tránh tiếp tục dồn mọi case vào file lifecycle đã lớn. Regression/mutation chứng minh gate có tác dụng, sau phục hồi chạy build/full suite.
 
 Áp dụng ponytail: giải pháp nhỏ đủ yêu cầu, không framework/dependency mới khi .NET đủ dùng. Ghi log WB-06, quyết định và giới hạn vào sổ tay, cập nhật tracker CHỜ REVIEW; commit code/test và docs, giữ identity/branch. Không push/merge/amend, không chạm nhật ký tổng hoặc memory đang dirty. Giao xong dừng chờ người dùng báo hoàn tất.
+
+## WB-06 / P2b1 đã triển khai — CHỜ REVIEW (08/12/2026)
+
+Thêm `PendingCommandLedger` (`src/Nega.Server/TcpServer/PendingCommandLedger.cs`) làm **cổng thứ hai** cho ACK, sau cổng danh tính phiên của WB-03R: một ACK chỉ được đi tới registry/telemetry khi khớp `CommandId` của lệnh đã phát, đúng loại, đúng `ClientId` và đúng **instance phiên TCP** đã nhận lệnh. `CommandId`/`AlertId` đã có sẵn trên wire nên **không đổi wire protocol**; các phương thức lệnh công khai giữ nguyên chữ ký, `sentCount` vẫn là số lần ghi thành công lên socket.
+
+Cấu trúc: trần cứng `DefaultCapacity = 1024`, hạn `DefaultTtl = 30 s`, `PurgeExpired` chạy trong mọi thao tác nên sổ không tăng vô hạn khi Agent không ACK. Đăng ký **trước** khi ghi và chỉ sau khi target đã lấy slot cổng dispatch, nên hàng đợi không sinh entry. Thu hồi khi ghi thất bại/huỷ (`registered && !sent`) và khi phiên đóng (`RemoveForSession` trong `finally` của `RunSessionAsync`, trước `_onClosed`).
+
+`Success = false` được chặn ở ba nơi: `WorkstationRegistry.UpdateAckState` (không bật `IsLocked`/`IsShutdownPending`), `TelemetryService.RecordAlertAck` (không đếm "đã đọc"), và nhật ký dùng category `ACK-FAIL`.
+
+**Hai lỗi thật phát hiện trong lúc làm, đã sửa và ghim bằng test:**
+* `Remove` vô điều kiện trong `finally` xoá entry trước khi ACK kịp tới (ACK gần như luôn đến sau khi hàm ghi trả về) ⇒ mọi ACK thành `UnknownCommand`, 12 test đỏ. Sửa thành `registered && !sent`; mutation U ghim lại.
+* Ràng buộc "đủ mọi loại ACK" không gỡ được entry cho lệnh tắt máy vì Agent chỉ đi một nhánh. Thêm `PendingCommandSpec.IsTerminal`.
+
+**Fixture ACK cũ đã sửa:** ba test từ WB-03/WB-03R gửi ACK với `CommandId` tuỳ ý mà không phát lệnh nào; nay phát lệnh thật rồi đọc `CommandId` từ frame. Assertion bảo vệ P1 (`Ack_WithMismatchedClientId_IsRejectedBeforeSideEffects`, casing khác vẫn hợp lệ) giữ nguyên.
+
+Test: **93/93 pass** (từ 79), build 0 warning/0 error, lặp 4 lần; 12 case ledger mới trong `PendingAckLedgerTests.cs`, hạ tầng TCP tách sang `TcpTestHarness.cs`. Mutation: **S** (bỏ cổng) đỏ 9/12, **U** (Remove vô điều kiện) đỏ 6/12, **V** (bỏ đăng ký) đỏ 8/12.
+
+Trạng thái: **CHỜ REVIEW**, chưa chuyển P2b2. Giới hạn: chưa có ACK timeout/retry/idempotency phía Agent nên vẫn không phát hiện Agent chết sau khi ghi hoặc thực thi lại; trần 1 024 là toàn cục nên phòng rất lớn có thể bị **từ chối gửi** (có log) thay vì gửi mà không theo dõi; seam `WriteOverride` chỉ chứng minh ACK chen trong lúc `await` của tầng ghi; chưa Windows/30 máy/website/benchmark.

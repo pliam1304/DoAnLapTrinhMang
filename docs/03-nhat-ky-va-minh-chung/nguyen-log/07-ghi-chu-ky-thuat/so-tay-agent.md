@@ -105,8 +105,9 @@ title: Sổ tay bàn giao và kinh nghiệm cho agent
 - WB-03 / P1b: xong phần triển khai, **chờ Codex review**. Commit `4829a84` (code + test) + commit tài liệu riêng. Test 51/51 pass trên loopback macOS; chưa chạy Windows, chưa chạy 30 phiên, chưa build website.
 - WB-03R: đã xử lý R1 (casing), **chờ review vòng 2**. 53/53 pass sau khi phục hồi mutation; chưa chuyển P2.
 - WB-04 / P1c: deadline handshake + trần 64 kết nối, **đã được Codex chấp nhận** tại `cee9654` (chạy độc lập 67/67 pass). WB-04R đã sửa R1/R2 và cleanup; mutation I/M đỏ đúng test, mutation J âm tính có ghi lại.
-- WB-05 / P2a: deadline gửi (chờ lock + ghi frame) và dispatch có concurrency hữu hạn. WB-05R bổ sung bằng chứng trần dispatch và huỷ khi đang chạy: **79/79 pass**, **CHỜ REVIEW vòng 2**. Chưa chuyển P2b.
-- Việc tiếp theo (chưa làm): P2b — command ledger/`CommandId`, ACK timeout, retry/idempotency, heartbeat/reconnect; cân nhắc giới hạn payload trước xác thực. Chỉ bắt đầu sau khi P2a được duyệt.
+- WB-05 / P2a: deadline gửi (chờ lock + ghi frame) và dispatch có concurrency hữu hạn, **đã được Codex chấp nhận** tại `ba3dfb7` (chạy độc lập 79/79 pass). WB-05R bổ sung bằng chứng trần dispatch và huỷ khi đang chạy.
+- WB-06 / P2b1: pending ledger + cổng ACK, **93/93 pass**, **CHỜ REVIEW**. Mutation S/U/V đỏ đúng test. Chưa chuyển P2b2 (ACK timeout/retry/idempotency).
+- Việc tiếp theo (chưa làm): P2b2 — ACK timeout, retry có `CommandId`, idempotency phía Agent, heartbeat/reconnect; cân nhắc giới hạn payload trước xác thực. Chỉ bắt đầu sau khi P2b1 được duyệt.
 - Thay đổi có sẵn cần giữ: nhật ký `01-tien-trinh/nhat-ky-lam-viec.md`, `docs/index.md`, thư mục tài liệu hướng phát triển và `.workbuddy-ai/memory/2026-12-06.md`. Kiểm tra lại status vì danh sách có thể đổi.
 
 ## Mẫu ghi sau mỗi lượt
@@ -168,3 +169,29 @@ Kết quả: build 0 warning/0 error, **79/79 pass** (lặp 3 lần). Trạng th
 ### Codex nghiệm thu WB-05R và giao WB-06
 
 79/79 pass độc lập tại `01f9f3f`, P2a được chấp nhận. Trần dispatch là mỗi đợt, không phải toàn server. Khi sửa test có task giữ bằng signal, giữ handle ngoài try và await cleanup trong finally. WB-06 chỉ correlation ACK + pending có giới hạn/expiry, không retry/OS. CommandId/AlertId đã có trên wire; thiếu sổ theo dõi phía server, không phải thiếu ID.
+
+## WB-06 / P2b1 — pending ledger và cổng ACK
+
+Cổng ACK có **hai tầng**: (1) danh tính phiên — `ack.ClientId` phải khớp `ClientId` của phiên (WB-03R), (2) **sổ lệnh** — phải tồn tại lệnh đã phát tới đúng phiên với đúng `CommandId`. Tầng 2 chạy trước mọi side effect registry/telemetry, và trả `Accepted` / `UnknownCommand` / `WrongSession` / `WrongType` / `Duplicate`.
+
+Thứ tự kiểm trong `TryAccept` quan trọng: **tồn tại → đúng phiên → đúng loại → chưa thấy loại này**. Đảo "đúng phiên" lên trước "tồn tại" sẽ làm ACK giả báo `WrongSession` (tiết lộ rằng ID có thật).
+
+### Ba cái bẫy đã sập
+
+1. **Đăng ký phải trước khi ghi.** ACK có thể về trước khi `await SendPacketAsync` trả về. Đăng ký sau khi ghi ⇒ mất đúng những ACK nhanh nhất. Mutation V (bỏ `TryRegister`) làm `Ack_ArrivingDuringWrite…` đỏ.
+2. **Thu hồi phải chỉ khi ghi không trọn.** Bản đầu `Remove` vô điều kiện trong `finally` với lý do "ACK nhanh đã tiêu thụ thì Remove là no-op" — **sai**: ACK gần như luôn đến *sau* khi ghi trả về, nên Remove vô điều kiện xoá entry trước khi ACK tới và mọi ACK thành `UnknownCommand` (12 test đỏ). Đúng là `if (registered && !sent)`. Mutation U ghim lại.
+3. **"Đủ bộ loại ACK" không phải điều kiện gỡ entry.** Lệnh tắt máy có 3 loại hợp lệ nhưng Agent chỉ đi **một** nhánh; điều kiện `Seen.Count == Expected.Count` không bao giờ đúng ⇒ entry sống tới hết TTL. Dùng `IsTerminal` (loại ACK khép lại lệnh).
+
+### Spec phải đúng theo payload, không theo "mọi loại có thể"
+
+Lệnh khoá phát `locked: true` thì Agent chỉ ACK `LOCK`. Cho `ExpectedAckTypes = { LOCK, UNLOCK }` sẽ chấp nhận một ACK `UNLOCK` **sai nghĩa** (mutation thực tế: ACK sai loại lọt qua và tắt khoá). Dùng `locked ? "LOCK" : "UNLOCK"`.
+
+### `Success = false`
+
+Phải chặn ở **ba** nơi, không chỉ một: `WorkstationRegistry.UpdateAckState` (không bật cờ), `TelemetryService.RecordAlertAck` (không đếm "đã đọc"), và nhật ký (category `ACK-FAIL` để không lẫn với ACK thành công). Chỉ sửa registry là chưa đủ — alert vẫn bị tính là đã đọc.
+
+### Quy trình
+
+- **Không `git checkout --` trên tệp đang chứa thay đổi chưa commit** để phục hồi mutation. Việc này đã xoá mất cổng ACK vừa viết trong `ClientSession.cs`. Sao lưu ra `/tmp` trước, rồi `cp` ngược lại.
+- Sửa file lớn bằng `perl -0pi` có thể **âm thầm không khớp** và làm rơi dòng lân cận (đã làm mất `_registry.UpdateAckState(ack)`), mà build vẫn xanh. Sau mỗi lần sửa hàng loạt phải đọc lại vùng vừa sửa, và tin test chứ không tin build.
+- Test cũ không gắn lệnh (ACK với `CommandId` tuỳ ý) là **phát hiện đúng**, không phải phiền toái: chúng đỏ ngay khi bật cổng, xác nhận cổng có hiệu lực. Sửa fixture bằng cách phát lệnh thật rồi đọc `CommandId` từ frame, giữ nguyên assertion P1.
