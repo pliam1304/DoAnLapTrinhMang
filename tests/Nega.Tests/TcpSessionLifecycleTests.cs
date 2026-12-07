@@ -1350,6 +1350,333 @@ public sealed class TcpSessionLifecycleTests
             await server.SendLockInputCommandAsync("ALL", true).WaitAsync(WaitTimeout));
     }
 
+    /// <summary>
+    /// R1 (WB-05R): số target lớn hơn trần mỗi đợt. Giữ writer bằng signal, đếm active/max để chứng minh
+    /// cổng không bị vượt và target đang chờ chỉ vào vùng ghi sau khi có slot được nhả.
+    /// </summary>
+    [Fact]
+    public async Task Dispatch_TargetsExceedConcurrency_NeverExceedsLimit()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        // Trần 2 cho 5 target: 3 target phải chờ cổng, không được vào vùng ghi sớm.
+        (TcpControlServer server, int port) = await StartServerAsync(
+            registry, telemetry, sendTimeoutMs: 5000, dispatchConcurrency: 2);
+
+        string[] ids = { "cap-01", "cap-02", "cap-03", "cap-04", "cap-05" };
+        var peers = new List<Peer>();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int active = 0;
+        int entered = 0;
+        int maxActive = 0;
+        try
+        {
+            foreach (string id in ids)
+            {
+                Peer peer = await Peer.ConnectAsync(port);
+                peers.Add(peer);
+                await peer.SendHandshakeAsync(id);
+                await WaitUntilAsync(
+                    () => registry.GetById(id)?.IsTcpConnected == true,
+                    $"{id} chưa đăng ký");
+            }
+
+            foreach (string id in ids)
+            {
+                server.SessionForTest(id)!.WriteOverride = async (envelope, _) =>
+                {
+                    if (envelope.Type != PacketType.CmdLockInput)
+                    {
+                        return; // chỉ giữ lệnh điều khiển; ping định kỳ không được chạm bộ đếm
+                    }
+
+                    Interlocked.Increment(ref entered);
+                    TrackMax(ref maxActive, Interlocked.Increment(ref active));
+
+                    // Cố ý bỏ qua token: mô phỏng write kẹt ở tầng OS, chỉ release mới kết thúc.
+                    // Vì vậy finally của test phải luôn set release, kể cả khi assertion fail.
+                    try
+                    {
+                        await release.Task;
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref active);
+                    }
+                };
+            }
+
+            Task<int> dispatch = server.SendLockInputCommandAsync("ALL", true);
+
+            // Chờ tới khi có writer vào vùng ghi. Dùng ">=" chứ không "==": nếu cổng bị bỏ thì active
+            // nhảy thẳng 0→5 và phép chờ "== 2" sẽ hết giờ, che mất lỗi thật là vượt trần.
+            await WaitUntilAsync(
+                () => Volatile.Read(ref active) >= 2,
+                "không có writer nào vào vùng ghi");
+
+            int peak = Volatile.Read(ref maxActive);
+            Assert.True(
+                peak == 2,
+                $"đỉnh writer đồng thời là {peak} nhưng trần mỗi đợt là 2 — trần bị vượt");
+
+            // Hai slot đang bị giữ bởi hai writer chưa release: target thứ ba không được vào vùng ghi.
+            int enteredNow = Volatile.Read(ref entered);
+            Assert.True(
+                enteredNow == 2,
+                $"đã có {enteredNow} writer vào vùng ghi khi cổng còn đầy — trần bị vượt");
+
+            // Cửa sổ âm: bỏ cổng thì 3 target còn lại vào ngay và bộ đếm vượt 2 trong vài ms.
+            Assert.False(
+                await WaitForConditionAsync(
+                    () => Volatile.Read(ref entered) > 2,
+                    TimeSpan.FromMilliseconds(150)),
+                "target đang chờ đã vào vùng ghi khi cổng còn đầy — trần bị vượt");
+
+            release.TrySetResult();
+
+            Assert.Equal(5, await WithTimeoutAsync(dispatch, "đợt gửi không hoàn tất sau khi release"));
+            Assert.Equal(2, Volatile.Read(ref maxActive));
+            Assert.Equal(0, Volatile.Read(ref active));
+        }
+        finally
+        {
+            release.TrySetResult();
+            foreach (Peer peer in peers)
+            {
+                await peer.DisposeAsync();
+            }
+
+            await StopServerAsync(server);
+        }
+    }
+
+    /// <summary>
+    /// R2 (WB-05R): Stop khi đang có writer ghi và target chờ cổng. Writer hợp tác token, hạn gửi để dài
+    /// nên nguyên nhân duy nhất là Stop. Đợt gửi phải kết thúc và không ghi được frame nào.
+    /// </summary>
+    [Fact]
+    public async Task Dispatch_ServerStopWhileWriting_CancelsWaitingTargetsWithoutWriting()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(
+            registry, telemetry, sendTimeoutMs: 30_000, dispatchConcurrency: 1);
+
+        string[] ids = { "stopw-01", "stopw-02", "stopw-03" };
+        var peers = new List<Peer>();
+        int active = 0;
+        int completed = 0;
+        bool stopped = false;
+        try
+        {
+            foreach (string id in ids)
+            {
+                Peer peer = await Peer.ConnectAsync(port);
+                peers.Add(peer);
+                await peer.SendHandshakeAsync(id);
+                await WaitUntilAsync(
+                    () => registry.GetById(id)?.IsTcpConnected == true,
+                    $"{id} chưa đăng ký");
+            }
+
+            foreach (string id in ids)
+            {
+                server.SessionForTest(id)!.WriteOverride = async (envelope, ct) =>
+                {
+                    if (envelope.Type != PacketType.CmdLockInput)
+                    {
+                        return;
+                    }
+
+                    Interlocked.Increment(ref active);
+                    try
+                    {
+                        // Hợp tác huỷ: Stop huỷ token vòng đời phiên nên write kết thúc, không nhờ timeout.
+                        await Task.Delay(Timeout.Infinite, ct);
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref active);
+                    }
+
+                    Interlocked.Increment(ref completed); // chỉ tới đây nếu ghi xong thật
+                };
+            }
+
+            Task<int> dispatch = server.SendLockInputCommandAsync("ALL", true);
+            await WaitUntilAsync(() => Volatile.Read(ref active) == 1, "writer chưa vào vùng ghi");
+
+            await StopServerAsync(server);
+            stopped = true;
+
+            Assert.Equal(0, await WithTimeoutAsync(dispatch, "đợt gửi không kết thúc sau khi Stop — task còn chờ"));
+            Assert.Equal(0, Volatile.Read(ref active));
+            Assert.Equal(0, Volatile.Read(ref completed));
+            foreach (string id in ids)
+            {
+                Assert.False(registry.GetById(id)!.IsTcpConnected, $"{id} vẫn còn kết nối sau Stop");
+            }
+        }
+        finally
+        {
+            if (!stopped)
+            {
+                await StopServerAsync(server);
+            }
+
+            foreach (Peer peer in peers)
+            {
+                await peer.DisposeAsync();
+            }
+        }
+    }
+
+    /// <summary>
+    /// R2 (WB-05R): caller huỷ khi đang có writer ghi và target chờ cổng. Target chờ bị huỷ ở cổng
+    /// nên không chạm bước ghi và **không** bị đóng; writer đã vào vùng ghi thì phải đóng.
+    /// </summary>
+    [Fact]
+    public async Task Dispatch_CallerCancelWhileWriting_StopsWaitingTargetsAndKeepsThemOpen()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(
+            registry, telemetry, sendTimeoutMs: 30_000, dispatchConcurrency: 1);
+
+        string[] ids = { "ccw-01", "ccw-02", "ccw-03" };
+        var peers = new List<Peer>();
+        using var caller = new CancellationTokenSource();
+        int active = 0;
+        int entered = 0;
+        int completed = 0;
+        string? writerId = null;
+        try
+        {
+            foreach (string id in ids)
+            {
+                Peer peer = await Peer.ConnectAsync(port);
+                peers.Add(peer);
+                await peer.SendHandshakeAsync(id);
+                await WaitUntilAsync(
+                    () => registry.GetById(id)?.IsTcpConnected == true,
+                    $"{id} chưa đăng ký");
+            }
+
+            foreach (string id in ids)
+            {
+                string captured = id;
+                server.SessionForTest(id)!.WriteOverride = async (envelope, ct) =>
+                {
+                    if (envelope.Type != PacketType.CmdLockInput)
+                    {
+                        return;
+                    }
+
+                    Interlocked.Exchange(ref writerId, captured);
+                    Interlocked.Increment(ref entered);
+                    Interlocked.Increment(ref active);
+                    try
+                    {
+                        await Task.Delay(Timeout.Infinite, ct);
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref active);
+                    }
+
+                    Interlocked.Increment(ref completed);
+                };
+            }
+
+            Task<int> dispatch = server.SendLockInputCommandAsync("ALL", true, ct: caller.Token);
+            await WaitUntilAsync(() => Volatile.Read(ref active) == 1, "writer chưa vào vùng ghi");
+
+            // Huỷ đúng lúc writer đang ghi và 2 target còn lại đang chờ cổng.
+            caller.Cancel();
+
+            Assert.Equal(0, await WithTimeoutAsync(dispatch, "đợt gửi không kết thúc sau khi caller huỷ"));
+            Assert.Equal(0, Volatile.Read(ref active));
+            Assert.Equal(0, Volatile.Read(ref completed));
+
+            // Trần 1 nên chỉ writer đầu vào được; hai target chờ bị huỷ ngay ở cổng.
+            Assert.Equal(1, Volatile.Read(ref entered));
+
+            string writer = writerId!;
+            await WaitUntilAsync(
+                () => registry.GetById(writer)?.IsTcpConnected == false,
+                "phiên đang ghi chưa đóng sau khi caller huỷ giữa lúc ghi",
+                TimeSpan.FromSeconds(1));
+            foreach (string id in ids)
+            {
+                if (id == writer)
+                {
+                    continue;
+                }
+
+                Assert.True(
+                    registry.GetById(id)!.IsTcpConnected,
+                    $"{id} bị đóng oan dù chưa ghi byte nào");
+            }
+        }
+        finally
+        {
+            caller.Cancel();
+            foreach (Peer peer in peers)
+            {
+                await peer.DisposeAsync();
+            }
+
+            await StopServerAsync(server);
+        }
+    }
+
+    /// <summary>
+    /// R2 (WB-05R): caller huỷ **giữa lúc ghi** (không phải hết hạn gửi) cũng phải đóng phiên,
+    /// vì khung có thể dở dang. Hạn gửi để dài để nguyên nhân duy nhất là token của caller.
+    /// </summary>
+    [Fact]
+    public async Task Send_CallerCancelledDuringWrite_ClosesSession()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(
+            registry, telemetry, sendTimeoutMs: 30_000);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("send-06");
+            await WaitUntilAsync(
+                () => registry.GetById("send-06")?.IsTcpConnected == true,
+                "phiên chưa đăng ký");
+
+            ClientSession session = server.SessionForTest("send-06")!;
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            session.WriteOverride = async (_, ct) =>
+            {
+                entered.TrySetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+            };
+
+            using var caller = new CancellationTokenSource();
+            PacketEnvelope packet = PacketEnvelope.FromJson(
+                PacketType.PingPong, new PingPongPayload { IsPong = false });
+            Task<bool> send = session.SendPacketAsync(packet, caller.Token);
+            await entered.Task.WaitAsync(WaitTimeout);
+
+            caller.Cancel();
+            Assert.False(await send.WaitAsync(WaitTimeout));
+
+            // Đã vào vùng ghi nên phải đóng ngay, không đợi nhịp ping 5 s đóng hộ.
+            Assert.True(
+                await peer.WaitForCloseAsync(TimeSpan.FromSeconds(1)),
+                "phiên không đóng khi caller huỷ giữa lúc ghi");
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
     [Fact]
     public void ServerOptions_RejectInvalidLimits()
     {
@@ -1475,6 +1802,55 @@ public sealed class TcpSessionLifecycleTests
             }
 
             await Task.Delay(10);
+        }
+    }
+
+    /// <summary>
+    /// Chờ có điều kiện trong hạn, trả false nếu hết hạn. Dùng cho phép thử "điều này **không** xảy ra":
+    /// ví dụ chứng minh target đang chờ không lọt vào vùng ghi khi cổng còn đầy.
+    /// </summary>
+    private static async Task<bool> WaitForConditionAsync(Func<bool> condition, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline)
+            {
+                return false;
+            }
+
+            await Task.Delay(10);
+        }
+
+        return true;
+    }
+
+    /// <summary>Ghi lại giá trị lớn nhất từng thấy bằng CAS, không dùng lock.</summary>
+    private static void TrackMax(ref int target, int value)
+    {
+        int seen;
+        while (value > (seen = Volatile.Read(ref target)))
+        {
+            if (Interlocked.CompareExchange(ref target, value, seen) == seen)
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Chờ task có hạn và đổi `TimeoutException` trần thành thông điệp kiểm thử rõ ràng —
+    /// nếu không, một đợt gửi bị treo chỉ báo "The operation has timed out" và không nói được vì sao.
+    /// </summary>
+    private static async Task<T> WithTimeoutAsync<T>(Task<T> task, string because, TimeSpan? timeout = null)
+    {
+        try
+        {
+            return await task.WaitAsync(timeout ?? WaitTimeout);
+        }
+        catch (TimeoutException)
+        {
+            throw new TimeoutException($"Hết thời gian chờ: {because}");
         }
     }
 
