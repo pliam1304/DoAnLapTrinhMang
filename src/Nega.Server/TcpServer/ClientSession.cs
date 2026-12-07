@@ -23,18 +23,28 @@ public sealed class ClientSession : IAsyncDisposable
     private readonly Action<ClientSession> _onClosed;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
 
+    // Deadline handshake: một hạn duy nhất tính từ lúc accept, không gia hạn theo từng byte nhận được.
+    private readonly CancellationTokenSource _handshakeCts = new();
+
     private NetworkStream? _stream;
     private int _closed;
 
     public string? ClientId { get; private set; }
     public string RemoteIp { get; }
 
+    /// <summary>
+    /// Hạn handshake của phiên. Callback đăng ký phiên dùng token này để không chờ phiên cũ vô hạn
+    /// khi deadline đã hết — nếu chỉ cancel vòng đọc, task phiên sẽ kẹt ở callback và slot không được trả.
+    /// </summary>
+    public CancellationToken HandshakeDeadlineToken => _handshakeCts.Token;
+
     public ClientSession(
         System.Net.Sockets.TcpClient tcpClient,
         WorkstationRegistry registry,
         TelemetryService telemetry,
         Func<HandshakePayload, ClientSession, Task> onHandshake,
-        Action<ClientSession> onClosed)
+        Action<ClientSession> onClosed,
+        int handshakeTimeoutMs = ProtocolConstants.TcpHandshakeTimeoutMs)
     {
         _tcpClient = tcpClient;
         _tcpClient.NoDelay = true;
@@ -43,11 +53,19 @@ public sealed class ClientSession : IAsyncDisposable
         _onHandshake = onHandshake;
         _onClosed = onClosed;
         RemoteIp = (_tcpClient.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "127.0.0.1";
+
+        // Arm ngay trong constructor: server tạo phiên liền sau AcceptTcpClientAsync nên mốc này là lúc accept.
+        _handshakeCts.CancelAfter(handshakeTimeoutMs);
     }
 
     public async Task RunSessionAsync(CancellationToken ct)
     {
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _handshakeCts.Token);
+
+        // Hết hạn handshake hoặc dừng server phải đóng socket ngay. Không dựa vào việc ReadAsync có tôn trọng
+        // token hay không (chưa kiểm chứng trên Windows), và cần cho lúc vòng đọc đang kẹt trong callback đăng ký.
+        using CancellationTokenRegistration closeOnCancel = linkedCts.Token.Register(Close);
+
         Task? readTask = null;
         Task? pingTask = null;
 
@@ -254,7 +272,11 @@ public sealed class ClientSession : IAsyncDisposable
 
         ClientId = hs.ClientId;
         // Server đăng ký phiên và cập nhật registry trong cùng một mục; chờ tại đây để phiên cũ kịp đóng.
+        // Deadline vẫn tính trong lúc chờ này, nên callback nhận HandshakeDeadlineToken để bỏ chờ khi hết hạn.
         await _onHandshake(hs, this).ConfigureAwait(false);
+
+        // Handshake xong mới tắt hạn: phiên hợp lệ không bị cắt về sau, và byte đến sau không gia hạn gì thêm.
+        _handshakeCts.CancelAfter(Timeout.InfiniteTimeSpan);
         return true;
     }
 

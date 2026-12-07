@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -618,12 +620,315 @@ public sealed class TcpSessionLifecycleTests
         }
     }
 
+    [Fact]
+    public async Task HandshakeDeadline_SilentConnection_ClosesAndReleasesSlot()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(
+            registry, telemetry, maxConnections: 1, handshakeTimeoutMs: 400);
+        try
+        {
+            await using Peer silent = await Peer.ConnectAsync(port);
+            Assert.True(
+                await silent.WaitForCloseAsync(WaitTimeout),
+                "Server không đóng kết nối im lặng khi hết hạn handshake");
+
+            // Trần 1: kết nối mới chỉ vào được nếu slot của phiên hết hạn đã được trả.
+            await using Peer next = await Peer.ConnectAsync(port);
+            await next.SendHandshakeAsync("deadline-01");
+            await WaitUntilAsync(
+                () => registry.GetById("deadline-01")?.IsTcpConnected == true,
+                "slot chưa được trả sau khi hết hạn handshake");
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task HandshakeDeadline_PartialHeader_ClosesSession()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry, handshakeTimeoutMs: 400);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendRawBytesAsync(new[]
+            {
+                ProtocolConstants.MagicHigh, ProtocolConstants.MagicLow, (byte)PacketType.Handshake
+            });
+
+            Assert.True(
+                await peer.WaitForCloseAsync(WaitTimeout),
+                "Server không đóng phiên khi header gửi dở quá hạn handshake");
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task HandshakeDeadline_PartialPayload_ClosesSession()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry, handshakeTimeoutMs: 400);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            // Header khai báo 64 byte payload nhưng chỉ gửi 10 byte rồi im.
+            await peer.SendPartialFrameAsync(PacketType.Handshake, declaredLength: 64, payloadBytesToSend: 10);
+
+            Assert.True(
+                await peer.WaitForCloseAsync(WaitTimeout),
+                "Server không đóng phiên khi payload gửi dở quá hạn handshake");
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task HandshakeDeadline_TrickledBytes_DoNotExtendDeadline()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        const int timeoutMs = 500;
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry, handshakeTimeoutMs: timeoutMs);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            var elapsed = Stopwatch.StartNew();
+
+            // Gửi 1 byte mỗi 100 ms trong 3 s: nếu hạn bị đặt lại theo từng byte thì phiên không bao giờ hết hạn.
+            using var trickleStop = new CancellationTokenSource();
+            Task trickle = Task.Run(async () =>
+            {
+                try
+                {
+                    for (int i = 0; i < 30 && !trickleStop.IsCancellationRequested; i++)
+                    {
+                        await peer.SendRawBytesAsync(new[] { ProtocolConstants.MagicHigh });
+                        await Task.Delay(100, trickleStop.Token);
+                    }
+                }
+                catch
+                {
+                    // Socket đã bị server đóng hoặc hết việc; đây là kết quả mong đợi.
+                }
+            });
+
+            Assert.True(
+                await peer.WaitForCloseAsync(WaitTimeout),
+                "Server không đóng phiên khi hạn handshake hết dù byte vẫn đến");
+
+            long elapsedMs = elapsed.ElapsedMilliseconds;
+            Assert.True(
+                elapsedMs < 2000,
+                $"Hạn handshake bị kéo dài bởi byte đến sau: đóng sau {elapsedMs} ms (hạn {timeoutMs} ms)");
+
+            trickleStop.Cancel();
+            await trickle;
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task HandshakeDeadline_SuccessfulHandshake_OutlivesDeadline()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        const int timeoutMs = 400;
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry, handshakeTimeoutMs: timeoutMs);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("alive-01");
+            await WaitUntilAsync(
+                () => registry.GetById("alive-01")?.IsTcpConnected == true,
+                "phiên chưa đăng ký");
+
+            // Chờ dài hơn hạn: đây chính là phép thử, không phải chờ đồng bộ hoá.
+            await Task.Delay(timeoutMs * 3);
+
+            await peer.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 4242);
+            await WaitUntilAsync(
+                () => registry.GetById("alive-01")?.PingMs >= 4242,
+                "phiên hợp lệ bị cắt sau khi hết hạn handshake");
+            Assert.True(registry.GetById("alive-01")!.IsTcpConnected);
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task ConnectionLimit_RejectsNewConnectionAndKeepsExistingSession()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry, maxConnections: 1);
+        try
+        {
+            await using Peer first = await Peer.ConnectAsync(port);
+            await first.SendHandshakeAsync("limit-01");
+            await WaitUntilAsync(
+                () => registry.GetById("limit-01")?.IsTcpConnected == true,
+                "phiên đầu chưa đăng ký");
+
+            await using Peer extra = await Peer.ConnectAsync(port);
+            Assert.True(
+                await extra.WaitForCloseAsync(WaitTimeout),
+                "Server không đóng kết nối vượt trần");
+
+            // Phiên đang chạy không bị ảnh hưởng bởi kết nối bị từ chối.
+            await first.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 4242);
+            await WaitUntilAsync(
+                () => registry.GetById("limit-01")?.PingMs >= 4242,
+                "phiên hiện có bị ảnh hưởng khi kết nối mới vượt trần");
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task ConnectionLimit_SlotReclaimedAfterEof()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry, maxConnections: 1);
+        try
+        {
+            await using (Peer first = await Peer.ConnectAsync(port))
+            {
+                await first.SendHandshakeAsync("slot-01");
+                await WaitUntilAsync(
+                    () => registry.GetById("slot-01")?.IsTcpConnected == true,
+                    "phiên đầu chưa đăng ký");
+            }
+
+            // Cờ ngắt được đặt sau khi slot đã trả trong OnSessionClosed, nên đây là barrier đúng.
+            await WaitUntilAsync(
+                () => registry.GetById("slot-01")?.IsTcpConnected == false,
+                "phiên đầu chưa đóng sau EOF");
+
+            await using Peer next = await Peer.ConnectAsync(port);
+            await next.SendHandshakeAsync("slot-02");
+            await WaitUntilAsync(
+                () => registry.GetById("slot-02")?.IsTcpConnected == true,
+                "slot chưa được trả sau EOF");
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task ConnectionLimit_SlotReclaimedAfterProtocolError()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry, maxConnections: 1);
+        try
+        {
+            await using (Peer bad = await Peer.ConnectAsync(port))
+            {
+                await bad.SendHandshakeAsync("err-01");
+                await WaitUntilAsync(
+                    () => registry.GetById("err-01")?.IsTcpConnected == true,
+                    "phiên chưa đăng ký");
+
+                // Khung sai magic: vòng đọc kết thúc bằng InvalidDataException, không phải EOF.
+                await bad.SendRawBytesAsync(new byte[ProtocolConstants.HeaderSize]);
+                await WaitUntilAsync(
+                    () => registry.GetById("err-01")?.IsTcpConnected == false,
+                    "phiên lỗi giao thức chưa được đánh dấu ngắt");
+            }
+
+            await using Peer next = await Peer.ConnectAsync(port);
+            await next.SendHandshakeAsync("err-02");
+            await WaitUntilAsync(
+                () => registry.GetById("err-02")?.IsTcpConnected == true,
+                "slot chưa được trả sau lỗi giao thức");
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task Replacement_StillWorksUnderShortHandshakeDeadline()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(
+            registry, telemetry, maxConnections: 4, handshakeTimeoutMs: 1500);
+        try
+        {
+            await using Peer first = await Peer.ConnectAsync(port);
+            await first.SendHandshakeAsync("repl-01");
+            await WaitUntilAsync(
+                () => registry.GetById("repl-01")?.IsTcpConnected == true,
+                "phiên đầu chưa đăng ký");
+
+            await using Peer second = await Peer.ConnectAsync(port);
+            await second.SendHandshakeAsync("repl-01");
+
+            Assert.True(
+                await first.WaitForCloseAsync(WaitTimeout),
+                "Server không đóng phiên cũ khi thay phiên dưới hạn handshake ngắn");
+
+            await second.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 4242);
+            await WaitUntilAsync(
+                () => registry.GetById("repl-01")?.PingMs >= 4242,
+                "phiên mới không hoạt động sau khi thay phiên");
+            Assert.True(registry.GetById("repl-01")!.IsTcpConnected);
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public void ServerOptions_RejectInvalidLimits()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new TcpControlServer(registry, telemetry, 0, IPAddress.Loopback, maxConnections: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new TcpControlServer(registry, telemetry, 0, IPAddress.Loopback, handshakeTimeoutMs: 0));
+    }
+
     private static async Task<(TcpControlServer Server, int Port)> StartServerAsync(
         WorkstationRegistry registry,
-        TelemetryService telemetry)
+        TelemetryService telemetry,
+        int maxConnections = ProtocolConstants.MaxConcurrentTcpConnections,
+        int handshakeTimeoutMs = ProtocolConstants.TcpHandshakeTimeoutMs)
     {
         // Cổng 0: server giữ cổng OS cấp suốt thời gian test, không có khoảng trống như probe-rồi-đóng.
-        var server = new TcpControlServer(registry, telemetry, 0, IPAddress.Loopback);
+        var server = new TcpControlServer(
+            registry,
+            telemetry,
+            0,
+            IPAddress.Loopback,
+            maxConnections,
+            handshakeTimeoutMs);
         await server.StartAsync(CancellationToken.None);
         return (server, server.BoundPort);
     }
@@ -715,6 +1020,32 @@ public sealed class TcpSessionLifecycleTests
         public async Task SendRawAsync(PacketType type, byte[] payload)
         {
             await PacketFramer.WritePacketAsync(_stream, type, payload, _writeLock);
+        }
+
+        /// <summary>Ghi byte thô không đóng khung — dùng để giả lập header/payload gửi dở.</summary>
+        public async Task SendRawBytesAsync(byte[] bytes)
+        {
+            await _writeLock.WaitAsync();
+            try
+            {
+                await _stream.WriteAsync(bytes);
+                await _stream.FlushAsync();
+            }
+            finally
+            {
+                _writeLock.Release();
+            }
+        }
+
+        /// <summary>Gửi trọn header khai báo <paramref name="declaredLength"/> nhưng chỉ một phần payload.</summary>
+        public Task SendPartialFrameAsync(PacketType type, int declaredLength, int payloadBytesToSend)
+        {
+            byte[] buffer = new byte[ProtocolConstants.HeaderSize + payloadBytesToSend];
+            buffer[0] = ProtocolConstants.MagicHigh;
+            buffer[1] = ProtocolConstants.MagicLow;
+            buffer[2] = (byte)type;
+            BinaryPrimitives.WriteInt32BigEndian(buffer.AsSpan(3, 4), declaredLength);
+            return SendRawBytesAsync(buffer);
         }
 
         public async Task<PacketEnvelope?> ReadUntilTypeAsync(PacketType type, TimeSpan timeout)

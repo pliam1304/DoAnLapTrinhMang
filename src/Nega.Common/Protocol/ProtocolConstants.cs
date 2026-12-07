@@ -21,6 +21,10 @@ public static class ProtocolConstants
     public const int TcpPingIntervalMs = 5000;
     public const int FailSafeAutoUnlockSeconds = 30;
 
+    // Giới hạn tài nguyên phía Server (P1c). Đây là tham số thiết kế cho phòng ~30 máy, không phải số đo.
+    public const int TcpHandshakeTimeoutMs = 5000;
+    public const int MaxConcurrentTcpConnections = 64;
+
     // Giới hạn kích thước gói tối đa (10 MB) để chống tràn bộ nhớ khi frame bị lỗi
     public const int MaxPayloadSizeBytes = 10 * 1024 * 1024;
 }

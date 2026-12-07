@@ -24,11 +24,16 @@ public sealed class TcpControlServer : BackgroundService
     private readonly TelemetryService _telemetry;
     private readonly int _tcpPort;
     private readonly IPAddress _bindAddress;
+    private readonly int _maxConnections;
+    private readonly int _handshakeTimeoutMs;
 
     // Chỉ một phiên hiện hành cho mỗi ClientId; _sessionGate giữ dictionary phiên và trạng thái registry luôn khớp nhau.
     private readonly ConcurrentDictionary<string, ClientSession> _sessions = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<ClientSession, Task> _runningSessions = new();
     private readonly object _sessionGate = new();
+
+    // Số kết nối TCP đang sống, tính cả phiên chưa handshake. Tăng ngay sau accept, giảm đúng một lần ở OnSessionClosed.
+    private int _liveConnections;
 
     /// <summary>Cổng thực tế listener đang giữ; hữu ích khi cấu hình cổng 0 để OS cấp cổng.</summary>
     public int BoundPort { get; private set; }
@@ -37,12 +42,26 @@ public sealed class TcpControlServer : BackgroundService
         WorkstationRegistry registry,
         TelemetryService telemetry,
         int tcpPort = ProtocolConstants.DefaultTcpControlPort,
-        IPAddress? bindAddress = null)
+        IPAddress? bindAddress = null,
+        int maxConnections = ProtocolConstants.MaxConcurrentTcpConnections,
+        int handshakeTimeoutMs = ProtocolConstants.TcpHandshakeTimeoutMs)
     {
+        if (maxConnections < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxConnections), maxConnections, "Trần kết nối TCP phải lớn hơn 0.");
+        }
+
+        if (handshakeTimeoutMs < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(handshakeTimeoutMs), handshakeTimeoutMs, "Hạn handshake phải lớn hơn 0 ms.");
+        }
+
         _registry = registry;
         _telemetry = telemetry;
         _tcpPort = tcpPort;
         _bindAddress = bindAddress ?? IPAddress.Any;
+        _maxConnections = maxConnections;
+        _handshakeTimeoutMs = handshakeTimeoutMs;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -59,12 +78,25 @@ public sealed class TcpControlServer : BackgroundService
             while (!stoppingToken.IsCancellationRequested)
             {
                 System.Net.Sockets.TcpClient tcpClient = await listener.AcceptTcpClientAsync(stoppingToken).ConfigureAwait(false);
+
+                // Trần kết nối đang sống, tính cả phiên chưa handshake: vượt trần thì đóng ngay kết nối mới,
+                // không đụng tới các phiên đang chạy.
+                if (Interlocked.Increment(ref _liveConnections) > _maxConnections)
+                {
+                    Interlocked.Decrement(ref _liveConnections);
+                    string remote = (tcpClient.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "?";
+                    _telemetry.AddLog("TCP", $"Từ chối kết nối TCP từ {remote}: đã đủ trần {_maxConnections} kết nối đang sống");
+                    tcpClient.Close();
+                    continue;
+                }
+
                 var session = new ClientSession(
                     tcpClient,
                     _registry,
                     _telemetry,
                     RegisterClientSessionAsync,
-                    OnSessionClosed);
+                    OnSessionClosed,
+                    _handshakeTimeoutMs);
 
                 // Theo dõi cả phiên chưa handshake để dừng server không bỏ sót socket nào.
                 Task run = session.RunSessionAsync(stoppingToken);
@@ -132,7 +164,13 @@ public sealed class TcpControlServer : BackgroundService
             {
                 try
                 {
-                    await oldRun.ConfigureAwait(false);
+                    // Chờ phiên cũ đóng nhưng không vượt hạn handshake của phiên mới. Chỉ cancel vòng đọc
+                    // sẽ để task phiên kẹt ở đây vô hạn và giữ slot.
+                    await oldRun.WaitAsync(session.HandshakeDeadlineToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Hết hạn handshake khi đang chờ thay phiên: phiên mới tự đóng theo deadline.
                 }
                 catch
                 {
@@ -148,6 +186,10 @@ public sealed class TcpControlServer : BackgroundService
     /// </summary>
     private void OnSessionClosed(ClientSession session)
     {
+        // Trả slot đúng một lần: OnSessionClosed chạy một lần khi task phiên kết thúc
+        // (EOF, lỗi, hết hạn handshake, dừng server hoặc bị thay phiên).
+        Interlocked.Decrement(ref _liveConnections);
+
         _runningSessions.TryRemove(session, out _);
 
         string? clientId = session.ClientId;
