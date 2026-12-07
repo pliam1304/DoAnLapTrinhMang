@@ -12,7 +12,7 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
 | P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b hoàn thành sau review độc lập 53/53 pass (`84d7ec6`). P1c hoàn thành sau review độc lập tại `3344735` (67/67 pass, loopback macOS) |
-| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a xong (Codex 79/79 tại `01f9f3f`). P2b1 xong phần triển khai, **CHỜ REVIEW**: pending ledger + cổng ACK (93/93 pass, loopback macOS). P2b2 chưa làm |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a xong (Codex 79/79 tại `01f9f3f`). P2b1 đã sửa review OC-01, **CHỜ REVIEW**: pending ledger + cổng ACK (98/98 pass, loopback macOS). P2b2 chưa làm |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
 | P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
@@ -154,3 +154,16 @@ Trạng thái: **CHỜ REVIEW**, chưa chuyển P2b2. Giới hạn: chưa có AC
 ## Codex review WB-06 — chuyển executor OpenCode / OC-01
 
 93/93 test cũ pass độc lập, regression cancel nhận nhầm ACK SHUTDOWN fail. P2b1 chưa nghiệm thu. OC-01 sửa loại ACK theo action, TTL bao phủ countdown và ownership/duplicate key ledger theo `nguyen-log/04-kiem-thu/2026-12-07-review-wb-06.md`. WorkBuddy hết quota; từ gói này giao đúng phiên OpenCode desktop đang mở. Không chuyển P2b2.
+
+## OC-01 / WB-06R đã xử lý — CHỜ REVIEW (07/12/2026)
+
+Commit code/test `7a89cac`, base `d7d4362`. Sửa đúng ba điểm review và barrier:
+
+1. **ACK theo action:** lệnh cancel chỉ nhận `CANCEL_SHUTDOWN` (terminal, gỡ entry ngay); lệnh shutdown chỉ nhận `SHUTDOWN` rồi `SHUTDOWN_COMPLETED`, **không** nhận `CANCEL_SHUTDOWN`. Giữ hỗ trợ ACK khởi đầu và hoàn tất.
+2. **TTL hữu hạn bao phủ countdown:** shutdown dùng `_pendingTtl + DelaySeconds` (delay clamp 5..300 s), nên tối đa 330 s; cancel/lock/alert vẫn dùng cửa sổ ACK 30 s. Test bằng đồng hồ điều khiển của ledger, không chờ thật.
+3. **Ownership ledger:** `TryRegister` từ chối key `(ClientId, CommandId)` đang sống thay vì ghi đè; `Remove` chỉ xoá entry thuộc đúng instance `ClientSession`. Cleanup phiên cũ cùng `ClientId` không xoá lệnh phiên mới.
+4. **Barrier:** mỗi lần `BarrierAsync` dùng marker RTT tăng dần, không còn xanh nhờ `PingMs` cũ.
+
+Test: **98/98 pass** (93 cũ + regression Codex + 4 case mới), build 0 warning/0 error. Mutation **W** (bộ ACK chung) đỏ 2 case; **X** (shutdown chỉ 30 s) đỏ case countdown; **X2** (TTL 3 650 ngày) đỏ case expiry; **Y** (ghi đè key trùng) và **Z** (Remove vô điều kiện) đỏ case ownership. Chi tiết, lệnh và một lần hiếm 97/98 không tái hiện trong 70 lần full suite sau đó: `nguyen-log/04-kiem-thu/2026-12-07-oc-01.md`.
+
+Trạng thái: **CHỜ REVIEW**, chưa chuyển P2b2. Giới hạn: TTL kiểm bằng đồng hồ điều khiển, chưa chứng minh timer Windows; cancel không mang ID lệnh shutdown cũ nên entry cũ sống tới hết TTL (có biên); ACK timeout không tự reset `IsShutdownPending`/registry; chưa retry/UI/TLS/OS thật/30 máy/benchmark; `sentCount` giữ nguyên nghĩa "đã ghi lên socket".

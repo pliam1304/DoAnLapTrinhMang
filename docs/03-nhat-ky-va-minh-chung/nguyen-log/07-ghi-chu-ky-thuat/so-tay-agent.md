@@ -106,7 +106,7 @@ title: Sổ tay bàn giao và kinh nghiệm cho agent
 - WB-03R: đã xử lý R1 (casing), **chờ review vòng 2**. 53/53 pass sau khi phục hồi mutation; chưa chuyển P2.
 - WB-04 / P1c: deadline handshake + trần 64 kết nối, **đã được Codex chấp nhận** tại `cee9654` (chạy độc lập 67/67 pass). WB-04R đã sửa R1/R2 và cleanup; mutation I/M đỏ đúng test, mutation J âm tính có ghi lại.
 - WB-05 / P2a: deadline gửi (chờ lock + ghi frame) và dispatch có concurrency hữu hạn, **đã được Codex chấp nhận** tại `ba3dfb7` (chạy độc lập 79/79 pass). WB-05R bổ sung bằng chứng trần dispatch và huỷ khi đang chạy.
-- WB-06 / P2b1: pending ledger + cổng ACK, **93/93 pass**, **CHỜ REVIEW**. Mutation S/U/V đỏ đúng test. Chưa chuyển P2b2 (ACK timeout/retry/idempotency).
+- WB-06 / P2b1: pending ledger + cổng ACK, **98/98 pass**, **CHỜ REVIEW** (OC-01 đã sửa ACK theo action, TTL countdown và ownership ledger; commit `7a89cac`). Mutation S/U/V của WB-06 và W/X/X2/Y/Z của OC-01 đỏ đúng test. Chưa chuyển P2b2 (ACK timeout/retry/idempotency).
 - Việc tiếp theo (chưa làm): P2b2 — ACK timeout, retry có `CommandId`, idempotency phía Agent, heartbeat/reconnect; cân nhắc giới hạn payload trước xác thực. Chỉ bắt đầu sau khi P2b1 được duyệt.
 - Thay đổi có sẵn cần giữ: nhật ký `01-tien-trinh/nhat-ky-lam-viec.md`, `docs/index.md`, thư mục tài liệu hướng phát triển và `.workbuddy-ai/memory/2026-12-06.md`. Kiểm tra lại status vì danh sách có thể đổi.
 
@@ -195,3 +195,32 @@ Phải chặn ở **ba** nơi, không chỉ một: `WorkstationRegistry.UpdateAc
 - **Không `git checkout --` trên tệp đang chứa thay đổi chưa commit** để phục hồi mutation. Việc này đã xoá mất cổng ACK vừa viết trong `ClientSession.cs`. Sao lưu ra `/tmp` trước, rồi `cp` ngược lại.
 - Sửa file lớn bằng `perl -0pi` có thể **âm thầm không khớp** và làm rơi dòng lân cận (đã làm mất `_registry.UpdateAckState(ack)`), mà build vẫn xanh. Sau mỗi lần sửa hàng loạt phải đọc lại vùng vừa sửa, và tin test chứ không tin build.
 - Test cũ không gắn lệnh (ACK với `CommandId` tuỳ ý) là **phát hiện đúng**, không phải phiền toái: chúng đỏ ngay khi bật cổng, xác nhận cổng có hiệu lực. Sửa fixture bằng cách phát lệnh thật rồi đọc `CommandId` từ frame, giữ nguyên assertion P1.
+
+## OC-01 / WB-06R — sửa review WB-06
+
+### ACK phải theo action, không theo "mọi nhánh có thể"
+
+`SendShutdownCommandAsync` từng dùng chung `{ SHUTDOWN, SHUTDOWN_COMPLETED, CANCEL_SHUTDOWN }` cho cả action shutdown và cancel. Agent thực tế chỉ đi **một** nhánh: cancel trả `CANCEL_SHUTDOWN` rồi return; shutdown trả `SHUTDOWN` rồi `SHUTDOWN_COMPLETED` sau countdown. Vì vậy spec phải là:
+
+- cancel: `{ CANCEL_SHUTDOWN }`, terminal `CANCEL_SHUTDOWN`;
+- shutdown: `{ SHUTDOWN, SHUTDOWN_COMPLETED }`, terminal `SHUTDOWN_COMPLETED`, **không** nhận `CANCEL_SHUTDOWN`.
+
+Bài học lặp lại từ lệnh khoá: tập loại ACK phải suy từ payload/action thực tế, không phải hợp của mọi loại "có thể" trong enum.
+
+### `DefaultTtl` là cửa sổ chờ ACK, không phải tổng hạn lệnh
+
+Agent clamp countdown 5..300 s, nên `SHUTDOWN_COMPLETED` có thể tới sau 30 s. Shutdown dùng `_pendingTtl + DelaySeconds` (tối đa 330 s); cancel/lock/alert vẫn 30 s. Muốn test không chờ thật: `PendingCommandLedger` nhận `Func<DateTimeOffset>`; harness truyền `ledgerClock`, test đẩy 200 s rồi 100 s và kiểm cả ACK khởi đầu lẫn ACK hoàn tất. Thêm case expiry ở 5 + 30 + 1 s để chứng minh hạn **hữu hạn**, không chỉ "đủ dài".
+
+### Ownership khi trùng key
+
+`TryRegister` phải **từ chối** key `(ClientId, CommandId)` đang sống, không gán đè entry. `Remove(session, id)` phải so `ReferenceEquals(entry.Session, session)` trước khi xoá; `RemoveForSession` đã đúng từ trước. Test dùng hai phiên thật cùng `ClientId`: đăng ký key cho phiên mới, thử đăng ký trùng từ phiên cũ, rồi gọi cleanup/Remove của phiên cũ — entry phiên mới phải còn và ACK phiên mới vẫn `Accepted`.
+
+### Barrier pong phải có marker tăng dần
+
+`BarrierAsync` cũ dùng `pingMs` cố định; lần gọi thứ hai thấy `PingMs` cũ đã đủ lớn nên trả về trước khi ACK mới được xử lý. Dùng `Interlocked.Add` trên một marker tăng dần cho mỗi lần barrier; không truyền ngưỡng thủ công.
+
+### Bài học mutation
+
+Mutation W (dùng lại bộ ACK chung) lần đầu chỉ làm test cancel đỏ; test chiều ngược vẫn xanh vì `CANCEL_SHUTDOWN` bị chấp nhận nhưng trạng thái cuối `IsShutdownPending` vẫn false. Phải assert **dấu hiệu bị từ chối** (`LastAckDetail` không đổi + log "loại ACK không thuộc lệnh"), không chỉ trạng thái cuối. Tương tự, test expiry phải assert `LastAckDetail`/log, nếu không ACK được chấp nhận cũng cho ra cùng trạng thái cuối và sổ 0.
+
+Kết quả OC-01: **98/98 pass**, build 0 warning/0 error, commit `7a89cac`. Mutation W/X/X2/Y/Z đều đỏ đúng case; chi tiết trong `04-kiem-thu/2026-12-07-oc-01.md`. Trạng thái **CHỜ REVIEW**, chưa chuyển P2b2.
