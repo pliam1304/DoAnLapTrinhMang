@@ -53,13 +53,25 @@ title: Sổ tay bàn giao và kinh nghiệm cho agent
 - Hai lớp sửa bù nhau: chuẩn hóa theo phiên xử lý cùng phiên; comparer xử lý reconnect đổi casing (vì `ClientSession.ClientId` mới là chuỗi khác). Mutation chỉ tắt một lớp sẽ đỏ đúng một test.
 - Khi mutation test: nhớ phục hồi file và `grep` sạch dấu mutation trước khi build, nếu không kết quả 53/53 là của bản đã sửa dở.
 
+### Sau P1c (WB-04, deadline handshake + trần kết nối)
+
+- Deadline handshake arm **trong constructor** `ClientSession` (`CancelAfter(handshakeTimeoutMs)`), ngay sau `AcceptTcpClientAsync` nên mốc là lúc accept. Không re-arm ở bất kỳ đâu trong vòng đọc — đó là điều kiện "không reset mỗi byte".
+- Tắt hạn bằng `CancelAfter(Timeout.InfiniteTimeSpan)`, **không** `Cancel()`: `Cancel()` sẽ kích callback đóng socket và giết luôn phiên vừa handshake xong.
+- Hạn được đưa vào `CreateLinkedTokenSource(ct, _handshakeCts.Token)` để hết hạn và dừng server dùng chung một token cho hai vòng lặp.
+- Callback `RegisterClientSessionAsync` nhận `session.HandshakeDeadlineToken` và dùng `oldRun.WaitAsync(token)`. Nếu chỉ cancel vòng đọc, task phiên kẹt ở `await oldRun` vô hạn → `_onClosed` không chạy → slot không trả, `_sessions` giữ phiên chết.
+- Bất biến chống ghost: `_onClosed` chỉ chạy sau `await Task.WhenAll(readTask, pingTask)`, mà `readTask` chính là task đang chạy `_onHandshake`. Nên `_sessions[clientId]` luôn được ghi xong trước khi bị gỡ.
+- Trần kết nối: `Interlocked.Increment` ngay sau accept, `> max` thì `Decrement` + `Close()` + `continue` (không tạo `ClientSession`). Slot trả đúng một lần ở dòng đầu `OnSessionClosed` — chạy một lần khi task phiên kết thúc.
+- **Quan sát có bằng chứng**: trên macOS/.NET 8, chỉ cancel token cũng đủ bỏ chặn `ReadAsync` — mutation bỏ `Register(Close)` **không** làm test deadline đỏ. Vẫn giữ đăng ký đóng socket vì Windows chưa kiểm chứng và vì trường hợp vòng đọc kẹt trong callback; nhưng **không** được nói test đã chứng minh điều đó.
+- Payload trước xác thực: `PacketFramer` cấp phát theo 4 byte length khai báo (tối đa 10 MB) **trước** khi biết là Handshake. Trần 64 → xấu nhất ~640 MB. Chưa sửa vì phải đổi cách đọc theo trạng thái phiên.
+
 ## Trạng thái bàn giao
 
 - WB-01: khảo sát xong, Codex kiểm chứng những điểm chính và viết kế hoạch.
 - WB-02 / P0 + P1a: **đã được Codex chấp nhận** tại `fa08ab7` (chạy độc lập 41/41 pass). Branch `codex/nguyen-network-hardening`; commit `2b2fdf8` (code + test vòng 1), `0aba3c5` (docs vòng 1), `9da59bd` (sửa R1/R2 + test), `b1a73d5` (docs R).
 - WB-03 / P1b: xong phần triển khai, **chờ Codex review**. Commit `4829a84` (code + test) + commit tài liệu riêng. Test 51/51 pass trên loopback macOS; chưa chạy Windows, chưa chạy 30 phiên, chưa build website.
 - WB-03R: đã xử lý R1 (casing), **chờ review vòng 2**. 53/53 pass sau khi phục hồi mutation; chưa chuyển P2.
-- Việc tiếp theo (chưa làm): P2 — deadline handshake, giới hạn số phiên chưa xác thực, command ledger/`CommandId`, phát lệnh độc lập có deadline, heartbeat/reconnect. Chỉ bắt đầu sau khi P1b được duyệt.
+- WB-04 / P1c: deadline handshake + trần 64 kết nối, **chờ Codex review**. 63/63 pass (53 cũ + 10 case mới); mutation I/K/L đỏ đúng test, mutation J âm tính có ghi lại. Chưa chuyển P2.
+- Việc tiếp theo (chưa làm): P2 — command ledger/`CommandId`, phát lệnh độc lập có deadline, heartbeat/reconnect; cân nhắc giới hạn payload trước xác thực. Chỉ bắt đầu sau khi P1c được duyệt.
 - Thay đổi có sẵn cần giữ: nhật ký `01-tien-trinh/nhat-ky-lam-viec.md`, `docs/index.md`, thư mục tài liệu hướng phát triển và `.workbuddy-ai/memory/2026-12-06.md`. Kiểm tra lại status vì danh sách có thể đổi.
 
 ## Mẫu ghi sau mỗi lượt
