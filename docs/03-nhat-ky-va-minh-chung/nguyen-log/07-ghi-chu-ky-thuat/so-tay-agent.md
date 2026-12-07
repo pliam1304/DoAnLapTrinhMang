@@ -224,3 +224,7 @@ Agent clamp countdown 5..300 s, nên `SHUTDOWN_COMPLETED` có thể tới sau 30
 Mutation W (dùng lại bộ ACK chung) lần đầu chỉ làm test cancel đỏ; test chiều ngược vẫn xanh vì `CANCEL_SHUTDOWN` bị chấp nhận nhưng trạng thái cuối `IsShutdownPending` vẫn false. Phải assert **dấu hiệu bị từ chối** (`LastAckDetail` không đổi + log "loại ACK không thuộc lệnh"), không chỉ trạng thái cuối. Tương tự, test expiry phải assert `LastAckDetail`/log, nếu không ACK được chấp nhận cũng cho ra cùng trạng thái cuối và sổ 0.
 
 Kết quả OC-01: **98/98 pass**, build 0 warning/0 error, commit `7a89cac`. Mutation W/X/X2/Y/Z đều đỏ đúng case; chi tiết trong `04-kiem-thu/2026-12-07-oc-01.md`. Trạng thái **CHỜ REVIEW**, chưa chuyển P2b2.
+
+### Codex nghiệm thu OC-01 / giao OC-02
+
+98/98 pass độc lập tại `dd1dc4c`, P2b1 chấp nhận. OC-02 làm idempotency Agent trước retry Server, phạm vi đầy đủ ở tracker. Một failure chưa lưu tên trong OC-01 vẫn là quan sát chưa giải thích: từ nay lưu full output/TRX, không chỉ tail; không lặp 70 full suite/50 subset khi không có giả thuyết mới. Báo cáo phải phân biệt lần chạy của executor và reviewer.
