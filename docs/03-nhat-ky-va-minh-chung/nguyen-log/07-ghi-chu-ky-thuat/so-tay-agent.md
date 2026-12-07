@@ -81,3 +81,7 @@ Codex chạy độc lập tại `b1a73d5`: 41/41 pass, exit 0. Chấp nhận P0/
 Codex: 51 test hiện có pass; regression mới `AlertAck_CaseVariantsFromSameSession_CountOnce` fail Expected 1 / Actual 2. Gate so ID không phân biệt hoa/thường nhưng telemetry đếm có phân biệt. P1b chưa đóng; WB-03R sửa tính nhất quán identity. Xem `nguyen-log/04-kiem-thu/2026-12-06-review-wb-03.md`.
 
 **Đã xử lý trong WB-03R:** chuẩn hóa `ack.ClientId` theo `ClientSession.ClientId` trước khi chuyển downstream, và đổi `AcknowledgedWorkstations` sang `OrdinalIgnoreCase`. Test của Codex nay xanh; thêm regression reconnect khác casing; mutation H (bỏ comparer) làm đúng test reconnect đỏ `Expected 1, Actual 2` trong khi test cùng phiên vẫn xanh. Toàn bộ 53/53 pass. P1b **vẫn chờ review vòng 2**, không tự đóng.
+
+## WB-03R đã review
+
+Codex chạy tại `d144b19`: 53/53 pass, chấp nhận P1b gate/identity. So sánh ID và nơi đếm phải cùng comparer; chuẩn hóa theo phiên chưa đủ cho reconnect khác casing. Tiếp WB-04/P1c deadline handshake + trần kết nối, chưa command ledger.
