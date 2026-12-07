@@ -150,3 +150,7 @@ Cấu trúc: trần cứng `DefaultCapacity = 1024`, hạn `DefaultTtl = 30 s`, 
 Test: **93/93 pass** (từ 79), build 0 warning/0 error, lặp 4 lần; 12 case ledger mới trong `PendingAckLedgerTests.cs`, hạ tầng TCP tách sang `TcpTestHarness.cs`. Mutation: **S** (bỏ cổng) đỏ 9/12, **U** (Remove vô điều kiện) đỏ 6/12, **V** (bỏ đăng ký) đỏ 8/12.
 
 Trạng thái: **CHỜ REVIEW**, chưa chuyển P2b2. Giới hạn: chưa có ACK timeout/retry/idempotency phía Agent nên vẫn không phát hiện Agent chết sau khi ghi hoặc thực thi lại; trần 1 024 là toàn cục nên phòng rất lớn có thể bị **từ chối gửi** (có log) thay vì gửi mà không theo dõi; seam `WriteOverride` chỉ chứng minh ACK chen trong lúc `await` của tầng ghi; chưa Windows/30 máy/website/benchmark.
+
+## Codex review WB-06 — chuyển executor OpenCode / OC-01
+
+93/93 test cũ pass độc lập, regression cancel nhận nhầm ACK SHUTDOWN fail. P2b1 chưa nghiệm thu. OC-01 sửa loại ACK theo action, TTL bao phủ countdown và ownership/duplicate key ledger theo `nguyen-log/04-kiem-thu/2026-12-07-review-wb-06.md`. WorkBuddy hết quota; từ gói này giao đúng phiên OpenCode desktop đang mở. Không chuyển P2b2.
