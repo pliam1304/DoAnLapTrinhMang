@@ -12,7 +12,7 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
 | P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b hoàn thành sau review độc lập 53/53 pass (`84d7ec6`). P1c hoàn thành sau review độc lập tại `3344735` (67/67 pass, loopback macOS) |
-| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | Chưa làm |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a xong phần triển khai, **CHỜ REVIEW**: deadline gửi + dispatch song song hữu hạn (75/75 pass, loopback macOS). P2b chưa làm |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
 | P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
@@ -94,3 +94,13 @@ Phát lệnh nhiều máy với concurrency hữu hạn, không để một slow
 Test tất định: writer bị giữ/slow write, thời gian chờ lock cũng hết hạn, peer khỏe nhận dù peer khác bị chặn, lỗi một peer không hủy cả đợt, cancel/Stop thu hồi task, ghi lỗi không tái sử dụng phiên. Dùng seam nhỏ nếu cần, không dựa vào việc làm đầy socket buffer tùy OS. Ít nhất một regression đỏ trước sửa hoặc mutation có ý nghĩa; sau mutation phục hồi và build/test lại.
 
 Đọc docs hiện có, sổ tay agent và quy ước trước sửa. Phạm vi chủ yếu TcpServer, caller bị ảnh hưởng, test và docs. Chưa làm command ledger/ACK timeout/retry/idempotency/heartbeat/TLS/OS/benchmark; đó là các gói sau. Ghi log WB-05, cập nhật sổ tay và tracker CHỜ REVIEW, commit riêng code/test và docs bằng identity hiện có; không push/merge. Bảo toàn nhật ký tổng và memory đang dirty. Giao xong chờ người dùng báo agent hoàn tất.
+
+## WB-05 đã triển khai — CHỜ REVIEW (07/12/2026)
+
+Đường gửi phía Server nay có **một hạn duy nhất cho mỗi lần gửi** (`TcpSendTimeoutMs = 2000`, `ProtocolConstants.cs:28-30`) bọc cả bước chờ write lock lẫn bước ghi frame, tạo bằng `CreateLinkedTokenSource(ct, _lifetime)` + `CancelAfter` (`ClientSession.cs:164-221`). Huỷ khi còn chờ lock thì trả `false` và **không** đóng phiên (chưa có byte nào rời đi); lỗi hoặc huỷ trong vùng ghi thì `Close()` vì khung có thể dở dang, không được tái sử dụng stream. `PacketFramer.WriteFrameAsync` được tách khỏi `WritePacketAsync` để caller đặt một hạn cho cả hai bước; chữ ký `WritePacketAsync` giữ nguyên nên 5 chỗ gọi phía Agent không đổi.
+
+Phát lệnh nhiều máy dùng cổng `SemaphoreSlim(MaxDispatchConcurrency = 8)` quanh mỗi lần gửi (`TcpControlServer.cs:383-440`), `await Task.WhenAll` nên `sentCount` vẫn là số ghi thành công thật tại thời điểm trả về — không phải số Agent đã thực thi. Bốn lệnh công khai nhận thêm `CancellationToken ct = default` ở cuối danh sách tham số, caller cũ không phải sửa. Wire protocol không đổi.
+
+8 test mới + 2 case validate mở rộng: tổng **75/75 pass**, build 0 warning/0 error (lặp 3 lần). Mutation N (dispatch tuần tự), O (đóng phiên khi huỷ lúc chờ lock), P (không đóng khi ghi lỗi), Q (bỏ `_lifetime`) đều làm test đỏ đúng thông điệp. Hai lần mutation đầu cho kết quả sai lệch và đã sửa: seam đếm cả gói ping 5 s, và vòng ping `Close()` hộ test — chi tiết trong `nguyen-log/04-kiem-thu/2026-12-07-wb-05.md` §5.
+
+Trạng thái: **CHỜ REVIEW**, chưa chuyển P2b. Giới hạn: `sentCount` vẫn chỉ là "đã ghi lên socket" (chưa có `CommandId`/ACK timeout/retry); hạn gửi được kiểm bằng seam nên chưa chứng minh hành vi driver NIC Windows; cổng concurrency là per-call, không phải trần toàn server; chưa chạy Windows/30 máy/website/benchmark; 2 000 ms và 8 là quyết định thiết kế, không phải số đo.

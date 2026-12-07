@@ -72,14 +72,31 @@ title: Sổ tay bàn giao và kinh nghiệm cho agent
 - Cleanup không chứng minh được bằng test đỏ; chỉ chứng minh được "không ném exception trên mọi đường thoát". Đừng nhận mạnh hơn.
 - Validate tham số đặt ở chính constructor được gọi trực tiếp (`ClientSession`), không chỉ ở tầng trên (`TcpControlServer`).
 
+### Sau P2a (WB-05, deadline gửi + dispatch song song)
+
+- **Một CTS cho cả hai bước.** Hạn gửi phải bọc *chờ write lock* **và** *ghi frame* trong cùng một `CancellationTokenSource` (`CreateLinkedTokenSource(ct, _lifetime)` + `CancelAfter(sendTimeoutMs)`). Nếu đặt hạn riêng cho từng bước thì tổng thời gian chờ là 2×hạn — sai yêu cầu "một hạn cho một lần gửi".
+- **Ranh giới "chưa ghi" / "đã ghi" quyết định có đóng phiên hay không.** Huỷ khi còn chờ lock ⇒ chưa có byte nào ⇒ trả `false`, **không** đóng. Huỷ/lỗi trong vùng ghi ⇒ khung có thể dở dang ⇒ `Close()`. Đóng phiên khi chưa ghi là phạt oan peer chỉ vì hàng đợi dài; không đóng khi đã ghi dở là để stream mất đồng bộ cho mọi gói sau.
+- **Tách `PacketFramer.WriteFrameAsync` khỏi `WritePacketAsync`** thay vì copy code đóng header. `WritePacketAsync` giữ nguyên chữ ký nên 5 chỗ gọi phía Agent (`TcpClientAgent.cs:109, 120, 209, 281, 300`) không phải sửa — đó là lý do chọn cách tách này thay vì đổi API.
+- **`_lifetime` là token liên kết của `RunSessionAsync`** (hạn handshake + dừng server), gán ở đầu `RunSessionAsync`. Thiếu nó trong CTS gửi thì phiên đã đóng vẫn chờ lock tới hết hạn — mutation Q chứng minh đúng điểm này.
+- **`CreateLinkedTokenSource` có thể ném `ObjectDisposedException`** khi phiên đã dọn `_lifetime`; bắt riêng và trả `false`. Không bắt thì lỗi dọn dẹp của phiên cũ thành exception ở caller.
+- **Cổng concurrency đặt ở tầng dispatch, không ở `ClientSession`.** Mỗi phiên đã có `_writeLock` riêng; cổng `SemaphoreSlim(_dispatchConcurrency, …)` giới hạn *một đợt phát lệnh*, để peer chậm giữ một slot tối đa bằng hạn gửi của nó. Đây là giới hạn **per-call**, không phải trần toàn server — đừng mô tả mạnh hơn.
+- **Giữ `await Task.WhenAll`**, không "bắn rồi quên": `sentCount` phải là số thật tại thời điểm trả về, đúng hợp đồng cũ. Đổi sang fire-and-forget sẽ làm con số đó thành vô nghĩa.
+- **Bẫy test lần này (quan trọng):**
+  - Seam đếm **mọi** gói thì vòng ping 5 s cũng chạm bộ đếm ⇒ test dispatch "song song" pass dù tuần tự. Seam chỉ được chặn đúng `PacketType.CmdLockInput`.
+  - Vòng ping 5 s gặp lỗi ghi rồi `Close()` **hộ** test ⇒ mutation bỏ `Close()` vẫn xanh. Phải assert đóng trong **1 s**, không phải 5 s.
+  - `NetworkStream` có thể bọc *huỷ do hết giờ đọc* thành `IOException` ⇒ `WaitForCloseAsync` báo "đã đóng" sai. Thêm `catch (IOException) when (cts.IsCancellationRequested)` trả `false`/`null` **trước** nhánh `IOException` cũ.
+- Seam `ClientSession.WriteOverride` thay **bước ghi** (đang giữ lock), không thay đường quyết định; `TcpControlServer.SessionForTest` chỉ để lấy phiên thật. Ba kiểu seam: treo-bỏ-qua-token (mô phỏng write kẹt OS), treo-tôn-trọng-token (mô phỏng hết hạn giữa ghi), ném ngay (mô phỏng lỗi ghi).
+- Vẫn giữ nguyên tắc cũ: sau khi phục hồi mutation phải build `--no-incremental`, nếu không sẽ chạy lại binary đã sửa dở.
+
 ## Trạng thái bàn giao
 
 - WB-01: khảo sát xong, Codex kiểm chứng những điểm chính và viết kế hoạch.
 - WB-02 / P0 + P1a: **đã được Codex chấp nhận** tại `fa08ab7` (chạy độc lập 41/41 pass). Branch `codex/nguyen-network-hardening`; commit `2b2fdf8` (code + test vòng 1), `0aba3c5` (docs vòng 1), `9da59bd` (sửa R1/R2 + test), `b1a73d5` (docs R).
 - WB-03 / P1b: xong phần triển khai, **chờ Codex review**. Commit `4829a84` (code + test) + commit tài liệu riêng. Test 51/51 pass trên loopback macOS; chưa chạy Windows, chưa chạy 30 phiên, chưa build website.
 - WB-03R: đã xử lý R1 (casing), **chờ review vòng 2**. 53/53 pass sau khi phục hồi mutation; chưa chuyển P2.
-- WB-04 / P1c: deadline handshake + trần 64 kết nối, **chờ review vòng 2**. WB-04R đã sửa R1/R2 và cleanup: 67/67 pass; mutation I/M đỏ đúng test, mutation J âm tính có ghi lại. Chưa chuyển P2.
-- Việc tiếp theo (chưa làm): P2 — command ledger/`CommandId`, phát lệnh độc lập có deadline, heartbeat/reconnect; cân nhắc giới hạn payload trước xác thực. Chỉ bắt đầu sau khi P1c được duyệt.
+- WB-04 / P1c: deadline handshake + trần 64 kết nối, **đã được Codex chấp nhận** tại `cee9654` (chạy độc lập 67/67 pass). WB-04R đã sửa R1/R2 và cleanup; mutation I/M đỏ đúng test, mutation J âm tính có ghi lại.
+- WB-05 / P2a: deadline gửi (chờ lock + ghi frame) và dispatch có concurrency hữu hạn, **chờ Codex review**. 75/75 pass; mutation N/O/P/Q đỏ đúng test; hai lần mutation đầu phải sửa test/seam vì đỏ-xanh vì lý do sai (đã ghi ở mục P2a). Chưa chuyển P2b.
+- Việc tiếp theo (chưa làm): P2b — command ledger/`CommandId`, ACK timeout, retry/idempotency, heartbeat/reconnect; cân nhắc giới hạn payload trước xác thực. Chỉ bắt đầu sau khi P2a được duyệt.
 - Thay đổi có sẵn cần giữ: nhật ký `01-tien-trinh/nhat-ky-lam-viec.md`, `docs/index.md`, thư mục tài liệu hướng phát triển và `.workbuddy-ai/memory/2026-12-06.md`. Kiểm tra lại status vì danh sách có thể đổi.
 
 ## Mẫu ghi sau mỗi lượt
@@ -115,3 +132,11 @@ Codex: 63/63 pass nhưng hai bằng chứng chưa đủ. R1: test nhỏ giọt g
 ### Nghiệm thu WB-04R / chuyển WB-05
 
 Codex kiểm tra độc lập 67/67 pass tại `3344735`; P1c được chấp nhận. Gói WB-05 chỉ deadline gửi và dispatch có concurrency hữu hạn, theo tracker. Test timeout phải giữ framing hợp lệ để không xanh vì lỗi parser; test cancellation phải kiểm cả task/slot, không chỉ EOF. Phân biệt bằng chứng mutation agent cung cấp với lệnh reviewer thực chạy.
+
+## WB-05 / P2a đã triển khai — chờ review
+
+Một hạn gửi duy nhất (`TcpSendTimeoutMs = 2000`) bọc cả chờ write lock lẫn ghi frame, liên kết `ct` của caller và `_lifetime` của phiên; dispatch nhiều máy dùng cổng `SemaphoreSlim(MaxDispatchConcurrency = 8)` để peer chậm không chặn peer khỏe. Huỷ khi còn chờ lock ⇒ `false` không đóng phiên; lỗi/huỷ trong vùng ghi ⇒ `Close()` để không tái sử dụng stream mất đồng bộ. `PacketFramer.WriteFrameAsync` được tách ra, `WritePacketAsync` giữ nguyên chữ ký nên phía Agent không đổi. API lệnh công khai nhận thêm `CancellationToken ct = default` ở cuối — caller cũ không phải sửa.
+
+Kết quả: build 0 warning/0 error, **75/75 pass** (lặp 3 lần). Mutation N (dispatch tuần tự), O (đóng phiên khi huỷ lúc chờ lock), P (không đóng khi ghi lỗi), Q (bỏ `_lifetime`) đều đỏ đúng test. Hai lần mutation đầu **đỏ/xanh vì lý do sai** và đã sửa: seam đếm cả gói ping, và vòng ping 5 s `Close()` hộ test — xem mục P2a ở trên.
+
+Trạng thái: **CHỜ REVIEW**, chưa chuyển P2b. Giới hạn: `sentCount` vẫn chỉ là "đã ghi lên socket"; hạn gửi chưa kiểm chứng trên driver NIC Windows thật (test dùng seam); cổng concurrency là per-call chứ không phải trần toàn server; chưa Windows/30 máy/website/benchmark.
