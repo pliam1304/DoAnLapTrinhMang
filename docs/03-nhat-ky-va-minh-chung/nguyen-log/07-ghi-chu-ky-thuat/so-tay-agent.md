@@ -304,3 +304,7 @@ PONG bịa trước đây vừa là barrier vừa cập nhật RTT; sau OC-03 n�
 Mutation bỏ correlation lần đầu không đỏ vì test chỉ so `LastAcceptedProbeId` với token cũ — trùng giá trị nên không phân biệt. Thêm assertion "không có PING mới trong 120 ms" mới bắt được việc probe thứ hai bị hoàn tất oan. Bài học: test correlation phải chứng minh probe đang chờ vẫn pending, không chỉ nhìn giá trị RTT/token đã ghi. Lần đỏ đầu của test replacement cũng là lỗi test: tự sleep 300 ms sau khi trả probe trong khi timeout phiên mới 250 ms; sửa bằng trả probe liên tiếp để vượt hạn phiên cũ, không sửa code.
 
 Kết quả OC-03: **120/120 pass**, build 0 warning/0 error, code/test `2e7c2f4`; lặp heartbeat 5 lần đều 5/5. Mutation H1 (bỏ đóng khi timeout) đỏ silent-peer; H2 (bỏ đối chiếu token) đỏ stale/duplicate. Chi tiết trong `04-kiem-thu/2026-12-07-oc-03.md`. Trạng thái **CHỜ REVIEW**. Test không thuộc OC-03 dùng interval 60 s để PING không nhiễu `WriteOverride`; chưa soak heartbeat chen giữa mọi loại traffic.
+
+### Codex nghiệm thu OC-03 / giao OC-04
+
+120/120 pass độc lập tại `274b820`; P2c1 chấp nhận. Hạn phát hiện heartbeat phải tính cả send budget, không chỉ interval+PONG timeout. OC-04 xử lý vòng đời/write deadline/ACK ownership Agent; watchdog và retry chưa làm. Đọc task cuối tracker trước sửa.
