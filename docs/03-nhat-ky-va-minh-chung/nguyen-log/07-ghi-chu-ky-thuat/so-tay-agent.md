@@ -88,6 +88,16 @@ title: Sổ tay bàn giao và kinh nghiệm cho agent
 - Seam `ClientSession.WriteOverride` thay **bước ghi** (đang giữ lock), không thay đường quyết định; `TcpControlServer.SessionForTest` chỉ để lấy phiên thật. Ba kiểu seam: treo-bỏ-qua-token (mô phỏng write kẹt OS), treo-tôn-trọng-token (mô phỏng hết hạn giữa ghi), ném ngay (mô phỏng lỗi ghi).
 - Vẫn giữ nguyên tắc cũ: sau khi phục hồi mutation phải build `--no-incremental`, nếu không sẽ chạy lại binary đã sửa dở.
 
+### Sau WB-05R (bài học "phép chờ không được che lỗi")
+
+- **Test trần phải có targets > limit.** 4 target với trần 4 chỉ chứng minh "song song"; bỏ gate vẫn xanh. Muốn chứng minh **có trần** thì phải thừa target, giữ writer bằng signal và đo `maxActive` bằng CAS.
+- **Đừng chờ `active == N` khi định bắt lỗi vượt trần.** Bỏ gate thì `active` nhảy 0→5 trong một nhịp poll, phép chờ `== 2` hết giờ và test đỏ vì "chưa đầy 2 writer" thay vì "vượt trần". Chờ `>= N`, rồi khẳng định đỉnh bằng `Assert.True` có thông điệp nêu rõ lỗi. Đây là lần thứ ba trong chuỗi WB gặp dạng này (sau trickle test WB-04R và bộ đếm ping WB-05).
+- **`Task.WaitAsync` trần chỉ báo "The operation has timed out".** Bọc thành helper `WithTimeoutAsync(task, because)` để một đợt gửi treo nói được nguyên nhân; nếu không, mutation Q2 trông giống lỗi hạ tầng.
+- **Đếm "đã vào vùng ghi" có thể nhiễu khi huỷ đồng thời.** Khi Stop, `Close()` chạy song song với huỷ writer; một target chờ có thể kịp lấy gate rồi bị huỷ ngay mà không ghi byte nào. Phát biểu đúng và không race là "không frame nào ghi xong" (`completed == 0` + `sentCount == 0`), không phải `entered == 1`.
+- **Test Stop không thay thế test nhánh lỗi ghi.** Mutation P2 (bỏ `Close()` khi lỗi ghi) vẫn để test Stop xanh, vì Stop đóng phiên theo vòng đời. Mỗi test chỉ nên được nhận cho đúng phát biểu nó chứng minh.
+- Phía đối chứng rất đáng giá: sau khi caller huỷ, **target chờ phải vẫn mở** còn writer phải đóng. Một test chỉ khẳng định "đã đóng" sẽ không phân biệt được "đóng đúng chỗ" với "đóng tất cả".
+- Lambda `async` trong test method bị xUnit analyzer báo `xUnit1030` nếu dùng `ConfigureAwait(false)`; tệp test này không dùng ở đâu khác nên bỏ hẳn cho build sạch.
+
 ## Trạng thái bàn giao
 
 - WB-01: khảo sát xong, Codex kiểm chứng những điểm chính và viết kế hoạch.
@@ -95,7 +105,7 @@ title: Sổ tay bàn giao và kinh nghiệm cho agent
 - WB-03 / P1b: xong phần triển khai, **chờ Codex review**. Commit `4829a84` (code + test) + commit tài liệu riêng. Test 51/51 pass trên loopback macOS; chưa chạy Windows, chưa chạy 30 phiên, chưa build website.
 - WB-03R: đã xử lý R1 (casing), **chờ review vòng 2**. 53/53 pass sau khi phục hồi mutation; chưa chuyển P2.
 - WB-04 / P1c: deadline handshake + trần 64 kết nối, **đã được Codex chấp nhận** tại `cee9654` (chạy độc lập 67/67 pass). WB-04R đã sửa R1/R2 và cleanup; mutation I/M đỏ đúng test, mutation J âm tính có ghi lại.
-- WB-05 / P2a: deadline gửi (chờ lock + ghi frame) và dispatch có concurrency hữu hạn, **chờ Codex review**. 75/75 pass; mutation N/O/P/Q đỏ đúng test; hai lần mutation đầu phải sửa test/seam vì đỏ-xanh vì lý do sai (đã ghi ở mục P2a). Chưa chuyển P2b.
+- WB-05 / P2a: deadline gửi (chờ lock + ghi frame) và dispatch có concurrency hữu hạn. WB-05R bổ sung bằng chứng trần dispatch và huỷ khi đang chạy: **79/79 pass**, **CHỜ REVIEW vòng 2**. Chưa chuyển P2b.
 - Việc tiếp theo (chưa làm): P2b — command ledger/`CommandId`, ACK timeout, retry/idempotency, heartbeat/reconnect; cân nhắc giới hạn payload trước xác thực. Chỉ bắt đầu sau khi P2a được duyệt.
 - Thay đổi có sẵn cần giữ: nhật ký `01-tien-trinh/nhat-ky-lam-viec.md`, `docs/index.md`, thư mục tài liệu hướng phát triển và `.workbuddy-ai/memory/2026-12-06.md`. Kiểm tra lại status vì danh sách có thể đổi.
 
@@ -140,3 +150,17 @@ Một hạn gửi duy nhất (`TcpSendTimeoutMs = 2000`) bọc cả chờ write 
 Kết quả: build 0 warning/0 error, **75/75 pass** (lặp 3 lần). Mutation N (dispatch tuần tự), O (đóng phiên khi huỷ lúc chờ lock), P (không đóng khi ghi lỗi), Q (bỏ `_lifetime`) đều đỏ đúng test. Hai lần mutation đầu **đỏ/xanh vì lý do sai** và đã sửa: seam đếm cả gói ping, và vòng ping 5 s `Close()` hộ test — xem mục P2a ở trên.
 
 Trạng thái: **CHỜ REVIEW**, chưa chuyển P2b. Giới hạn: `sentCount` vẫn chỉ là "đã ghi lên socket"; hạn gửi chưa kiểm chứng trên driver NIC Windows thật (test dùng seam); cổng concurrency là per-call chứ không phải trần toàn server; chưa Windows/30 máy/website/benchmark.
+
+## WB-05R — bổ sung bằng chứng, chờ review vòng 2
+
+Codex chạy độc lập 75/75 pass tại `b1c20db`, không thấy lỗi chức năng, nhưng chưa đóng P2a: test cũ có 4 target với trần 4 nên bỏ gate vẫn xanh, và test "sau Stop" không chạm đường huỷ của đợt đang chạy.
+
+Đã thêm 4 test, **không sửa sản phẩm** (không test nào phát hiện lỗi):
+- `Dispatch_TargetsExceedConcurrency_NeverExceedsLimit` — 5 target/trần 2, writer bỏ qua token, đo `maxActive`/`entered`, cửa sổ âm 150 ms, sau release `dispatch = 5`.
+- `Dispatch_ServerStopWhileWriting_CancelsWaitingTargetsWithoutWriting` — trần 1, 3 target, Stop khi writer đang ghi: `dispatch = 0`, `active = 0`, `completed = 0`.
+- `Dispatch_CallerCancelWhileWriting_StopsWaitingTargetsAndKeepsThemOpen` — caller huỷ khi đang ghi: writer đóng, **hai target chờ vẫn mở**, `entered = 1`.
+- `Send_CallerCancelledDuringWrite_ClosesSession` — huỷ giữa write ⇒ đóng phiên trong 1 s với hạn gửi 30 s.
+
+Mutation: **R** (bỏ gate) đỏ với "đỉnh writer đồng thời là 5 nhưng trần mỗi đợt là 2 — trần bị vượt"; **P2** (bỏ `Close()` khi lỗi ghi) đỏ 4/5, test Stop vẫn xanh và đó là điều đúng; **Q2** (bỏ `_lifetime`) làm test Stop treo, đỏ với "đợt gửi không kết thúc sau khi Stop". Mutation R lần đầu đỏ vì lý do sai (`active == 2` hết giờ) — đã đổi sang `active >= 2` + `Assert.True`.
+
+Kết quả: build 0 warning/0 error, **79/79 pass** (lặp 3 lần). Trạng thái: **CHỜ REVIEW vòng 2**, chưa chuyển P2b. Giới hạn: trần per-call; seam chỉ chứng minh cooperative cancellation; chưa Windows/30 máy/benchmark.

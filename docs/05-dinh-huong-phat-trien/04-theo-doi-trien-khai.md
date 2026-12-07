@@ -12,7 +12,7 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
 | P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b hoàn thành sau review độc lập 53/53 pass (`84d7ec6`). P1c hoàn thành sau review độc lập tại `3344735` (67/67 pass, loopback macOS) |
-| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a xong phần triển khai, **CHỜ REVIEW**: deadline gửi + dispatch song song hữu hạn (75/75 pass, loopback macOS). P2b chưa làm |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a xong triển khai + WB-05R bổ sung bằng chứng, **CHỜ REVIEW vòng 2**: deadline gửi, dispatch song song hữu hạn, huỷ khi đang chạy (79/79 pass, loopback macOS). P2b chưa làm |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
 | P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
@@ -108,3 +108,13 @@ Trạng thái: **CHỜ REVIEW**, chưa chuyển P2b. Giới hạn: `sentCount` v
 ## Codex review WB-05 / giao WB-05R
 
 07/12/2026: chạy độc lập 75/75 pass tại `b1c20db`. Chưa đóng P2a: thiếu test trần concurrency với targets > limit và cancellation/Stop trong đợt gửi đang chạy (test sau Stop không thay thế được). Giao WB-05R theo `nguyen-log/04-kiem-thu/2026-12-07-review-wb-05.md`; không chuyển phase. Chưa xác nhận lỗi chức năng, yêu cầu bổ sung bằng chứng.
+
+## WB-05R đã xử lý — CHỜ REVIEW vòng 2 (07/12/2026)
+
+Codex chạy độc lập 75/75 pass tại `b1c20db`, không thấy lỗi chức năng nhưng chưa đóng P2a vì thiếu hai bằng chứng: trần concurrency chưa được kiểm với targets > limit, và đường huỷ/Stop của một đợt **đang chạy** chưa được kiểm (test "sau Stop" có targets rỗng). WB-05R chỉ **thêm test**, không sửa sản phẩm — không test nào phát hiện lỗi.
+
+Bốn test mới: `Dispatch_TargetsExceedConcurrency_NeverExceedsLimit` (5 target, trần 2, writer giữ bằng signal và bỏ qua token, đo `maxActive`/`entered`, cửa sổ âm 150 ms, sau release `dispatch = 5`); `Dispatch_ServerStopWhileWriting_CancelsWaitingTargetsWithoutWriting`; `Dispatch_CallerCancelWhileWriting_StopsWaitingTargetsAndKeepsThemOpen` (writer đóng, **hai target chờ vẫn mở**); `Send_CallerCancelledDuringWrite_ClosesSession`. Writer hợp tác token và hạn gửi để 30 s nên kết quả không đến từ timeout.
+
+Mutation: **R** (bỏ gate) đỏ `đỉnh writer đồng thời là 5 nhưng trần mỗi đợt là 2 — trần bị vượt`; **P2** (bỏ `Close()` khi lỗi ghi) đỏ 4/5 — test Stop **vẫn xanh** và đây là điều đúng, vì Stop đóng phiên theo vòng đời chứ không nhờ nhánh đó; **Q2** (bỏ `_lifetime`) làm test Stop treo, đỏ `đợt gửi không kết thúc sau khi Stop — task còn chờ`. Mutation R lần đầu đỏ vì lý do sai (`active == 2` hết giờ khi gate bị bỏ) nên đã đổi sang `active >= 2` + khẳng định đỉnh có thông điệp rõ.
+
+Kết quả: build 0 warning/0 error, **79/79 pass** (lặp 3 lần). Trạng thái: **CHỜ REVIEW vòng 2**, chưa chuyển P2b. Giới hạn giữ nguyên: trần là per-call (không phải giới hạn toàn server khi nhiều request đồng thời); seam chỉ chứng minh cooperative cancellation, không chứng minh huỷ write đang kẹt trong driver; `sentCount` vẫn là "đã ghi lên socket"; chưa Windows/30 máy/website/benchmark.
