@@ -260,3 +260,21 @@ Test duplicate shutdown từng đỏ `delay.Count` 1 thay vì 2 vì `Task.Run` c
 Lần đỏ capacity đầu tiên là test kỳ vọng sai: sổ đầy thì cancel cũng bị từ chối theo chính sách. Sửa kỳ vọng test, không nới code. Cả hai lần đỏ đều giữ full stdout/TRX và phân tích đúng test; không lặp full suite để che lỗi.
 
 Kết quả OC-02: **108/108 pass**, build 0 warning/0 error, commit code/test `7196749`. Mutation M1 (duplicate chạy lại) đỏ 7/14; M2 (bỏ chặn cùng ID khác payload) đỏ 3/3. Chi tiết trong `04-kiem-thu/2026-12-07-oc-02.md`. Trạng thái **CHỜ REVIEW**, chưa chuyển phase.
+
+## OC-02R — ID explicit-invalid không được bỏ qua sổ
+
+### Explicit-invalid khác missing field
+
+Ba nhánh `IsNullOrWhiteSpace(ID)` từng thực thi ngoài sổ vì gọi đó là "legacy"; Codex chứng minh không có bằng chứng. Model có initializer sinh GUID: JSON **thiếu field** ⇒ initializer sinh ID; JSON có field `null`/`""`/whitespace ⇒ explicit-invalid. Không được suy từ test cũ không gán ID. Không tự sinh ID thay payload lỗi.
+
+### Từ chối trước mọi tác động
+
+Lock/unlock invalid: không đổi `_isLocked`, không ACK success. Shutdown/cancel invalid: không tạo/không thay/không huỷ countdown, không gọi OS. Alert invalid: không đặt active alert, không tạo task/popup, không thay popup đang hiện. Không vào sổ nên không chiếm capacity; capacity 1 + invalid rồi valid vẫn chạy.
+
+ACK từ chối `Success=false` mang ID gốc (null → rỗng) chỉ để chẩn đoán; Server không correlate được nếu không có pending. Không được coi ACK này là hoàn tất lệnh.
+
+### Test bằng scheduler/state cũ
+
+Giữ regression Codex empty/whitespace; thêm null cho lock, null/whitespace cho shutdown và cancel, null/empty/whitespace cho alert. Test shutdown dùng countdown hợp lệ 25 s rồi invalid không được reset/huỷ; test alert dùng popup gốc rồi invalid không được thay/tạo task. Mutation R1 (bỏ cổng lock bằng `if (false)`) đỏ 3/3.
+
+Kết quả OC-02R: **115/115 pass**, build 0 warning/0 error, code/test `ef33a07`. Chi tiết trong `04-kiem-thu/2026-12-07-oc-02r.md`. Trạng thái **CHỜ REVIEW**. Capacity đầy vẫn chặn cả cancel/unlock — giới hạn vận hành phải xử lý trước OS thật, chưa mở ở gói này.

@@ -12,7 +12,7 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
 | P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b hoàn thành sau review độc lập 53/53 pass (`84d7ec6`). P1c hoàn thành sau review độc lập tại `3344735` (67/67 pass, loopback macOS) |
-| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a hoàn thành. P2b1 được Codex chấp nhận tại `dd1dc4c`, 98/98 pass. OC-02/P2b2 đã triển khai tại `7196749`, 108/108 pass, **CHỜ REVIEW** |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a hoàn thành. P2b1 được Codex chấp nhận tại `dd1dc4c`, 98/98 pass. OC-02/P2b2 `7196749`; OC-02R sửa ID invalid tại `ef33a07`, 115/115 pass, **CHỜ REVIEW** |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
 | P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
@@ -193,3 +193,13 @@ Trạng thái: **CHỜ REVIEW**, chưa chuyển phase. Giới hạn: chỉ bảo
 ## Codex review OC-02 / giao OC-02R
 
 108/108 test hiện có pass độc lập tại `027c88c`; regression mới ID rỗng/whitespace fail 2/2 do nhánh thực thi bỏ qua dedup. P2b2 chưa đóng. OC-02R từ chối ID invalid trước tác động cho mọi nhóm lệnh, theo `nguyen-log/04-kiem-thu/2026-12-07-review-oc-02.md`. Không chuyển phase; executor OpenCode phiên hiện tại.
+
+## OC-02R đã triển khai — CHỜ REVIEW (07/12/2026)
+
+Commit code/test `ef33a07`, base `798cc8b`. Từ chối ID `null`/rỗng/whitespace trước mọi tác động ở lock/unlock, shutdown/cancel và alert: không đổi state, không tạo/thay/huỷ countdown, không tạo task/popup, không gọi OS, không vào sổ nên không chiếm capacity. Không tự sinh ID thay payload explicit-invalid; ACK lỗi `Success=false` mang ID gốc chỉ để chẩn đoán và **không correlate được** với pending phía Server. Giữ schema/default initializer: JSON thiếu field vẫn được initializer sinh ID; đó là trường hợp khác explicit-invalid, không phải bằng chứng tương thích ID rỗng.
+
+Giữ regression Codex empty/whitespace; thêm null cho lock, null/whitespace cho shutdown/cancel, null/empty/whitespace cho alert. Test shutdown dùng countdown hợp lệ 25 s rồi invalid không reset/huỷ; test alert dùng popup gốc rồi invalid không thay/tạo task; capacity 1 + invalid rồi valid chứng minh invalid không chiếm slot.
+
+Test: **115/115 pass** (108 cũ + 7 case invalid), build 0 warning/0 error. Mutation **R1** (bỏ cổng ID invalid ở lock) đỏ 3/3; phục hồi sạch. Output/TRX giữ tại `/private/var/folders/vy/sb1qhh5d17dfz00xg95kfd6h0000gp/T/opencode/oc02r/`. Chi tiết trong `nguyen-log/04-kiem-thu/2026-12-07-oc-02r.md`.
+
+Trạng thái: **CHỜ REVIEW**, chưa chuyển phase. Giới hạn: ACK lỗi ID invalid không đóng được pending Server; capacity đầy vẫn chặn mọi lệnh mới kể cả cancel/unlock, cần xử lý khả năng phục hồi trước OS thật nhưng chưa mở trong OC-02R; chưa retry/ACK replay/UI/TLS/OS thật/Windows/30 máy/benchmark.
