@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -24,9 +25,24 @@ public sealed class ClientSession : IAsyncDisposable
     private readonly Action<ClientSession> _onClosed;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly int _sendTimeoutMs;
+    private readonly int _pingIntervalMs;
+    private readonly int _pongTimeoutMs;
 
     // Deadline handshake: một hạn duy nhất tính từ lúc accept, không gia hạn theo từng byte nhận được.
     private readonly CancellationTokenSource _handshakeCts = new();
+
+    // Báo handshake đã xong để vòng PING không gửi probe trước khi phiên có danh tính.
+    private readonly TaskCompletionSource _handshakeCompleted =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    // Chỉ một probe đang chờ tại một thời điểm. SentAtUnixMs trên wire mang token tăng dần,
+    // không mang giờ peer; RTT và hạn dùng elapsed đơn điệu của máy chủ.
+    private readonly object _probeGate = new();
+    private TaskCompletionSource<long>? _probeWaiter;
+    private long _pendingProbeId;
+    private long _pendingProbeStartedTimestamp;
+    private long _nextProbeId;
+    private long _lastAcceptedProbeId;
 
     // Token vòng đời phiên (hạn handshake + dừng server), dùng để huỷ lần gửi đang chờ.
     private CancellationToken _lifetime = CancellationToken.None;
@@ -43,6 +59,9 @@ public sealed class ClientSession : IAsyncDisposable
     /// </summary>
     internal Func<PacketEnvelope, CancellationToken, Task>? WriteOverride { get; set; }
 
+    /// <summary>Test seam: token của probe PONG gần nhất đã được chấp nhận trên phiên này.</summary>
+    internal long LastAcceptedProbeId => Volatile.Read(ref _lastAcceptedProbeId);
+
     public ClientSession(
         System.Net.Sockets.TcpClient tcpClient,
         WorkstationRegistry registry,
@@ -51,7 +70,9 @@ public sealed class ClientSession : IAsyncDisposable
         Func<HandshakePayload, ClientSession, CancellationToken, Task> onHandshake,
         Action<ClientSession> onClosed,
         int handshakeTimeoutMs = ProtocolConstants.TcpHandshakeTimeoutMs,
-        int sendTimeoutMs = ProtocolConstants.TcpSendTimeoutMs)
+        int sendTimeoutMs = ProtocolConstants.TcpSendTimeoutMs,
+        int pingIntervalMs = ProtocolConstants.TcpPingIntervalMs,
+        int pongTimeoutMs = ProtocolConstants.TcpPongTimeoutMs)
     {
         ArgumentNullException.ThrowIfNull(ledger);
 
@@ -65,6 +86,16 @@ public sealed class ClientSession : IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(sendTimeoutMs), sendTimeoutMs, "Hạn gửi phải lớn hơn 0 ms.");
         }
 
+        if (pingIntervalMs < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(pingIntervalMs), pingIntervalMs, "Chu kỳ PING phải lớn hơn 0 ms.");
+        }
+
+        if (pongTimeoutMs < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(pongTimeoutMs), pongTimeoutMs, "Hạn PONG phải lớn hơn 0 ms.");
+        }
+
         _tcpClient = tcpClient;
         _tcpClient.NoDelay = true;
         _registry = registry;
@@ -73,6 +104,8 @@ public sealed class ClientSession : IAsyncDisposable
         _onHandshake = onHandshake;
         _onClosed = onClosed;
         _sendTimeoutMs = sendTimeoutMs;
+        _pingIntervalMs = pingIntervalMs;
+        _pongTimeoutMs = pongTimeoutMs;
         RemoteIp = (_tcpClient.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "127.0.0.1";
 
         // Arm ngay trong constructor: server tạo phiên liền sau AcceptTcpClientAsync nên mốc này là lúc accept.
@@ -317,10 +350,9 @@ public sealed class ClientSession : IAsyncDisposable
                 case PacketType.PingPong:
                 {
                     var pong = packet.DeserializeJson<PingPongPayload>();
-                    if (pong is { IsPong: true } && !string.IsNullOrEmpty(ClientId))
+                    if (pong is { IsPong: true })
                     {
-                        long rtt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - pong.SentAtUnixMs;
-                        _registry.UpdatePing(ClientId, rtt);
+                        AcceptPong(pong.SentAtUnixMs);
                     }
                     break;
                 }
@@ -376,27 +408,136 @@ public sealed class ClientSession : IAsyncDisposable
 
         // Handshake xong mới tắt hạn: phiên hợp lệ không bị cắt về sau, và byte đến sau không gia hạn gì thêm.
         _handshakeCts.CancelAfter(Timeout.InfiniteTimeSpan);
+
+        // Chỉ sau khi callback đăng ký (kể cả chờ phiên cũ đóng) trả về mới cho phép gửi probe.
+        _handshakeCompleted.TrySetResult();
         return true;
     }
 
+    /// <summary>
+    /// Gửi probe PING sau handshake và chờ đúng PONG của probe đó. Một probe đang chờ tại một thời điểm;
+    /// traffic khác (ACK/JPEG/PONG sai/cũ/lặp) không làm mới hạn. Hết hạn thì đóng phiên để vòng đọc kết thúc
+    /// và RunSession thu hồi slot/pending.
+    /// </summary>
     private async Task PingLoopAsync(CancellationToken ct)
     {
+        try
+        {
+            await _handshakeCompleted.Task.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
         while (!ct.IsCancellationRequested)
         {
-            await Task.Delay(ProtocolConstants.TcpPingIntervalMs, ct).ConfigureAwait(false);
-            if (!string.IsNullOrEmpty(ClientId))
+            try
             {
-                var ping = PacketEnvelope.FromJson(PacketType.PingPong, new PingPongPayload
+                await Task.Delay(_pingIntervalMs, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            var waiter = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+            long probeId;
+            lock (_probeGate)
+            {
+                probeId = ++_nextProbeId;
+                _pendingProbeId = probeId;
+                _pendingProbeStartedTimestamp = Stopwatch.GetTimestamp();
+                _probeWaiter = waiter;
+            }
+
+            var ping = PacketEnvelope.FromJson(PacketType.PingPong, new PingPongPayload
+            {
+                IsPong = false,
+
+                // Token đối chiếu, không phải giờ peer. Tăng dần trong một phiên nên không trùng do clock.
+                SentAtUnixMs = probeId
+            });
+
+            bool sent = await SendPacketAsync(ping, ct).ConfigureAwait(false);
+            if (!sent)
+            {
+                ClearProbe(waiter);
+                return;
+            }
+
+            try
+            {
+                await waiter.Task
+                    .WaitAsync(TimeSpan.FromMilliseconds(_pongTimeoutMs), ct)
+                    .ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                // PONG có thể thắng sát hạn; chỉ đóng khi probe thật sự chưa được trả.
+                if (!waiter.Task.IsCompletedSuccessfully)
                 {
-                    IsPong = false,
-                    SentAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
-                });
-                bool ok = await SendPacketAsync(ping, ct).ConfigureAwait(false);
-                if (!ok)
-                {
-                    break;
+                    _telemetry.AddLog(
+                        "TCP",
+                        $"Phiên {ClientId ?? RemoteIp} không trả PONG cho probe {probeId} trong {_pongTimeoutMs} ms; đóng phiên");
+                    Close();
+                    return;
                 }
             }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            finally
+            {
+                ClearProbe(waiter);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Chỉ PONG khớp đúng token của probe đang chờ mới được chấp nhận. PONG không có probe, sai token,
+    /// cũ hoặc lặp bị bỏ qua và không cập nhật RTT. RTT tính bằng elapsed đơn điệu của máy chủ.
+    /// </summary>
+    private void AcceptPong(long probeId)
+    {
+        TaskCompletionSource<long>? waiter;
+        long rttMs;
+        lock (_probeGate)
+        {
+            if (_probeWaiter is null || probeId != _pendingProbeId)
+            {
+                return;
+            }
+
+            waiter = _probeWaiter;
+            _probeWaiter = null;
+            _pendingProbeId = 0;
+            rttMs = (long)Stopwatch.GetElapsedTime(_pendingProbeStartedTimestamp).TotalMilliseconds;
+        }
+
+        string? clientId = ClientId;
+        if (string.IsNullOrEmpty(clientId))
+        {
+            return;
+        }
+
+        _registry.UpdatePing(clientId, Math.Max(1, rttMs));
+        Volatile.Write(ref _lastAcceptedProbeId, probeId);
+        waiter.TrySetResult(rttMs);
+    }
+
+    private void ClearProbe(TaskCompletionSource<long> waiter)
+    {
+        lock (_probeGate)
+        {
+            if (!ReferenceEquals(_probeWaiter, waiter))
+            {
+                return;
+            }
+
+            _probeWaiter = null;
+            _pendingProbeId = 0;
         }
     }
 

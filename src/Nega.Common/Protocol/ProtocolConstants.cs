@@ -19,6 +19,10 @@ public static class ProtocolConstants
     public const int UdpBroadcastIntervalMs = 3000;
     public const int ClientOfflineTtlMs = 10000;
     public const int TcpPingIntervalMs = 5000;
+
+    // Hạn một probe PING phải được trả PONG. Đây là quyết định thiết kế cho LAN nội bộ,
+    // chưa đo tải; chỉ một probe đang chờ tại một thời điểm.
+    public const int TcpPongTimeoutMs = 5000;
     public const int FailSafeAutoUnlockSeconds = 30;
 
     // Giới hạn tài nguyên phía Server (P1c). Đây là tham số thiết kế cho phòng ~30 máy, không phải số đo.

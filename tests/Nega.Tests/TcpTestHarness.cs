@@ -27,11 +27,15 @@ internal static class TcpTestHarness
         int dispatchConcurrency = ProtocolConstants.MaxDispatchConcurrency,
         int pendingCapacity = PendingCommandLedger.DefaultCapacity,
         TimeSpan? pendingTtl = null,
-        Func<DateTimeOffset>? ledgerClock = null)
+        Func<DateTimeOffset>? ledgerClock = null,
+        int pingIntervalMs = 60_000,
+        int pongTimeoutMs = 60_000)
     {
         // Cổng 0: server giữ cổng OS cấp suốt thời gian test, không có khoảng trống như probe-rồi-đóng.
         // pendingTtl chỉ dùng ở test cần hạn ngắn; sản phẩm dùng DefaultTtl khi không truyền.
         // ledgerClock cho phép đẩy đồng hồ của sổ lệnh mà không chờ countdown thật.
+        // Heartbeat mặc định rất dài ở các test không thuộc OC-03 để PING không chen vào fixture
+        // WriteOverride; TcpHeartbeatTests truyền interval/timeout ngắn tường minh.
         var server = new TcpControlServer(
             registry,
             telemetry,
@@ -42,7 +46,9 @@ internal static class TcpTestHarness
             sendTimeoutMs,
             dispatchConcurrency,
             new PendingCommandLedger(pendingCapacity, ledgerClock),
-            pendingTtl);
+            pendingTtl,
+            pingIntervalMs,
+            pongTimeoutMs);
         await server.StartAsync(CancellationToken.None);
         return (server, server.BoundPort);
     }
@@ -104,6 +110,23 @@ internal static class TcpTestHarness
                 return;
             }
         }
+    }
+
+    /// <summary>
+    /// Barrier không dựa vào PONG bịa: gửi một ScreenFrame (đúng đường nghiệp vụ, TCP bảo toàn thứ tự)
+    /// rồi chờ bộ đếm frame của phiên tăng. Mọi gói gửi trước đó trên cùng stream đã được xử lý.
+    /// </summary>
+    public static async Task FrameBarrierAsync(
+        Peer peer,
+        WorkstationRegistry registry,
+        string clientId,
+        string because = "barrier frame chưa tới")
+    {
+        long before = registry.GetById(clientId)?.TotalFramesReceived ?? 0;
+        await peer.SendRawAsync(PacketType.ScreenFrame, new byte[] { 0xFF, 0xD8, 0xBA, 0x01 });
+        await WaitUntilAsync(
+            () => (registry.GetById(clientId)?.TotalFramesReceived ?? 0) > before,
+            because);
     }
 
     /// <summary>
@@ -173,6 +196,24 @@ internal sealed class Peer : IAsyncDisposable
             IsPong = true,
             SentAtUnixMs = sentAtUnixMs
         });
+    }
+
+    /// <summary>
+    /// Đọc probe PING thật của Server, trả PONG cùng token và trả token đó. Không bịa timestamp:
+    /// RTT/deadline phía Server chỉ dựa trên token thật của probe đang chờ.
+    /// </summary>
+    public async Task<long> AnswerNextProbeAsync(TimeSpan timeout)
+    {
+        PacketEnvelope? packet = await ReadUntilTypeAsync(PacketType.PingPong, timeout);
+        Assert.NotNull(packet);
+
+        PingPongPayload? ping = packet.DeserializeJson<PingPongPayload>();
+        Assert.NotNull(ping);
+        Assert.False(ping.IsPong, "Server chỉ gửi PING, không gửi PONG");
+        Assert.True(ping.SentAtUnixMs > 0, "Probe phải có token dương");
+
+        await SendPongAsync(ping.SentAtUnixMs);
+        return ping.SentAtUnixMs;
     }
 
     public Task SendAckAsync(

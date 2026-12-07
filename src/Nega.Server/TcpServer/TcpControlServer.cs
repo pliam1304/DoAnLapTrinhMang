@@ -28,6 +28,8 @@ public sealed class TcpControlServer : BackgroundService
     private readonly int _handshakeTimeoutMs;
     private readonly int _sendTimeoutMs;
     private readonly int _dispatchConcurrency;
+    private readonly int _pingIntervalMs;
+    private readonly int _pongTimeoutMs;
 
     // Sổ lệnh đang chờ ACK: cổng chặn ACK không ứng với lệnh đã phát tới đúng phiên (P2b1).
     private readonly PendingCommandLedger _ledger;
@@ -57,7 +59,9 @@ public sealed class TcpControlServer : BackgroundService
         int sendTimeoutMs = ProtocolConstants.TcpSendTimeoutMs,
         int dispatchConcurrency = ProtocolConstants.MaxDispatchConcurrency,
         PendingCommandLedger? ledger = null,
-        TimeSpan? pendingTtl = null)
+        TimeSpan? pendingTtl = null,
+        int pingIntervalMs = ProtocolConstants.TcpPingIntervalMs,
+        int pongTimeoutMs = ProtocolConstants.TcpPongTimeoutMs)
     {
         if (maxConnections < 1)
         {
@@ -79,6 +83,16 @@ public sealed class TcpControlServer : BackgroundService
             throw new ArgumentOutOfRangeException(nameof(dispatchConcurrency), dispatchConcurrency, "Số lần gửi song song phải lớn hơn 0.");
         }
 
+        if (pingIntervalMs < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(pingIntervalMs), pingIntervalMs, "Chu kỳ PING phải lớn hơn 0 ms.");
+        }
+
+        if (pongTimeoutMs < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(pongTimeoutMs), pongTimeoutMs, "Hạn PONG phải lớn hơn 0 ms.");
+        }
+
         _registry = registry;
         _telemetry = telemetry;
         _tcpPort = tcpPort;
@@ -87,6 +101,8 @@ public sealed class TcpControlServer : BackgroundService
         _handshakeTimeoutMs = handshakeTimeoutMs;
         _sendTimeoutMs = sendTimeoutMs;
         _dispatchConcurrency = dispatchConcurrency;
+        _pingIntervalMs = pingIntervalMs;
+        _pongTimeoutMs = pongTimeoutMs;
         _ledger = ledger ?? new PendingCommandLedger();
         _pendingTtl = pendingTtl ?? PendingCommandLedger.DefaultTtl;
         if (_pendingTtl <= TimeSpan.Zero)
@@ -129,7 +145,9 @@ public sealed class TcpControlServer : BackgroundService
                     RegisterClientSessionAsync,
                     OnSessionClosed,
                     _handshakeTimeoutMs,
-                    _sendTimeoutMs);
+                    _sendTimeoutMs,
+                    _pingIntervalMs,
+                    _pongTimeoutMs);
 
                 // Theo dõi cả phiên chưa handshake để dừng server không bỏ sót socket nào.
                 Task run = session.RunSessionAsync(stoppingToken);

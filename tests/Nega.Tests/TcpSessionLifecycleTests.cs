@@ -40,11 +40,8 @@ public sealed class TcpSessionLifecycleTests
                 await first.WaitForCloseAsync(WaitTimeout),
                 "Server không đóng socket của phiên cũ sau khi phiên mới cùng ClientId đăng ký");
 
-            // Barrier: pong chỉ được xử lý sau khi handshake (gồm việc chờ phiên cũ đóng) hoàn tất.
-            await second.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 4242);
-            await WaitUntilAsync(
-                () => registry.GetById("dup-01")?.PingMs >= 4242,
-                "phiên mới chưa xử lý pong sau handshake");
+            // Barrier: frame chỉ được xử lý sau khi handshake (gồm việc chờ phiên cũ đóng) hoàn tất.
+            await FrameBarrierAsync(second, registry, "dup-01", "phiên mới chưa xử lý frame sau handshake");
 
             Assert.True(
                 registry.GetById("dup-01")!.IsTcpConnected,
@@ -453,11 +450,8 @@ public sealed class TcpSessionLifecycleTests
                 Detail = "forged-alert"
             });
 
-            // Barrier: pong của A chỉ được xử lý sau hai ACK trên cùng một luồng.
-            await a.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 4242);
-            await WaitUntilAsync(
-                () => registry.GetById("ack-a")?.PingMs >= 4242,
-                "server chưa xử lý pong");
+            // Barrier: frame của A chỉ được xử lý sau hai ACK trên cùng một luồng.
+            await FrameBarrierAsync(a, registry, "ack-a", "server chưa xử lý ACK giả");
 
             WorkstationState target = registry.GetById("ack-b")!;
             Assert.False(target.IsLocked);
@@ -490,10 +484,9 @@ public sealed class TcpSessionLifecycleTests
                 "phiên chưa được đăng ký");
 
             await peer.SendRawAsync(PacketType.ScreenFrame, new byte[] { 0xFF, 0xD8, 0x11, 0x22 });
-            await peer.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 4242);
             await WaitUntilAsync(
-                () => registry.GetById("valid-01")?.PingMs >= 4242,
-                "PONG hợp lệ không được xử lý");
+                () => registry.GetById("valid-01")?.TotalFramesReceived == 1,
+                "ScreenFrame hợp lệ không được xử lý");
 
             // Fixture P2b1: ACK chỉ có hiệu lực khi thuộc một lệnh đã phát thật. Gửi lệnh rồi đọc
             // CommandId từ chính payload trên wire — đúng đường Agent làm, không bịa ID.
@@ -547,9 +540,7 @@ public sealed class TcpSessionLifecycleTests
             {
                 await peer.SendAckAsync(alertId, "ALERT_READ", id, hostname: "TEST-PC");
             }
-            await peer.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 4242);
-            await WaitUntilAsync(() => registry.GetById("case-client")?.PingMs >= 4242,
-                "ACK barrier not reached");
+            await FrameBarrierAsync(peer, registry, "case-client", "ACK barrier not reached");
             object summary = Assert.Single(telemetry.GetAlertSummaries());
             int count = (int)summary.GetType().GetProperty("AckCount")!.GetValue(summary)!;
             Assert.Equal(1, count);
@@ -583,10 +574,7 @@ public sealed class TcpSessionLifecycleTests
                 Assert.Equal(1, sent);
                 Assert.Equal(alertId, await first.ReadCommandIdAsync(PacketType.CmdAlert, WaitTimeout));
                 await first.SendAckAsync(alertId, "ALERT_READ", "reconn-client", hostname: "TEST-PC");
-                await first.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 4242);
-                await WaitUntilAsync(
-                    () => registry.GetById("reconn-client")?.PingMs >= 4242,
-                    "ACK barrier phiên đầu chưa tới");
+                await FrameBarrierAsync(first, registry, "reconn-client", "ACK barrier phiên đầu chưa tới");
             }
 
             await WaitUntilAsync(
@@ -601,10 +589,7 @@ public sealed class TcpSessionLifecycleTests
                     () => registry.GetById("reconn-client")?.IsTcpConnected == true,
                     "phiên sau chưa đăng ký");
                 await second.SendAckAsync(alertId, "ALERT_READ", "RECONN-CLIENT", hostname: "TEST-PC");
-                await second.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 7777);
-                await WaitUntilAsync(
-                    () => registry.GetById("reconn-client")?.PingMs >= 7777,
-                    "ACK barrier phiên sau chưa tới");
+                await FrameBarrierAsync(second, registry, "reconn-client", "ACK barrier phiên sau chưa tới");
             }
 
             object summary = Assert.Single(telemetry.GetAlertSummaries());
@@ -765,10 +750,7 @@ public sealed class TcpSessionLifecycleTests
             // Chờ dài hơn hạn: đây chính là phép thử, không phải chờ đồng bộ hoá.
             await Task.Delay(timeoutMs * 3);
 
-            await peer.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 4242);
-            await WaitUntilAsync(
-                () => registry.GetById("alive-01")?.PingMs >= 4242,
-                "phiên hợp lệ bị cắt sau khi hết hạn handshake");
+            await FrameBarrierAsync(peer, registry, "alive-01", "phiên hợp lệ bị cắt sau khi hết hạn handshake");
             Assert.True(registry.GetById("alive-01")!.IsTcpConnected);
         }
         finally
@@ -797,10 +779,7 @@ public sealed class TcpSessionLifecycleTests
                 "Server không đóng kết nối vượt trần");
 
             // Phiên đang chạy không bị ảnh hưởng bởi kết nối bị từ chối.
-            await first.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 4242);
-            await WaitUntilAsync(
-                () => registry.GetById("limit-01")?.PingMs >= 4242,
-                "phiên hiện có bị ảnh hưởng khi kết nối mới vượt trần");
+            await FrameBarrierAsync(first, registry, "limit-01", "phiên hiện có bị ảnh hưởng khi kết nối mới vượt trần");
         }
         finally
         {
@@ -897,10 +876,7 @@ public sealed class TcpSessionLifecycleTests
                 await first.WaitForCloseAsync(WaitTimeout),
                 "Server không đóng phiên cũ khi thay phiên dưới hạn handshake ngắn");
 
-            await second.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 4242);
-            await WaitUntilAsync(
-                () => registry.GetById("repl-01")?.PingMs >= 4242,
-                "phiên mới không hoạt động sau khi thay phiên");
+            await FrameBarrierAsync(second, registry, "repl-01", "phiên mới không hoạt động sau khi thay phiên");
             Assert.True(registry.GetById("repl-01")!.IsTcpConnected);
         }
         finally
@@ -1688,6 +1664,10 @@ public sealed class TcpSessionLifecycleTests
             () => new TcpControlServer(registry, telemetry, 0, IPAddress.Loopback, sendTimeoutMs: 0));
         Assert.Throws<ArgumentOutOfRangeException>(
             () => new TcpControlServer(registry, telemetry, 0, IPAddress.Loopback, dispatchConcurrency: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new TcpControlServer(registry, telemetry, 0, IPAddress.Loopback, pingIntervalMs: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new TcpControlServer(registry, telemetry, 0, IPAddress.Loopback, pongTimeoutMs: 0));
     }
 
     [Fact]
@@ -1755,5 +1735,21 @@ public sealed class TcpSessionLifecycleTests
             (_, _, _) => Task.CompletedTask,
             _ => { },
             sendTimeoutMs: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ClientSession(
+            tcpClient,
+            registry,
+            telemetry,
+            new PendingCommandLedger(),
+            (_, _, _) => Task.CompletedTask,
+            _ => { },
+            pingIntervalMs: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ClientSession(
+            tcpClient,
+            registry,
+            telemetry,
+            new PendingCommandLedger(),
+            (_, _, _) => Task.CompletedTask,
+            _ => { },
+            pongTimeoutMs: 0));
     }
 }

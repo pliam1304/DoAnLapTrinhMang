@@ -12,7 +12,7 @@ namespace Nega.Tests;
 /// cập nhật registry/telemetry.
 ///
 /// Nguyên tắc của bộ test này: mọi ID lệnh đều đọc từ payload trên wire, không bịa; các phép
-/// thử "không đổi trạng thái" đều có barrier pong để chắc chắn ACK đã được xử lý xong.
+/// thử "không đổi trạng thái" đều có barrier frame để chắc chắn ACK đã được xử lý xong.
 /// </summary>
 public sealed class PendingAckLedgerTests
 {
@@ -684,24 +684,15 @@ public sealed class PendingAckLedgerTests
     }
 
     /// <summary>
-    /// Barrier: gửi pong và chờ server xử lý xong, để mọi ACK gửi trước đó chắc chắn đã đi qua
-    /// nhánh xử lý. Không dùng sleep vì thời điểm xử lý mới là thứ cần biết.
-    /// Mỗi lần dùng một mốc RTT lớn hơn lần trước: lặp cùng ngưỡng sẽ thấy <c>PingMs</c> cũ và
-    /// trả về ngay trước khi pong/ACK mới được xử lý.
+    /// Barrier: gửi một ScreenFrame thật rồi chờ server xử lý xong, để mọi ACK gửi trước đó
+    /// (cùng stream TCP) chắc chắn đã đi qua nhánh xử lý. Không dùng PONG bịa vì PONG phải khớp
+    /// probe thật từ OC-03; cũng không dùng sleep vì thời điểm xử lý mới là thứ cần biết.
     /// </summary>
-    private static long _barrierMarker = 10_000;
-
-    private static async Task BarrierAsync(
+    private static Task BarrierAsync(
         Peer peer,
         WorkstationRegistry registry,
         string clientId)
-    {
-        long marker = Interlocked.Add(ref _barrierMarker, 1_000);
-        await peer.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - marker);
-        await WaitUntilAsync(
-            () => registry.GetById(clientId)?.PingMs >= marker,
-            $"barrier pong {marker} chưa tới");
-    }
+        => FrameBarrierAsync(peer, registry, clientId, $"barrier frame cho {clientId} chưa tới");
 
     /// <summary>Đồng hồ điều khiển được cho ledger: kiểm countdown 300 s mà không chờ thật.</summary>
     private sealed class ManualClock
