@@ -58,11 +58,19 @@ title: Sổ tay bàn giao và kinh nghiệm cho agent
 - Deadline handshake arm **trong constructor** `ClientSession` (`CancelAfter(handshakeTimeoutMs)`), ngay sau `AcceptTcpClientAsync` nên mốc là lúc accept. Không re-arm ở bất kỳ đâu trong vòng đọc — đó là điều kiện "không reset mỗi byte".
 - Tắt hạn bằng `CancelAfter(Timeout.InfiniteTimeSpan)`, **không** `Cancel()`: `Cancel()` sẽ kích callback đóng socket và giết luôn phiên vừa handshake xong.
 - Hạn được đưa vào `CreateLinkedTokenSource(ct, _handshakeCts.Token)` để hết hạn và dừng server dùng chung một token cho hai vòng lặp.
-- Callback `RegisterClientSessionAsync` nhận `session.HandshakeDeadlineToken` và dùng `oldRun.WaitAsync(token)`. Nếu chỉ cancel vòng đọc, task phiên kẹt ở `await oldRun` vô hạn → `_onClosed` không chạy → slot không trả, `_sessions` giữ phiên chết.
+- Callback `RegisterClientSessionAsync` nhận **token liên kết** (`ct` trong `TryAcceptHandshakeAsync`, gồm hạn handshake + dừng server) và dùng `waitTarget.WaitAsync(ct)`. Nếu chỉ cancel vòng đọc, task phiên kẹt ở `await oldRun` vô hạn → `_onClosed` không chạy → slot không trả, `_sessions` giữ phiên chết. **Bản WB-04 đầu chỉ dùng token hạn**, nên dừng server trong lúc callback đang chờ phải đợi hết hạn mới xong — WB-04R sửa thành token liên kết.
 - Bất biến chống ghost: `_onClosed` chỉ chạy sau `await Task.WhenAll(readTask, pingTask)`, mà `readTask` chính là task đang chạy `_onHandshake`. Nên `_sessions[clientId]` luôn được ghi xong trước khi bị gỡ.
 - Trần kết nối: `Interlocked.Increment` ngay sau accept, `> max` thì `Decrement` + `Close()` + `continue` (không tạo `ClientSession`). Slot trả đúng một lần ở dòng đầu `OnSessionClosed` — chạy một lần khi task phiên kết thúc.
 - **Quan sát có bằng chứng**: trên macOS/.NET 8, chỉ cancel token cũng đủ bỏ chặn `ReadAsync` — mutation bỏ `Register(Close)` **không** làm test deadline đỏ. Vẫn giữ đăng ký đóng socket vì Windows chưa kiểm chứng và vì trường hợp vòng đọc kẹt trong callback; nhưng **không** được nói test đã chứng minh điều đó.
 - Payload trước xác thực: `PacketFramer` cấp phát theo 4 byte length khai báo (tối đa 10 MB) **trước** khi biết là Handshake. Trần 64 → xấu nhất ~640 MB. Chưa sửa vì phải đổi cách đọc theo trạng thái phiên.
+
+### Sau WB-04R (bài học kiểm chứng)
+
+- **Test "gửi byte rải" phải gửi header hợp lệ + payload chưa xong.** Gửi toàn `MagicHigh` thì byte magic thứ hai sai, parser đóng phiên vì lỗi framing — test pass vì lý do sai. Cách kiểm: bỏ timer mà test vẫn xanh nghĩa là test vô dụng.
+- Muốn test đường callback đang chờ một cách tất định thì cần **seam**: `TcpControlServer.ReplacementWaitOverride` (`internal` + `InternalsVisibleTo`) thay *task được chờ*, còn `WaitAsync(ct)` và `catch` vẫn là code sản phẩm. Đồng bộ bằng `TaskCompletionSource`, không sleep.
+- Dispose CTS theo thứ tự phụ thuộc: registration → `linkedCts` → `_handshakeCts`, **sau** `WhenAll` và `_onClosed`. Dùng `using var` sẽ dispose `linkedCts` sau `finally`, tức sau khi nguồn đã chết — đổi sang dispose tường minh.
+- Cleanup không chứng minh được bằng test đỏ; chỉ chứng minh được "không ném exception trên mọi đường thoát". Đừng nhận mạnh hơn.
+- Validate tham số đặt ở chính constructor được gọi trực tiếp (`ClientSession`), không chỉ ở tầng trên (`TcpControlServer`).
 
 ## Trạng thái bàn giao
 
@@ -70,7 +78,7 @@ title: Sổ tay bàn giao và kinh nghiệm cho agent
 - WB-02 / P0 + P1a: **đã được Codex chấp nhận** tại `fa08ab7` (chạy độc lập 41/41 pass). Branch `codex/nguyen-network-hardening`; commit `2b2fdf8` (code + test vòng 1), `0aba3c5` (docs vòng 1), `9da59bd` (sửa R1/R2 + test), `b1a73d5` (docs R).
 - WB-03 / P1b: xong phần triển khai, **chờ Codex review**. Commit `4829a84` (code + test) + commit tài liệu riêng. Test 51/51 pass trên loopback macOS; chưa chạy Windows, chưa chạy 30 phiên, chưa build website.
 - WB-03R: đã xử lý R1 (casing), **chờ review vòng 2**. 53/53 pass sau khi phục hồi mutation; chưa chuyển P2.
-- WB-04 / P1c: deadline handshake + trần 64 kết nối, **chờ Codex review**. 63/63 pass (53 cũ + 10 case mới); mutation I/K/L đỏ đúng test, mutation J âm tính có ghi lại. Chưa chuyển P2.
+- WB-04 / P1c: deadline handshake + trần 64 kết nối, **chờ review vòng 2**. WB-04R đã sửa R1/R2 và cleanup: 67/67 pass; mutation I/M đỏ đúng test, mutation J âm tính có ghi lại. Chưa chuyển P2.
 - Việc tiếp theo (chưa làm): P2 — command ledger/`CommandId`, phát lệnh độc lập có deadline, heartbeat/reconnect; cân nhắc giới hạn payload trước xác thực. Chỉ bắt đầu sau khi P1c được duyệt.
 - Thay đổi có sẵn cần giữ: nhật ký `01-tien-trinh/nhat-ky-lam-viec.md`, `docs/index.md`, thư mục tài liệu hướng phát triển và `.workbuddy-ai/memory/2026-12-06.md`. Kiểm tra lại status vì danh sách có thể đổi.
 
@@ -97,3 +105,9 @@ Codex: 51 test hiện có pass; regression mới `AlertAck_CaseVariantsFromSameS
 ## WB-03R đã review
 
 Codex chạy tại `d144b19`: 53/53 pass, chấp nhận P1b gate/identity. So sánh ID và nơi đếm phải cùng comparer; chuẩn hóa theo phiên chưa đủ cho reconnect khác casing. Tiếp WB-04/P1c deadline handshake + trần kết nối, chưa command ledger.
+
+## Review WB-04
+
+Codex: 63/63 pass nhưng hai bằng chứng chưa đủ. R1: test nhỏ giọt gửi toàn `MagicHigh` nên parser đóng phiên vì sai magic; bỏ timer handshake test vẫn pass 619 ms. R2: đường callback/thay phiên chưa được kiểm chứng; test `ClientSession` trực tiếp không thay được test slot phía server. Ghi chú: `_handshakeCts` chưa Dispose. Xem `04-kiem-thu/2026-12-07-review-wb-04.md`.
+
+**Đã xử lý trong WB-04R:** test trickle gửi header hợp lệ + payload chưa xong, bỏ timer thì đỏ sau 5 s; thêm seam `ReplacementWaitOverride` và hai test callback (hết hạn / dừng server) chứng minh task thoát, không ghost, slot trả; phát hiện và sửa lỗi dừng server phải đợi hết hạn (truyền token liên kết xuống callback); dispose CTS theo thứ tự và validate timeout tại constructor `ClientSession`. Toàn bộ 67/67 pass. P1c **vẫn chờ review vòng 2**, không tự đóng.
