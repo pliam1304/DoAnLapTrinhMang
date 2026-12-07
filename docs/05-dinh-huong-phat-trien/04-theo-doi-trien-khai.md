@@ -189,3 +189,7 @@ Entry ghi nhận trước tác động, `Running` không bao giờ bị purge/đ
 Test: **108/108 pass** (98 cũ + 10 case mới), build 0 warning/0 error. Lặp riêng class 14 case **5 lần**, mỗi lần 14/14. Mutation **M1** (duplicate chạy lại) đỏ 7/14; **M2** (bỏ chặn cùng ID khác payload) đỏ 3/3; phục hồi sạch. Hai lần đỏ trong quá trình làm đã giữ full stdout/TRX và phân tích đúng test: (1) test capacity kỳ vọng cancel dọn được khi sổ đầy — sửa kỳ vọng theo chính sách từ chối; (2) race test chờ `Task.Run` gọi delay — thêm `WaitForCountAsync`, không sửa code. Chi tiết trong `nguyen-log/04-kiem-thu/2026-12-07-oc-02.md`.
 
 Trạng thái: **CHỜ REVIEW**, chưa chuyển phase. Giới hạn: chỉ bảo đảm trong một vòng đời executor còn entry; mất sổ khi restart và có thể chạy lại sau retention. Entry đang chạy không hết hạn nên task/ACK treo có thể làm đầy sổ và chặn mọi lệnh mới. Duplicate không replay ACK; nếu ACK đầu mất, Server không nhận lại trong gói này. Fingerprint phải cập nhật nếu payload thêm trường ảnh hưởng hành vi. Chưa kiểm OS thật/Windows/30 máy/TLS/benchmark; 256 và 10 phút là quyết định thiết kế, chưa đo tải.
+
+## Codex review OC-02 / giao OC-02R
+
+108/108 test hiện có pass độc lập tại `027c88c`; regression mới ID rỗng/whitespace fail 2/2 do nhánh thực thi bỏ qua dedup. P2b2 chưa đóng. OC-02R từ chối ID invalid trước tác động cho mọi nhóm lệnh, theo `nguyen-log/04-kiem-thu/2026-12-07-review-oc-02.md`. Không chuyển phase; executor OpenCode phiên hiện tại.
