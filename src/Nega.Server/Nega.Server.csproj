@@ -10,4 +10,9 @@
     <ProjectReference Include="..\Nega.Common\Nega.Common.csproj" />
     <ProjectReference Include="..\Nega.Agent\Nega.Agent.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- Chỉ để test đặt seam điều khiển thời điểm callback đăng ký phiên đang chờ. -->
+    <InternalsVisibleTo Include="Nega.Tests" />
+  </ItemGroup>
 </Project>

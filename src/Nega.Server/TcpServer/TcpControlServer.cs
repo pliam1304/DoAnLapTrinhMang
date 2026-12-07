@@ -137,10 +137,16 @@ public sealed class TcpControlServer : BackgroundService
     }
 
     /// <summary>
+    /// Test seam: thay task của phiên cũ trong lúc chờ thay phiên, để kiểm chứng hạn handshake và dừng server
+    /// bao phủ đúng lúc callback đang chờ. Null trong sản phẩm — không đổi hành vi khi không được đặt.
+    /// </summary>
+    internal Func<ClientSession, Task>? ReplacementWaitOverride { get; set; }
+
+    /// <summary>
     /// Đăng ký phiên hiện hành cho ClientId. Phiên cũ cùng ClientId bị đóng và chờ kết thúc
     /// để không còn task/socket nào của phiên cũ chạm vào trạng thái của phiên mới.
     /// </summary>
-    private async Task RegisterClientSessionAsync(HandshakePayload hs, ClientSession session)
+    private async Task RegisterClientSessionAsync(HandshakePayload hs, ClientSession session, CancellationToken ct)
     {
         ClientSession? replaced;
         WorkstationState state;
@@ -162,15 +168,16 @@ public sealed class TcpControlServer : BackgroundService
 
             if (_runningSessions.TryGetValue(replaced, out Task? oldRun))
             {
+                Task waitTarget = ReplacementWaitOverride?.Invoke(session) ?? oldRun;
                 try
                 {
-                    // Chờ phiên cũ đóng nhưng không vượt hạn handshake của phiên mới. Chỉ cancel vòng đọc
-                    // sẽ để task phiên kẹt ở đây vô hạn và giữ slot.
-                    await oldRun.WaitAsync(session.HandshakeDeadlineToken).ConfigureAwait(false);
+                    // Chờ phiên cũ đóng nhưng không vượt hạn handshake của phiên mới hay lệnh dừng server.
+                    // Chỉ cancel vòng đọc sẽ để task phiên kẹt ở đây vô hạn và giữ slot.
+                    await waitTarget.WaitAsync(ct).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
-                    // Hết hạn handshake khi đang chờ thay phiên: phiên mới tự đóng theo deadline.
+                    // Hết hạn handshake hoặc dừng server khi đang chờ thay phiên: phiên mới tự đóng theo token.
                 }
                 catch
                 {
