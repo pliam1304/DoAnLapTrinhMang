@@ -164,3 +164,7 @@ Codex chạy độc lập 75/75 pass tại `b1c20db`, không thấy lỗi chức
 Mutation: **R** (bỏ gate) đỏ với "đỉnh writer đồng thời là 5 nhưng trần mỗi đợt là 2 — trần bị vượt"; **P2** (bỏ `Close()` khi lỗi ghi) đỏ 4/5, test Stop vẫn xanh và đó là điều đúng; **Q2** (bỏ `_lifetime`) làm test Stop treo, đỏ với "đợt gửi không kết thúc sau khi Stop". Mutation R lần đầu đỏ vì lý do sai (`active == 2` hết giờ) — đã đổi sang `active >= 2` + `Assert.True`.
 
 Kết quả: build 0 warning/0 error, **79/79 pass** (lặp 3 lần). Trạng thái: **CHỜ REVIEW vòng 2**, chưa chuyển P2b. Giới hạn: trần per-call; seam chỉ chứng minh cooperative cancellation; chưa Windows/30 máy/benchmark.
+
+### Codex nghiệm thu WB-05R và giao WB-06
+
+79/79 pass độc lập tại `01f9f3f`, P2a được chấp nhận. Trần dispatch là mỗi đợt, không phải toàn server. Khi sửa test có task giữ bằng signal, giữ handle ngoài try và await cleanup trong finally. WB-06 chỉ correlation ACK + pending có giới hạn/expiry, không retry/OS. CommandId/AlertId đã có trên wire; thiếu sổ theo dõi phía server, không phải thiếu ID.
