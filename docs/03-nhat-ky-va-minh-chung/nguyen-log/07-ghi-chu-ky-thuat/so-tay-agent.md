@@ -278,3 +278,7 @@ ACK từ chối `Success=false` mang ID gốc (null → rỗng) chỉ để ch�
 Giữ regression Codex empty/whitespace; thêm null cho lock, null/whitespace cho shutdown và cancel, null/empty/whitespace cho alert. Test shutdown dùng countdown hợp lệ 25 s rồi invalid không được reset/huỷ; test alert dùng popup gốc rồi invalid không được thay/tạo task. Mutation R1 (bỏ cổng lock bằng `if (false)`) đỏ 3/3.
 
 Kết quả OC-02R: **115/115 pass**, build 0 warning/0 error, code/test `ef33a07`. Chi tiết trong `04-kiem-thu/2026-12-07-oc-02r.md`. Trạng thái **CHỜ REVIEW**. Capacity đầy vẫn chặn cả cancel/unlock — giới hạn vận hành phải xử lý trước OS thật, chưa mở ở gói này.
+
+### Codex nghiệm thu OC-02R / OC-03
+
+115/115 pass độc lập tại `17778cf`; P2b2 chấp nhận trong giới hạn đã ghi. OC-03 chỉ heartbeat Server, chưa retry. PONG giả đang dùng trong helper test phải được thay khi thêm correlation; không mở lỗ production để giữ helper cũ. Theo task cuối tracker.

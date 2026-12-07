@@ -12,7 +12,7 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
 | P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b hoàn thành sau review độc lập 53/53 pass (`84d7ec6`). P1c hoàn thành sau review độc lập tại `3344735` (67/67 pass, loopback macOS) |
-| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a hoàn thành. P2b1 được Codex chấp nhận tại `dd1dc4c`, 98/98 pass. OC-02/P2b2 `7196749`; OC-02R sửa ID invalid tại `ef33a07`, 115/115 pass, **CHỜ REVIEW** |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2 hoàn thành; Codex 115/115 pass tại `17778cf`. OC-03 / P2c1 heartbeat Server đang giao; retry/ACK replay và watchdog còn lại |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
 | P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
@@ -203,3 +203,17 @@ Giữ regression Codex empty/whitespace; thêm null cho lock, null/whitespace ch
 Test: **115/115 pass** (108 cũ + 7 case invalid), build 0 warning/0 error. Mutation **R1** (bỏ cổng ID invalid ở lock) đỏ 3/3; phục hồi sạch. Output/TRX giữ tại `/private/var/folders/vy/sb1qhh5d17dfz00xg95kfd6h0000gp/T/opencode/oc02r/`. Chi tiết trong `nguyen-log/04-kiem-thu/2026-12-07-oc-02r.md`.
 
 Trạng thái: **CHỜ REVIEW**, chưa chuyển phase. Giới hạn: ACK lỗi ID invalid không đóng được pending Server; capacity đầy vẫn chặn mọi lệnh mới kể cả cancel/unlock, cần xử lý khả năng phục hồi trước OS thật nhưng chưa mở trong OC-02R; chưa retry/ACK replay/UI/TLS/OS thật/Windows/30 máy/benchmark.
+
+## OC-03 / P2c1 — Phát hiện phiên không trả PONG phía Server
+
+P2b2 nghiệm thu tại `17778cf`, độc lập 115/115 pass. Chuyển sang phần chịu lỗi kết nối trước retry; không coi toàn P2 đã xong. Hiện ClientSession gửi PING định kỳ nhưng nhận bất kỳ PONG có IsPong=true rồi tính RTT từ timestamp peer, chưa có hạn phản hồi.
+
+Gói hữu hạn: PING sau handshake, theo dõi probe đang chờ và deadline hữu hạn, PONG phải khớp probe thật của đúng phiên. Dùng trường SentAtUnixMs có sẵn làm correlation, không đổi wire; tránh trùng probe do clock/race. Không lấy timestamp peer làm nguồn thời gian tin cậy cho deadline/RTT; dùng thời gian elapsed đơn điệu nếu có thể. Chọn chính sách một probe đang chờ hoặc hữu hạn rõ ràng; ACK/JPEG hay PONG giả/cũ/lặp không gia hạn probe đang chờ. PONG hợp lệ cập nhật RTT không âm và cho vòng kế tiếp. Ghi mặc định interval/timeout là quyết định thiết kế chưa đo LAN.
+
+Hết hạn: đóng socket, task kết thúc, gỡ đúng phiên hiện hành, thu hồi slot và pending ledger; phiên cũ timeout không làm ngắt phiên mới cùng ClientId. Stop/cancel phải bỏ chặn sạch, không tạo timer/task mồ côi. Kế thừa deadline gửi P2a, không thêm vòng gửi song song tùy ý. Không chạy heartbeat làm thay deadline handshake trước xác thực.
+
+Test loopback cổng 0: peer vẫn đọc PING nhưng im PONG bị đóng; peer trả đúng sống qua nhiều chu kỳ; PONG sai timestamp/không có probe/lặp không làm sống lại deadline; timeout thu hồi slot/pending, replacement không ảnh hưởng phiên mới, Stop khi đang chờ. Dùng clock/scheduler/seam nhỏ để kiểm deadline không flaky; test thực đường server, không chỉ helper. Mutation bỏ timeout hoặc bỏ correlation phải đỏ đúng lý do.
+
+Lưu ý test cũ dùng PONG tự bịa làm barrier/RTT: khi gate mới chặn unsolicited PONG, phải đổi helper sang đồng bộ có ý nghĩa (ví dụ trả probe thật và quan sát xử lý), không nới production gate cho test. Đọc mọi caller/helper dùng PingMs/SendPongAsync trước sửa; giữ assertion bảo vệ ACK/lifecycle, không xóa test để xanh.
+
+Phạm vi chủ yếu ClientSession/TcpControlServer, constants, test harness và docs. Chưa làm Agent reconnect/watchdog, ACK replay/retry, UI/TLS/OS/benchmark. Ghi log OC-03, quyết định và giới hạn vào sổ tay; tracker CHỜ REVIEW. Build/full test, lưu full output nếu lỗi, không lặp hàng chục suite. Commit code/test và docs riêng, giữ branch/identity và dirty cá nhân; không push/merge/amend. Xong dừng chờ người dùng báo review.
