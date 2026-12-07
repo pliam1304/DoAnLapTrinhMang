@@ -228,3 +228,35 @@ Kết quả OC-01: **98/98 pass**, build 0 warning/0 error, commit `7a89cac`. Mu
 ### Codex nghiệm thu OC-01 / giao OC-02
 
 98/98 pass độc lập tại `dd1dc4c`, P2b1 chấp nhận. OC-02 làm idempotency Agent trước retry Server, phạm vi đầy đủ ở tracker. Một failure chưa lưu tên trong OC-01 vẫn là quan sát chưa giải thích: từ nay lưu full output/TRX, không chỉ tail; không lặp 70 full suite/50 subset khi không có giả thuyết mới. Báo cáo phải phân biệt lần chạy của executor và reviewer.
+
+## OC-02 / P2b2 — chống thực thi lặp phía Agent
+
+### Khóa theo gói lệnh + ID, fingerprint theo nội dung
+
+Sổ dùng `(CommandFamily, CommandId/AlertId)`, ID phân biệt hoa/thường. Family theo **gói lệnh** (Lock/Shutdown/Alert), nên cùng ID cho shutdown và cancel là xung đột nội dung. Fingerprint là JSON các trường ảnh hưởng hành vi, bỏ timestamp. Cùng khóa + fingerprint khác phải gửi ACK `Success=false` và **không** chạy payload mới; không ghi đè entry cũ.
+
+Hệ quả test: test cũ dùng cùng `CommandId` cho shutdown rồi cancel phải đổi ID cancel. Không nới điều kiện để test cũ xanh, vì làm vậy sẽ cho phép hai payload khác nhau dưới cùng ID.
+
+### Entry đang chạy không bị đẩy ra
+
+Retention tính từ lúc **hoàn tất** (mặc định 10 phút), đủ phủ countdown tối đa 300 s. Khi sổ đầy thì từ chối lệnh mới, kể cả cancel; tuyệt đối không evict entry `Running` để lấy chỗ. Đây là lựa chọn an toàn nhưng có giá: nếu một task/ACK treo, sổ có thể đầy và mọi lệnh mới bị từ chối. Phải ghi rõ trong giới hạn.
+
+### Không replay ACK lịch sử
+
+Duplicate im lặng, không gửi lại ACK cũ. Replay ACK `LOCK` sau một `UNLOCK` mới có thể đẩy registry Server về trạng thái khóa sai. Gói này chưa có retry Server nên bỏ replay an toàn hơn. Nếu ACK đầu mất, entry phía Agent vẫn nhớ đã thực thi; Server chờ TTL.
+
+### Lỗi ACK không được xoá ký ức
+
+Mọi ACK đi qua `SendAckSafeAsync`. Callback ném lỗi ⇒ nuốt lỗi, entry vẫn được đóng trong `finally`; duplicate sau đó vẫn bị chặn. Với shutdown, countdown vẫn chạy tiếp. Với alert, task vẫn kết thúc và entry completed.
+
+### Ownership CTS countdown
+
+Mỗi shutdown tạo CTS mới, chuyển `_shutdownCts`/target dưới gate **trước** khi huỷ CTS cũ. Task chỉ được xoá target và gửi `SHUTDOWN_COMPLETED` nếu CTS của nó vẫn là CTS hiện tại. Task cũ bị thay thế/huỷ chỉ dispose CTS của mình, không chạm lệnh mới. `TryCancel` bỏ qua `ObjectDisposedException` vì task có thể đã tự kết thúc và dispose trước khi lệnh huỷ tới.
+
+### Test scheduler phải chờ task thật chạy
+
+Test duplicate shutdown từng đỏ `delay.Count` 1 thay vì 2 vì `Task.Run` của countdown mới chưa kịp gọi seam delay. Không sửa code; thêm `WaitForCountAsync` để chờ scheduler. Bài học: seam delay/clock điều khiển vẫn phải chờ task được schedule, không giả định `Task.Run` chạy đồng bộ.
+
+Lần đỏ capacity đầu tiên là test kỳ vọng sai: sổ đầy thì cancel cũng bị từ chối theo chính sách. Sửa kỳ vọng test, không nới code. Cả hai lần đỏ đều giữ full stdout/TRX và phân tích đúng test; không lặp full suite để che lỗi.
+
+Kết quả OC-02: **108/108 pass**, build 0 warning/0 error, commit code/test `7196749`. Mutation M1 (duplicate chạy lại) đỏ 7/14; M2 (bỏ chặn cùng ID khác payload) đỏ 3/3. Chi tiết trong `04-kiem-thu/2026-12-07-oc-02.md`. Trạng thái **CHỜ REVIEW**, chưa chuyển phase.
