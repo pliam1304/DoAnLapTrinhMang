@@ -25,6 +25,10 @@ public static class ProtocolConstants
     public const int TcpHandshakeTimeoutMs = 5000;
     public const int MaxConcurrentTcpConnections = 64;
 
+    // Đường gửi phía Server (P2a): hạn cho một lần gửi (chờ write lock + ghi frame) và số lần gửi song song.
+    public const int TcpSendTimeoutMs = 2000;
+    public const int MaxDispatchConcurrency = 8;
+
     // Giới hạn kích thước gói tối đa (10 MB) để chống tràn bộ nhớ khi frame bị lỗi
     public const int MaxPayloadSizeBytes = 10 * 1024 * 1024;
 }

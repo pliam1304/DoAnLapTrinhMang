@@ -19,26 +19,39 @@ public static class PacketFramer
         SemaphoreSlim writeLock,
         CancellationToken ct = default)
     {
+        await writeLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await WriteFrameAsync(stream, type, payload, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            writeLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Ghi một khung đã đóng gói mà <b>không</b> tự lấy write lock — caller phải đang giữ lock.
+    /// Tách riêng để caller đặt hạn cho cả bước chờ lock lẫn bước ghi trong cùng một hạn.
+    /// </summary>
+    public static async Task WriteFrameAsync(
+        Stream stream,
+        PacketType type,
+        ReadOnlyMemory<byte> payload,
+        CancellationToken ct = default)
+    {
         byte[] header = new byte[ProtocolConstants.HeaderSize];
         header[0] = ProtocolConstants.MagicHigh;
         header[1] = ProtocolConstants.MagicLow;
         header[2] = (byte)type;
         BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(3, 4), payload.Length);
 
-        await writeLock.WaitAsync(ct).ConfigureAwait(false);
-        try
+        await stream.WriteAsync(header.AsMemory(0, ProtocolConstants.HeaderSize), ct).ConfigureAwait(false);
+        if (!payload.IsEmpty)
         {
-            await stream.WriteAsync(header.AsMemory(0, ProtocolConstants.HeaderSize), ct).ConfigureAwait(false);
-            if (!payload.IsEmpty)
-            {
-                await stream.WriteAsync(payload, ct).ConfigureAwait(false);
-            }
-            await stream.FlushAsync(ct).ConfigureAwait(false);
+            await stream.WriteAsync(payload, ct).ConfigureAwait(false);
         }
-        finally
-        {
-            writeLock.Release();
-        }
+        await stream.FlushAsync(ct).ConfigureAwait(false);
     }
 
     /// <summary>

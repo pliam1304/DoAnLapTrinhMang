@@ -1017,6 +1017,340 @@ public sealed class TcpSessionLifecycleTests
     }
 
     [Fact]
+    public async Task Send_LockWaitTimesOut_ReturnsFalseAndKeepsSessionOpen()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry, sendTimeoutMs: 200);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("send-01");
+            await WaitUntilAsync(
+                () => registry.GetById("send-01")?.IsTcpConnected == true,
+                "phiên chưa đăng ký");
+
+            ClientSession session = server.SessionForTest("send-01")!;
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            // Giữ write lock và bỏ qua token, mô phỏng write bị treo ở tầng OS.
+            session.WriteOverride = (_, _) =>
+            {
+                entered.TrySetResult();
+                return hold.Task;
+            };
+
+            PacketEnvelope packet = PacketEnvelope.FromJson(
+                PacketType.PingPong, new PingPongPayload { IsPong = false });
+            Task<bool> holder = session.SendPacketAsync(packet);
+            await entered.Task.WaitAsync(WaitTimeout);
+
+            // Lần gửi thứ hai chỉ chờ lock rồi hết hạn: chưa ghi byte nào nên không được đóng phiên.
+            Assert.False(await session.SendPacketAsync(packet));
+
+            hold.TrySetResult();
+            Assert.True(await holder.WaitAsync(WaitTimeout));
+
+            session.WriteOverride = null;
+            Assert.True(
+                await session.SendPacketAsync(packet),
+                "phiên bị đóng oan sau khi hết hạn chờ write lock");
+            Assert.True(registry.GetById("send-01")!.IsTcpConnected);
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task Send_WriteTimeout_ClosesSession()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry, sendTimeoutMs: 200);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("send-02");
+            await WaitUntilAsync(
+                () => registry.GetById("send-02")?.IsTcpConnected == true,
+                "phiên chưa đăng ký");
+
+            ClientSession session = server.SessionForTest("send-02")!;
+            // Ghi không bao giờ xong và tôn trọng token: hết hạn là huỷ giữa lúc ghi.
+            session.WriteOverride = (_, ct) => Task.Delay(Timeout.Infinite, ct);
+
+            PacketEnvelope packet = PacketEnvelope.FromJson(
+                PacketType.PingPong, new PingPongPayload { IsPong = false });
+            Assert.False(await session.SendPacketAsync(packet));
+
+            // Chỉ chờ 1 s: nhịp ping 5 s cũng đóng phiên khi gửi lỗi, nên chờ lâu sẽ pass vì lý do sai.
+            Assert.True(
+                await peer.WaitForCloseAsync(TimeSpan.FromSeconds(1)),
+                "phiên không đóng ngay sau khi ghi quá hạn (khung có thể dở dang)");
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task Send_WriteError_ClosesSessionAndStopsReuse()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("send-03");
+            await WaitUntilAsync(
+                () => registry.GetById("send-03")?.IsTcpConnected == true,
+                "phiên chưa đăng ký");
+
+            ClientSession session = server.SessionForTest("send-03")!;
+            int writes = 0;
+            session.WriteOverride = (_, _) =>
+            {
+                Interlocked.Increment(ref writes);
+                throw new IOException("ghi lỗi");
+            };
+
+            PacketEnvelope packet = PacketEnvelope.FromJson(
+                PacketType.PingPong, new PingPongPayload { IsPong = false });
+            Assert.False(await session.SendPacketAsync(packet));
+            // Như trên: phải đóng ngay, không đợi nhịp ping 5 s đóng hộ.
+            Assert.True(
+                await peer.WaitForCloseAsync(TimeSpan.FromSeconds(1)),
+                "phiên không đóng ngay sau lỗi ghi");
+
+            // Lần sau phải trả false ngay, không chạm lại bước ghi trên stream mất đồng bộ.
+            Assert.False(await session.SendPacketAsync(packet));
+            Assert.Equal(1, Volatile.Read(ref writes));
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task Send_CallerCancelledWhileWaitingLock_ReturnsFalseWithoutClosing()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry, sendTimeoutMs: 5000);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("send-04");
+            await WaitUntilAsync(
+                () => registry.GetById("send-04")?.IsTcpConnected == true,
+                "phiên chưa đăng ký");
+
+            ClientSession session = server.SessionForTest("send-04")!;
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            session.WriteOverride = (_, _) =>
+            {
+                entered.TrySetResult();
+                return hold.Task;
+            };
+
+            PacketEnvelope packet = PacketEnvelope.FromJson(
+                PacketType.PingPong, new PingPongPayload { IsPong = false });
+            Task<bool> holder = session.SendPacketAsync(packet);
+            await entered.Task.WaitAsync(WaitTimeout);
+
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            Assert.False(await session.SendPacketAsync(packet, cancelled.Token));
+
+            hold.TrySetResult();
+            Assert.True(await holder.WaitAsync(WaitTimeout));
+
+            session.WriteOverride = null;
+            Assert.True(
+                await session.SendPacketAsync(packet),
+                "phiên bị đóng oan khi caller huỷ trước khi ghi");
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task Send_SessionClosedWhileWaitingLock_ReturnsFalsePromptly()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        // Hạn gửi dài để phép thử là "vòng đời phiên huỷ", không phải hạn gửi.
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry, sendTimeoutMs: 5000);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("send-05");
+            await WaitUntilAsync(
+                () => registry.GetById("send-05")?.IsTcpConnected == true,
+                "phiên chưa đăng ký");
+
+            ClientSession session = server.SessionForTest("send-05")!;
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            session.WriteOverride = (_, _) =>
+            {
+                entered.TrySetResult();
+                return hold.Task;
+            };
+
+            PacketEnvelope packet = PacketEnvelope.FromJson(
+                PacketType.PingPong, new PingPongPayload { IsPong = false });
+            Task<bool> holder = session.SendPacketAsync(packet);
+            await entered.Task.WaitAsync(WaitTimeout);
+
+            Task<bool> waiter = session.SendPacketAsync(packet);
+            session.Close();
+
+            Assert.False(await waiter.WaitAsync(TimeSpan.FromSeconds(2)));
+
+            hold.TrySetResult();
+            await holder.WaitAsync(WaitTimeout);
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task Dispatch_SlowPeersDoNotBlockHealthyPeer()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(
+            registry, telemetry, sendTimeoutMs: 5000, dispatchConcurrency: 4);
+        var slowPeers = new List<Peer>();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            string[] slowIds = { "block-01", "block-02", "block-03" };
+            foreach (string id in slowIds)
+            {
+                Peer slowPeer = await Peer.ConnectAsync(port);
+                slowPeers.Add(slowPeer);
+                await slowPeer.SendHandshakeAsync(id);
+                await WaitUntilAsync(
+                    () => registry.GetById(id)?.IsTcpConnected == true,
+                    $"{id} chưa đăng ký");
+            }
+
+            await using Peer healthy = await Peer.ConnectAsync(port);
+            await healthy.SendHandshakeAsync("healthy-01");
+            await WaitUntilAsync(
+                () => registry.GetById("healthy-01")?.IsTcpConnected == true,
+                "phiên khỏe chưa đăng ký");
+
+            int entered = 0;
+            foreach (string id in slowIds)
+            {
+                // Chỉ chặn gói lệnh: ping định kỳ vẫn đi qua, nếu không ping sẽ vô tình làm tăng bộ đếm.
+                server.SessionForTest(id)!.WriteOverride = (envelope, _) =>
+                {
+                    if (envelope.Type != PacketType.CmdLockInput)
+                    {
+                        return Task.CompletedTask;
+                    }
+
+                    Interlocked.Increment(ref entered);
+                    return release.Task;
+                };
+            }
+
+            Task<int> dispatch = server.SendLockInputCommandAsync("ALL", true);
+
+            // Ba peer chậm phải cùng vào vùng ghi: dispatch chạy song song, không tuần tự.
+            await WaitUntilAsync(
+                () => Volatile.Read(ref entered) == slowIds.Length,
+                "dispatch không chạy song song: peer chậm chặn các peer còn lại");
+
+            // Peer khỏe nhận được trong khi các peer chậm vẫn đang giữ write lock.
+            Assert.NotNull(await healthy.ReadUntilTypeAsync(PacketType.CmdLockInput, WaitTimeout));
+
+            release.TrySetResult();
+            Assert.Equal(4, await dispatch.WaitAsync(WaitTimeout));
+        }
+        finally
+        {
+            release.TrySetResult();
+            foreach (Peer slowPeer in slowPeers)
+            {
+                await slowPeer.DisposeAsync();
+            }
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task Dispatch_OnePeerWriteError_DoesNotCancelOthers()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer badPeer = await Peer.ConnectAsync(port);
+            await badPeer.SendHandshakeAsync("bad-01");
+            await WaitUntilAsync(
+                () => registry.GetById("bad-01")?.IsTcpConnected == true,
+                "phiên lỗi chưa đăng ký");
+
+            await using Peer goodPeer = await Peer.ConnectAsync(port);
+            await goodPeer.SendHandshakeAsync("good-01");
+            await WaitUntilAsync(
+                () => registry.GetById("good-01")?.IsTcpConnected == true,
+                "phiên khỏe chưa đăng ký");
+
+            server.SessionForTest("bad-01")!.WriteOverride = (_, _) => throw new IOException("ghi lỗi");
+
+            Task<int> dispatch = server.SendLockInputCommandAsync("ALL", true);
+            Assert.NotNull(await goodPeer.ReadUntilTypeAsync(PacketType.CmdLockInput, WaitTimeout));
+            Assert.Equal(1, await dispatch.WaitAsync(WaitTimeout));
+
+            await WaitUntilAsync(
+                () => registry.GetById("bad-01")?.IsTcpConnected == false,
+                "phiên ghi lỗi chưa được đóng ngay",
+                TimeSpan.FromSeconds(1));
+        }
+        finally
+        {
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task Dispatch_AfterServerStop_ReturnsZeroWithoutHanging()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry);
+        await using Peer peer = await Peer.ConnectAsync(port);
+        await peer.SendHandshakeAsync("stop-dispatch");
+        await WaitUntilAsync(
+            () => registry.GetById("stop-dispatch")?.IsTcpConnected == true,
+            "phiên chưa đăng ký");
+
+        await StopServerAsync(server);
+
+        Assert.Equal(
+            0,
+            await server.SendLockInputCommandAsync("ALL", true).WaitAsync(WaitTimeout));
+    }
+
+    [Fact]
     public void ServerOptions_RejectInvalidLimits()
     {
         var registry = new WorkstationRegistry();
@@ -1026,6 +1360,10 @@ public sealed class TcpSessionLifecycleTests
             () => new TcpControlServer(registry, telemetry, 0, IPAddress.Loopback, maxConnections: 0));
         Assert.Throws<ArgumentOutOfRangeException>(
             () => new TcpControlServer(registry, telemetry, 0, IPAddress.Loopback, handshakeTimeoutMs: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new TcpControlServer(registry, telemetry, 0, IPAddress.Loopback, sendTimeoutMs: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new TcpControlServer(registry, telemetry, 0, IPAddress.Loopback, dispatchConcurrency: 0));
     }
 
     [Fact]
@@ -1083,13 +1421,22 @@ public sealed class TcpSessionLifecycleTests
             (_, _, _) => Task.CompletedTask,
             _ => { },
             handshakeTimeoutMs: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ClientSession(
+            tcpClient,
+            registry,
+            telemetry,
+            (_, _, _) => Task.CompletedTask,
+            _ => { },
+            sendTimeoutMs: 0));
     }
 
     private static async Task<(TcpControlServer Server, int Port)> StartServerAsync(
         WorkstationRegistry registry,
         TelemetryService telemetry,
         int maxConnections = ProtocolConstants.MaxConcurrentTcpConnections,
-        int handshakeTimeoutMs = ProtocolConstants.TcpHandshakeTimeoutMs)
+        int handshakeTimeoutMs = ProtocolConstants.TcpHandshakeTimeoutMs,
+        int sendTimeoutMs = ProtocolConstants.TcpSendTimeoutMs,
+        int dispatchConcurrency = ProtocolConstants.MaxDispatchConcurrency)
     {
         // Cổng 0: server giữ cổng OS cấp suốt thời gian test, không có khoảng trống như probe-rồi-đóng.
         var server = new TcpControlServer(
@@ -1098,7 +1445,9 @@ public sealed class TcpSessionLifecycleTests
             0,
             IPAddress.Loopback,
             maxConnections,
-            handshakeTimeoutMs);
+            handshakeTimeoutMs,
+            sendTimeoutMs,
+            dispatchConcurrency);
         await server.StartAsync(CancellationToken.None);
         return (server, server.BoundPort);
     }
@@ -1115,9 +1464,9 @@ public sealed class TcpSessionLifecycleTests
         }
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, string because)
+    private static async Task WaitUntilAsync(Func<bool> condition, string because, TimeSpan? timeout = null)
     {
-        DateTime deadline = DateTime.UtcNow + WaitTimeout;
+        DateTime deadline = DateTime.UtcNow + (timeout ?? WaitTimeout);
         while (!condition())
         {
             if (DateTime.UtcNow > deadline)
@@ -1236,6 +1585,10 @@ public sealed class TcpSessionLifecycleTests
             {
                 return null;
             }
+            catch (IOException) when (cts.IsCancellationRequested)
+            {
+                return null; // huỷ do hết giờ đọc, không phải đối phương đóng
+            }
         }
 
         /// <summary>Đọc tới khi đối phương đóng kết nối; trả false nếu quá hạn.</summary>
@@ -1255,6 +1608,11 @@ public sealed class TcpSessionLifecycleTests
             }
             catch (OperationCanceledException)
             {
+                return false;
+            }
+            catch (IOException) when (cts.IsCancellationRequested)
+            {
+                // NetworkStream có thể bọc huỷ thành IOException; đây là hết giờ, không phải đóng.
                 return false;
             }
             catch (IOException)

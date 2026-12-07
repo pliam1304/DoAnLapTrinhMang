@@ -26,6 +26,8 @@ public sealed class TcpControlServer : BackgroundService
     private readonly IPAddress _bindAddress;
     private readonly int _maxConnections;
     private readonly int _handshakeTimeoutMs;
+    private readonly int _sendTimeoutMs;
+    private readonly int _dispatchConcurrency;
 
     // Chỉ một phiên hiện hành cho mỗi ClientId; _sessionGate giữ dictionary phiên và trạng thái registry luôn khớp nhau.
     private readonly ConcurrentDictionary<string, ClientSession> _sessions = new(StringComparer.OrdinalIgnoreCase);
@@ -44,7 +46,9 @@ public sealed class TcpControlServer : BackgroundService
         int tcpPort = ProtocolConstants.DefaultTcpControlPort,
         IPAddress? bindAddress = null,
         int maxConnections = ProtocolConstants.MaxConcurrentTcpConnections,
-        int handshakeTimeoutMs = ProtocolConstants.TcpHandshakeTimeoutMs)
+        int handshakeTimeoutMs = ProtocolConstants.TcpHandshakeTimeoutMs,
+        int sendTimeoutMs = ProtocolConstants.TcpSendTimeoutMs,
+        int dispatchConcurrency = ProtocolConstants.MaxDispatchConcurrency)
     {
         if (maxConnections < 1)
         {
@@ -56,12 +60,24 @@ public sealed class TcpControlServer : BackgroundService
             throw new ArgumentOutOfRangeException(nameof(handshakeTimeoutMs), handshakeTimeoutMs, "Hạn handshake phải lớn hơn 0 ms.");
         }
 
+        if (sendTimeoutMs < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(sendTimeoutMs), sendTimeoutMs, "Hạn gửi phải lớn hơn 0 ms.");
+        }
+
+        if (dispatchConcurrency < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(dispatchConcurrency), dispatchConcurrency, "Số lần gửi song song phải lớn hơn 0.");
+        }
+
         _registry = registry;
         _telemetry = telemetry;
         _tcpPort = tcpPort;
         _bindAddress = bindAddress ?? IPAddress.Any;
         _maxConnections = maxConnections;
         _handshakeTimeoutMs = handshakeTimeoutMs;
+        _sendTimeoutMs = sendTimeoutMs;
+        _dispatchConcurrency = dispatchConcurrency;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -96,7 +112,8 @@ public sealed class TcpControlServer : BackgroundService
                     _telemetry,
                     RegisterClientSessionAsync,
                     OnSessionClosed,
-                    _handshakeTimeoutMs);
+                    _handshakeTimeoutMs,
+                    _sendTimeoutMs);
 
                 // Theo dõi cả phiên chưa handshake để dừng server không bỏ sót socket nào.
                 Task run = session.RunSessionAsync(stoppingToken);
@@ -141,6 +158,10 @@ public sealed class TcpControlServer : BackgroundService
     /// bao phủ đúng lúc callback đang chờ. Null trong sản phẩm — không đổi hành vi khi không được đặt.
     /// </summary>
     internal Func<ClientSession, Task>? ReplacementWaitOverride { get; set; }
+
+    /// <summary>Test seam: phiên hiện hành của ClientId, để test đặt <see cref="ClientSession.WriteOverride"/>.</summary>
+    internal ClientSession? SessionForTest(string clientId)
+        => _sessions.TryGetValue(clientId, out ClientSession? session) ? session : null;
 
     /// <summary>
     /// Đăng ký phiên hiện hành cho ClientId. Phiên cũ cùng ClientId bị đóng và chờ kết thúc
@@ -229,7 +250,8 @@ public sealed class TcpControlServer : BackgroundService
         string targetClientId,
         bool locked,
         string? customMessage = null,
-        string actorUsername = "host")
+        string actorUsername = "host",
+        CancellationToken ct = default)
     {
         var payload = new LockInputPayload
         {
@@ -241,7 +263,7 @@ public sealed class TcpControlServer : BackgroundService
         };
 
         PacketEnvelope packet = PacketEnvelope.FromJson(PacketType.CmdLockInput, payload);
-        int sentCount = await DispatchPacketAsync(targetClientId, packet).ConfigureAwait(false);
+        int sentCount = await DispatchPacketAsync(targetClientId, packet, ct).ConfigureAwait(false);
 
         string actionText = locked ? "Khóa chuột/bàn phím" : "Mở khóa chuột/bàn phím";
         _telemetry.AddLog("LOCK", $"[@{actorUsername}] Đã gửi lệnh {actionText} tới {(targetClientId == "ALL" ? $"toàn bộ ({sentCount} máy)" : targetClientId)}");
@@ -256,7 +278,8 @@ public sealed class TcpControlServer : BackgroundService
         string title,
         string message,
         string severity = "urgent",
-        string actorUsername = "host")
+        string actorUsername = "host",
+        CancellationToken ct = default)
     {
         var payload = new EmergencyAlertPayload
         {
@@ -270,7 +293,7 @@ public sealed class TcpControlServer : BackgroundService
         _telemetry.RegisterAlertBroadcast(payload, targets.Count);
 
         PacketEnvelope packet = PacketEnvelope.FromJson(PacketType.CmdAlert, payload);
-        int sentCount = await DispatchToSessionsAsync(targets, packet).ConfigureAwait(false);
+        int sentCount = await DispatchToSessionsAsync(targets, packet, ct).ConfigureAwait(false);
 
         _telemetry.AddLog("ALERT", $"[@{actorUsername}] Đã phát thông báo khẩn \"{payload.Title}\" tới {sentCount} máy trạm");
         return (payload.AlertId, sentCount);
@@ -285,7 +308,8 @@ public sealed class TcpControlServer : BackgroundService
         int delaySeconds,
         bool dryRun,
         string reason,
-        string actorUsername = "host")
+        string actorUsername = "host",
+        CancellationToken ct = default)
     {
         bool effectiveDryRun = dryRun || !NegaRuntimeConfig.Current.AllowRealShutdown;
         var payload = new ShutdownCommandPayload
@@ -297,7 +321,7 @@ public sealed class TcpControlServer : BackgroundService
         };
 
         PacketEnvelope packet = PacketEnvelope.FromJson(PacketType.CmdShutdown, payload);
-        int sentCount = await DispatchPacketAsync(targetClientId, packet).ConfigureAwait(false);
+        int sentCount = await DispatchPacketAsync(targetClientId, packet, ct).ConfigureAwait(false);
 
         string logDesc = string.Equals(action, "cancel", StringComparison.OrdinalIgnoreCase)
             ? $"[@{actorUsername}] Đã gửi lệnh HỦY TẮT MÁY tới {sentCount} máy trạm"
@@ -309,7 +333,7 @@ public sealed class TcpControlServer : BackgroundService
     /// <summary>
     /// Điều chỉnh chất lượng luồng JPEG (0x06 CMD_STREAM_CONFIG): chuyển giữa Grid View (480x270) và Zoom HD (960x540).
     /// </summary>
-    public async Task<bool> SetClientStreamModeAsync(string clientId, string mode)
+    public async Task<bool> SetClientStreamModeAsync(string clientId, string mode, CancellationToken ct = default)
     {
         bool isZoom = string.Equals(mode, "zoom", StringComparison.OrdinalIgnoreCase);
         StreamConfigPayload cfg = isZoom
@@ -321,7 +345,7 @@ public sealed class TcpControlServer : BackgroundService
         if (_sessions.TryGetValue(clientId, out ClientSession? session))
         {
             PacketEnvelope packet = PacketEnvelope.FromJson(PacketType.CmdStreamConfig, cfg);
-            bool ok = await session.SendPacketAsync(packet).ConfigureAwait(false);
+            bool ok = await session.SendPacketAsync(packet, ct).ConfigureAwait(false);
             if (ok)
             {
                 _telemetry.IncrementCommandsSent();
@@ -345,23 +369,73 @@ public sealed class TcpControlServer : BackgroundService
             : Array.Empty<ClientSession>();
     }
 
-    private async Task<int> DispatchPacketAsync(string targetClientId, PacketEnvelope packet)
+    private async Task<int> DispatchPacketAsync(string targetClientId, PacketEnvelope packet, CancellationToken ct = default)
     {
         IReadOnlyList<ClientSession> targets = ResolveTargetSessions(targetClientId);
-        return await DispatchToSessionsAsync(targets, packet).ConfigureAwait(false);
+        return await DispatchToSessionsAsync(targets, packet, ct).ConfigureAwait(false);
     }
 
-    private async Task<int> DispatchToSessionsAsync(IReadOnlyList<ClientSession> targets, PacketEnvelope packet)
+    /// <summary>
+    /// Gửi tới nhiều phiên với concurrency hữu hạn: một peer chậm chỉ giữ một slot trong hạn gửi của nó,
+    /// không chặn các peer còn lại. Lỗi/huỷ của một phiên không làm hỏng cả đợt.
+    /// sentCount là số lần ghi thành công lên socket, <b>không</b> phải số Agent đã thực thi.
+    /// </summary>
+    private async Task<int> DispatchToSessionsAsync(
+        IReadOnlyList<ClientSession> targets,
+        PacketEnvelope packet,
+        CancellationToken ct = default)
     {
-        int count = 0;
-        foreach (ClientSession session in targets)
+        if (targets.Count == 0)
         {
-            if (await session.SendPacketAsync(packet).ConfigureAwait(false))
+            return 0;
+        }
+
+        using var gate = new SemaphoreSlim(_dispatchConcurrency, _dispatchConcurrency);
+        var sends = new Task<bool>[targets.Count];
+        for (int i = 0; i < targets.Count; i++)
+        {
+            sends[i] = SendOneAsync(targets[i], packet, gate, ct);
+        }
+
+        bool[] results = await Task.WhenAll(sends).ConfigureAwait(false);
+        int count = 0;
+        foreach (bool ok in results)
+        {
+            if (ok)
             {
                 count++;
                 _telemetry.IncrementCommandsSent();
             }
         }
         return count;
+    }
+
+    private static async Task<bool> SendOneAsync(
+        ClientSession session,
+        PacketEnvelope packet,
+        SemaphoreSlim gate,
+        CancellationToken ct)
+    {
+        try
+        {
+            await gate.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return false; // huỷ trước khi tới lượt: không gửi, không ảnh hưởng peer khác
+        }
+
+        try
+        {
+            return await session.SendPacketAsync(packet, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            return false; // một peer lỗi không làm hỏng cả đợt
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 }

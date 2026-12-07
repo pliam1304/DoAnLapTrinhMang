@@ -22,9 +22,13 @@ public sealed class ClientSession : IAsyncDisposable
     private readonly Func<HandshakePayload, ClientSession, CancellationToken, Task> _onHandshake;
     private readonly Action<ClientSession> _onClosed;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly int _sendTimeoutMs;
 
     // Deadline handshake: một hạn duy nhất tính từ lúc accept, không gia hạn theo từng byte nhận được.
     private readonly CancellationTokenSource _handshakeCts = new();
+
+    // Token vòng đời phiên (hạn handshake + dừng server), dùng để huỷ lần gửi đang chờ.
+    private CancellationToken _lifetime = CancellationToken.None;
 
     private NetworkStream? _stream;
     private int _closed;
@@ -32,17 +36,29 @@ public sealed class ClientSession : IAsyncDisposable
     public string? ClientId { get; private set; }
     public string RemoteIp { get; }
 
+    /// <summary>
+    /// Test seam: thay bước ghi frame (đang giữ write lock) để kiểm chứng hạn gửi, lỗi ghi và peer chậm
+    /// mà không phải làm đầy buffer socket. Null trong sản phẩm.
+    /// </summary>
+    internal Func<PacketEnvelope, CancellationToken, Task>? WriteOverride { get; set; }
+
     public ClientSession(
         System.Net.Sockets.TcpClient tcpClient,
         WorkstationRegistry registry,
         TelemetryService telemetry,
         Func<HandshakePayload, ClientSession, CancellationToken, Task> onHandshake,
         Action<ClientSession> onClosed,
-        int handshakeTimeoutMs = ProtocolConstants.TcpHandshakeTimeoutMs)
+        int handshakeTimeoutMs = ProtocolConstants.TcpHandshakeTimeoutMs,
+        int sendTimeoutMs = ProtocolConstants.TcpSendTimeoutMs)
     {
         if (handshakeTimeoutMs < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(handshakeTimeoutMs), handshakeTimeoutMs, "Hạn handshake phải lớn hơn 0 ms.");
+        }
+
+        if (sendTimeoutMs < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(sendTimeoutMs), sendTimeoutMs, "Hạn gửi phải lớn hơn 0 ms.");
         }
 
         _tcpClient = tcpClient;
@@ -51,6 +67,7 @@ public sealed class ClientSession : IAsyncDisposable
         _telemetry = telemetry;
         _onHandshake = onHandshake;
         _onClosed = onClosed;
+        _sendTimeoutMs = sendTimeoutMs;
         RemoteIp = (_tcpClient.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "127.0.0.1";
 
         // Arm ngay trong constructor: server tạo phiên liền sau AcceptTcpClientAsync nên mốc này là lúc accept.
@@ -60,6 +77,7 @@ public sealed class ClientSession : IAsyncDisposable
     public async Task RunSessionAsync(CancellationToken ct)
     {
         CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _handshakeCts.Token);
+        _lifetime = linkedCts.Token;
 
         // Hết hạn handshake hoặc dừng server phải đóng socket ngay. Không dựa vào việc ReadAsync có tôn trọng
         // token hay không (chưa kiểm chứng trên Windows), và cần cho lúc vòng đọc đang kẹt trong callback đăng ký.
@@ -138,6 +156,11 @@ public sealed class ClientSession : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Ghi một gói tin lên phiên. Trả false nghĩa là <b>không gửi được</b>: phiên đã đóng, hết hạn chờ
+    /// write lock, hoặc caller huỷ trước khi ghi. Huỷ/lỗi sau khi đã vào vùng ghi sẽ đóng phiên vì khung
+    /// có thể dở dang và stream không còn đồng bộ.
+    /// </summary>
     public async Task<bool> SendPacketAsync(PacketEnvelope envelope, CancellationToken ct = default)
     {
         NetworkStream? stream = _stream;
@@ -146,14 +169,54 @@ public sealed class ClientSession : IAsyncDisposable
             return false;
         }
 
+        // Một hạn duy nhất cho cả chờ write lock lẫn ghi frame; huỷ theo caller và vòng đời phiên.
+        CancellationTokenSource sendCts;
         try
         {
-            await PacketFramer.WritePacketAsync(stream, envelope.Type, envelope.Payload, _writeLock, ct).ConfigureAwait(false);
-            return true;
+            sendCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime);
         }
-        catch
+        catch (ObjectDisposedException)
         {
-            return false;
+            return false; // phiên đã dọn token vòng đời
+        }
+
+        using (sendCts)
+        {
+            sendCts.CancelAfter(_sendTimeoutMs);
+
+            try
+            {
+                // Huỷ khi còn chờ lock: chưa ghi byte nào nên chỉ trả false, không đóng phiên.
+                await _writeLock.WaitAsync(sendCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (WriteOverride is not null)
+                {
+                    await WriteOverride(envelope, sendCts.Token).ConfigureAwait(false);
+                }
+                else
+                {
+                    await PacketFramer.WriteFrameAsync(stream, envelope.Type, envelope.Payload, sendCts.Token)
+                        .ConfigureAwait(false);
+                }
+                return true;
+            }
+            catch
+            {
+                // Đã vào vùng ghi: khung có thể dở dang, không được tái sử dụng stream cho lần gửi sau.
+                Close();
+                return false;
+            }
+            finally
+            {
+                _writeLock.Release();
+            }
         }
     }
 
