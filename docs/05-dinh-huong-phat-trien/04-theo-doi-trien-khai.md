@@ -104,3 +104,7 @@ Phát lệnh nhiều máy dùng cổng `SemaphoreSlim(MaxDispatchConcurrency = 8
 8 test mới + 2 case validate mở rộng: tổng **75/75 pass**, build 0 warning/0 error (lặp 3 lần). Mutation N (dispatch tuần tự), O (đóng phiên khi huỷ lúc chờ lock), P (không đóng khi ghi lỗi), Q (bỏ `_lifetime`) đều làm test đỏ đúng thông điệp. Hai lần mutation đầu cho kết quả sai lệch và đã sửa: seam đếm cả gói ping 5 s, và vòng ping `Close()` hộ test — chi tiết trong `nguyen-log/04-kiem-thu/2026-12-07-wb-05.md` §5.
 
 Trạng thái: **CHỜ REVIEW**, chưa chuyển P2b. Giới hạn: `sentCount` vẫn chỉ là "đã ghi lên socket" (chưa có `CommandId`/ACK timeout/retry); hạn gửi được kiểm bằng seam nên chưa chứng minh hành vi driver NIC Windows; cổng concurrency là per-call, không phải trần toàn server; chưa chạy Windows/30 máy/website/benchmark; 2 000 ms và 8 là quyết định thiết kế, không phải số đo.
+
+## Codex review WB-05 / giao WB-05R
+
+07/12/2026: chạy độc lập 75/75 pass tại `b1c20db`. Chưa đóng P2a: thiếu test trần concurrency với targets > limit và cancellation/Stop trong đợt gửi đang chạy (test sau Stop không thay thế được). Giao WB-05R theo `nguyen-log/04-kiem-thu/2026-12-07-review-wb-05.md`; không chuyển phase. Chưa xác nhận lỗi chức năng, yêu cầu bổ sung bằng chứng.
