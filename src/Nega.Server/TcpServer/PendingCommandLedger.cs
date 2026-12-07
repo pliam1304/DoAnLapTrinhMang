@@ -92,7 +92,11 @@ public sealed class PendingCommandLedger
     /// <summary>Trần số lệnh đang chờ. 1 024 entry là lựa chọn thiết kế cho phòng ~30 máy, chưa đo tải.</summary>
     public const int DefaultCapacity = 1024;
 
-    /// <summary>Hạn mặc định cho một lệnh chờ ACK. Lựa chọn thiết kế, không phải số đo độ trễ LAN.</summary>
+    /// <summary>
+    /// Cửa sổ chờ ACK mặc định sau khi lệnh đã tới Agent. Đây không phải tổng hạn của lệnh tắt máy:
+    /// caller cộng thêm thời gian countdown (tối đa 300 s) trước khi tạo <see cref="PendingCommandSpec"/>.
+    /// Lựa chọn thiết kế, không phải số đo độ trễ LAN.
+    /// </summary>
     public static readonly TimeSpan DefaultTtl = TimeSpan.FromSeconds(30);
 
     private readonly object _gate = new();
@@ -144,12 +148,21 @@ public sealed class PendingCommandLedger
             DateTimeOffset now = _now();
             PurgeExpired(now);
 
+            var key = new Key(clientId, spec.CommandId);
+
+            // Trùng key đang sống: giữ nguyên entry/ownership cũ. Ghi đè sẽ làm ACK của phiên cũ
+            // rơi vào entry mới (hoặc ngược lại) và cleanup một phiên có thể xoá lệnh của phiên kia.
+            if (_entries.ContainsKey(key))
+            {
+                return false;
+            }
+
             if (_entries.Count >= Capacity)
             {
                 return false;
             }
 
-            _entries[new Key(clientId, spec.CommandId)] = new Entry(session, spec, now + spec.Ttl);
+            _entries[key] = new Entry(session, spec, now + spec.Ttl);
             return true;
         }
     }
@@ -207,7 +220,10 @@ public sealed class PendingCommandLedger
         }
     }
 
-    /// <summary>Thu hồi một lệnh khi ghi thất bại. Không làm gì nếu ACK đã tiêu thụ entry trước đó.</summary>
+    /// <summary>
+    /// Thu hồi một lệnh khi ghi thất bại. Chỉ xoá entry thuộc đúng <paramref name="session"/>:
+    /// thao tác dọn dẹp của phiên cũ cùng ClientId không được xoá lệnh của phiên mới.
+    /// </summary>
     public void Remove(ClientSession session, string commandId)
     {
         if (session.ClientId is not { Length: > 0 } clientId || string.IsNullOrEmpty(commandId))
@@ -217,7 +233,11 @@ public sealed class PendingCommandLedger
 
         lock (_gate)
         {
-            _entries.Remove(new Key(clientId, commandId));
+            var key = new Key(clientId, commandId);
+            if (_entries.TryGetValue(key, out Entry? entry) && ReferenceEquals(entry.Session, session))
+            {
+                _entries.Remove(key);
+            }
         }
     }
 

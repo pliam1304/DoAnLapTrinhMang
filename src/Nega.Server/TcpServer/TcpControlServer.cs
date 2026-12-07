@@ -32,7 +32,8 @@ public sealed class TcpControlServer : BackgroundService
     // Sổ lệnh đang chờ ACK: cổng chặn ACK không ứng với lệnh đã phát tới đúng phiên (P2b1).
     private readonly PendingCommandLedger _ledger;
 
-    // Hạn hiệu lực của một lệnh trong sổ; test dùng giá trị ngắn để kiểm đường hết hạn.
+    // Cửa sổ chờ ACK của một lệnh trong sổ; lệnh shutdown cộng thêm thời gian countdown.
+    // Test dùng giá trị ngắn để kiểm đường hết hạn.
     private readonly TimeSpan _pendingTtl;
 
     // Chỉ một phiên hiện hành cho mỗi ClientId; _sessionGate giữ dictionary phiên và trạng thái registry luôn khớp nhau.
@@ -351,16 +352,27 @@ public sealed class TcpControlServer : BackgroundService
         };
 
         PacketEnvelope packet = PacketEnvelope.FromJson(PacketType.CmdShutdown, payload);
-        // Agent báo "đã bắt đầu đếm ngược", "đã tắt xong" hoặc "đã huỷ" — cả ba đều thuộc lệnh này.
-        var spec = new PendingCommandSpec(
-            payload.CommandId,
-            new[] { "SHUTDOWN", "SHUTDOWN_COMPLETED", "CANCEL_SHUTDOWN" },
-            _pendingTtl,
-            "SHUTDOWN_COMPLETED");
+
+        // Agent chỉ đi một nhánh: action cancel trả CANCEL_SHUTDOWN rồi kết thúc; action shutdown trả
+        // SHUTDOWN ngay và SHUTDOWN_COMPLETED sau countdown. Vì vậy spec phải theo action, không dùng
+        // chung một bộ loại cho cả hai (nếu không, ACK sai nghĩa vẫn qua cổng và bật cờ chờ tắt máy).
+        bool isCancel = string.Equals(action, "cancel", StringComparison.OrdinalIgnoreCase);
+        PendingCommandSpec spec = isCancel
+            ? new PendingCommandSpec(
+                payload.CommandId,
+                new[] { "CANCEL_SHUTDOWN" },
+                _pendingTtl,
+                "CANCEL_SHUTDOWN")
+            : new PendingCommandSpec(
+                payload.CommandId,
+                new[] { "SHUTDOWN", "SHUTDOWN_COMPLETED" },
+                // Hạn hữu hạn nhưng phải bao phủ countdown 5..300 s cộng cửa sổ chờ ACK hoàn tất.
+                _pendingTtl + TimeSpan.FromSeconds(payload.DelaySeconds),
+                "SHUTDOWN_COMPLETED");
 
         int sentCount = await DispatchPacketAsync(targetClientId, packet, spec, ct).ConfigureAwait(false);
 
-        string logDesc = string.Equals(action, "cancel", StringComparison.OrdinalIgnoreCase)
+        string logDesc = isCancel
             ? $"[@{actorUsername}] Đã gửi lệnh HỦY TẮT MÁY tới {sentCount} máy trạm"
             : $"[@{actorUsername}] Đã gửi lệnh TẮT MÁY (trễ {payload.DelaySeconds}s, {(effectiveDryRun ? "Safe Mode" : "Tắt thật")}) tới {sentCount} máy trạm";
         _telemetry.AddLog("SHUTDOWN", logDesc);
@@ -479,7 +491,7 @@ public sealed class TcpControlServer : BackgroundService
             {
                 _telemetry.AddLog(
                     "TCP",
-                    $"Sổ lệnh đầy (trần {_ledger.Capacity}); không gửi lệnh {spec.CommandId} tới {session.ClientId}");
+                    $"Sổ lệnh đầy hoặc trùng lệnh đang chờ (trần {_ledger.Capacity}); không gửi lệnh {spec.CommandId} tới {session.ClientId}");
                 return false;
             }
 

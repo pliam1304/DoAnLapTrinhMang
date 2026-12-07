@@ -26,10 +26,12 @@ internal static class TcpTestHarness
         int sendTimeoutMs = ProtocolConstants.TcpSendTimeoutMs,
         int dispatchConcurrency = ProtocolConstants.MaxDispatchConcurrency,
         int pendingCapacity = PendingCommandLedger.DefaultCapacity,
-        TimeSpan? pendingTtl = null)
+        TimeSpan? pendingTtl = null,
+        Func<DateTimeOffset>? ledgerClock = null)
     {
         // Cổng 0: server giữ cổng OS cấp suốt thời gian test, không có khoảng trống như probe-rồi-đóng.
         // pendingTtl chỉ dùng ở test cần hạn ngắn; sản phẩm dùng DefaultTtl khi không truyền.
+        // ledgerClock cho phép đẩy đồng hồ của sổ lệnh mà không chờ countdown thật.
         var server = new TcpControlServer(
             registry,
             telemetry,
@@ -39,7 +41,7 @@ internal static class TcpTestHarness
             handshakeTimeoutMs,
             sendTimeoutMs,
             dispatchConcurrency,
-            new PendingCommandLedger(pendingCapacity),
+            new PendingCommandLedger(pendingCapacity, ledgerClock),
             pendingTtl);
         await server.StartAsync(CancellationToken.None);
         return (server, server.BoundPort);

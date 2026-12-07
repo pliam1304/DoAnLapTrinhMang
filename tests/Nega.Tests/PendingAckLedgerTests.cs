@@ -17,6 +17,190 @@ namespace Nega.Tests;
 public sealed class PendingAckLedgerTests
 {
     [Fact]
+    public async Task CancelShutdown_RejectsShutdownAckForSameCommandId()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var (server, port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("cancel-review");
+            await WaitUntilAsync(() => registry.GetById("cancel-review")?.IsTcpConnected == true, "handshake");
+            Assert.Equal(1, await server.SendShutdownCommandAsync("cancel-review", "cancel", 0, true, "review"));
+            string id = await peer.ReadCommandIdAsync(PacketType.CmdShutdown, WaitTimeout);
+            await peer.SendAckAsync(id, "SHUTDOWN", "cancel-review", detail: "wrong-action");
+            await BarrierAsync(peer, registry, "cancel-review");
+            Assert.False(registry.GetById("cancel-review")!.IsShutdownPending);
+            Assert.Equal(1, server.LedgerForTest.Count);
+            await peer.SendAckAsync(id, "CANCEL_SHUTDOWN", "cancel-review", detail: "cancelled");
+            await BarrierAsync(peer, registry, "cancel-review");
+            Assert.Equal(0, server.LedgerForTest.Count);
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    [Fact]
+    public async Task Shutdown_RejectsCancelAckForSameCommandId()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var (server, port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("shutdown-review");
+            await WaitUntilAsync(() => registry.GetById("shutdown-review")?.IsTcpConnected == true, "handshake");
+            Assert.Equal(1, await server.SendShutdownCommandAsync("shutdown-review", "shutdown", 5, true, "review"));
+            string id = await peer.ReadCommandIdAsync(PacketType.CmdShutdown, WaitTimeout);
+
+            // Cùng ID nhưng ACK của nhánh huỷ không thuộc lệnh shutdown: không được bật cờ chờ tắt máy.
+            await peer.SendAckAsync(id, "CANCEL_SHUTDOWN", "shutdown-review", detail: "wrong-action");
+            await BarrierAsync(peer, registry, "shutdown-review");
+            Assert.False(registry.GetById("shutdown-review")!.IsShutdownPending);
+            Assert.NotEqual("wrong-action", registry.GetById("shutdown-review")!.LastAckDetail);
+            Assert.Contains(telemetry.GetRecentLogs(60), log => log.Message.Contains("loại ACK không thuộc lệnh"));
+            Assert.Equal(1, server.LedgerForTest.Count);
+
+            // ACK khởi đầu và ACK hoàn tất vẫn phải qua.
+            await peer.SendAckAsync(id, "SHUTDOWN", "shutdown-review", detail: "countdown");
+            await WaitUntilAsync(
+                () => registry.GetById("shutdown-review")!.IsShutdownPending,
+                "ACK SHUTDOWN không được áp dụng");
+            await peer.SendAckAsync(id, "SHUTDOWN_COMPLETED", "shutdown-review", detail: "done");
+            await WaitUntilAsync(
+                () => !registry.GetById("shutdown-review")!.IsShutdownPending,
+                "ACK SHUTDOWN_COMPLETED bị từ chối");
+            await WaitUntilAsync(
+                () => server.LedgerForTest.Count == 0,
+                "entry chưa được gỡ sau ACK hoàn tất");
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    [Fact]
+    public async Task Shutdown_TtlCoversCountdownAndCompletionAck()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var clock = new ManualClock(new DateTimeOffset(2026, 12, 7, 0, 0, 0, TimeSpan.Zero));
+        var (server, port) = await StartServerAsync(registry, telemetry, ledgerClock: () => clock.Now);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("ttl-countdown");
+            await WaitUntilAsync(() => registry.GetById("ttl-countdown")?.IsTcpConnected == true, "handshake");
+            Assert.Equal(1, await server.SendShutdownCommandAsync("ttl-countdown", "shutdown", 300, true, "ttl"));
+            string id = await peer.ReadCommandIdAsync(PacketType.CmdShutdown, WaitTimeout);
+
+            // 200 s > DefaultTtl 30 s nhưng vẫn trong countdown 300 s: ACK khởi đầu phải còn hiệu lực.
+            clock.Advance(TimeSpan.FromSeconds(200));
+            await peer.SendAckAsync(id, "SHUTDOWN", "ttl-countdown", detail: "countdown");
+            await WaitUntilAsync(
+                () => registry.GetById("ttl-countdown")!.IsShutdownPending,
+                "ACK khởi đầu bị loại vì hạn chỉ 30 s");
+
+            // Chạm mốc 300 s: countdown xong, vẫn còn cửa sổ chờ ACK hoàn tất.
+            clock.Advance(TimeSpan.FromSeconds(100));
+            await peer.SendAckAsync(id, "SHUTDOWN_COMPLETED", "ttl-countdown", detail: "done");
+            await WaitUntilAsync(
+                () => !registry.GetById("ttl-countdown")!.IsShutdownPending,
+                "ACK hoàn tất sau countdown bị loại");
+            await WaitUntilAsync(
+                () => server.LedgerForTest.Count == 0,
+                "entry chưa được gỡ sau ACK hoàn tất");
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    [Fact]
+    public async Task Shutdown_AfterCountdownAckWindow_IsRejected()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var clock = new ManualClock(new DateTimeOffset(2026, 12, 7, 0, 0, 0, TimeSpan.Zero));
+        var (server, port) = await StartServerAsync(registry, telemetry, ledgerClock: () => clock.Now);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("ttl-expire");
+            await WaitUntilAsync(() => registry.GetById("ttl-expire")?.IsTcpConnected == true, "handshake");
+            Assert.Equal(1, await server.SendShutdownCommandAsync("ttl-expire", "shutdown", 5, true, "ttl"));
+            string id = await peer.ReadCommandIdAsync(PacketType.CmdShutdown, WaitTimeout);
+            Assert.Equal(1, server.LedgerForTest.Count);
+
+            // 5 s countdown + 30 s cửa sổ ACK + 1 s: quá hạn hữu hạn, không chờ 300 s thật.
+            clock.Advance(TimeSpan.FromSeconds(36));
+            await peer.SendAckAsync(id, "SHUTDOWN_COMPLETED", "ttl-expire", detail: "too-late");
+            await BarrierAsync(peer, registry, "ttl-expire");
+
+            Assert.False(registry.GetById("ttl-expire")!.IsShutdownPending);
+            Assert.NotEqual("too-late", registry.GetById("ttl-expire")!.LastAckDetail);
+            Assert.Contains(telemetry.GetRecentLogs(60), log => log.Message.Contains("không có lệnh nào đang chờ"));
+            Assert.Equal(0, server.LedgerForTest.Count);
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    [Fact]
+    public async Task Ledger_DuplicateKeyKeepsOwnerAndOldCleanupDoesNotRemoveNewEntry()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            ClientSession first;
+            await using (Peer oldPeer = await Peer.ConnectAsync(port))
+            {
+                await oldPeer.SendHandshakeAsync("own-01");
+                await WaitUntilAsync(
+                    () => registry.GetById("own-01")?.IsTcpConnected == true,
+                    "phiên cũ chưa đăng ký");
+                first = server.SessionForTest("own-01")!;
+                Assert.NotNull(first);
+            }
+
+            await WaitUntilAsync(
+                () => registry.GetById("own-01")?.IsTcpConnected == false,
+                "phiên cũ chưa đóng");
+
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("own-01");
+            await WaitUntilAsync(
+                () => registry.GetById("own-01")?.IsTcpConnected == true,
+                "phiên mới chưa đăng ký");
+            ClientSession second = server.SessionForTest("own-01")!;
+
+            string commandId = "dup-own-key";
+            var spec = new PendingCommandSpec(commandId, new[] { "LOCK" }, TimeSpan.FromMinutes(1));
+            Assert.True(server.LedgerForTest.TryRegister(second, spec));
+
+            // Trùng key từ phiên cũ: bị từ chối, không ghi đè entry/ownership của phiên mới.
+            Assert.False(server.LedgerForTest.TryRegister(first, spec));
+            Assert.False(server.LedgerForTest.TryRegister(second, spec));
+
+            // Dọn dẹp phiên cũ (theo instance hoặc theo ID) không được xoá entry của phiên mới.
+            server.LedgerForTest.RemoveForSession(first);
+            server.LedgerForTest.Remove(first, commandId);
+            Assert.Equal(1, server.LedgerForTest.Count);
+
+            var ack = new AckResponsePayload
+            {
+                CommandId = commandId,
+                ClientId = "own-01",
+                CommandType = "LOCK",
+                Success = true,
+                Detail = "new-owner"
+            };
+            Assert.Equal(PendingAckOutcome.WrongSession, server.LedgerForTest.TryAccept(first, ack));
+            Assert.Equal(PendingAckOutcome.Accepted, server.LedgerForTest.TryAccept(second, ack));
+            Assert.Equal(0, server.LedgerForTest.Count);
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    [Fact]
     public async Task Ack_WithoutPendingCommand_IsRejected()
     {
         var registry = new WorkstationRegistry();
@@ -502,16 +686,32 @@ public sealed class PendingAckLedgerTests
     /// <summary>
     /// Barrier: gửi pong và chờ server xử lý xong, để mọi ACK gửi trước đó chắc chắn đã đi qua
     /// nhánh xử lý. Không dùng sleep vì thời điểm xử lý mới là thứ cần biết.
+    /// Mỗi lần dùng một mốc RTT lớn hơn lần trước: lặp cùng ngưỡng sẽ thấy <c>PingMs</c> cũ và
+    /// trả về ngay trước khi pong/ACK mới được xử lý.
     /// </summary>
+    private static long _barrierMarker = 10_000;
+
     private static async Task BarrierAsync(
         Peer peer,
         WorkstationRegistry registry,
-        string clientId,
-        long pingMs = 4242)
+        string clientId)
     {
-        await peer.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - pingMs);
+        long marker = Interlocked.Add(ref _barrierMarker, 1_000);
+        await peer.SendPongAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - marker);
         await WaitUntilAsync(
-            () => registry.GetById(clientId)?.PingMs >= pingMs,
-            $"barrier pong {pingMs} chưa tới");
+            () => registry.GetById(clientId)?.PingMs >= marker,
+            $"barrier pong {marker} chưa tới");
+    }
+
+    /// <summary>Đồng hồ điều khiển được cho ledger: kiểm countdown 300 s mà không chờ thật.</summary>
+    private sealed class ManualClock
+    {
+        private long _unixMs;
+
+        public ManualClock(DateTimeOffset start) => _unixMs = start.ToUnixTimeMilliseconds();
+
+        public DateTimeOffset Now => DateTimeOffset.FromUnixTimeMilliseconds(Interlocked.Read(ref _unixMs));
+
+        public void Advance(TimeSpan delta) => Interlocked.Add(ref _unixMs, (long)delta.TotalMilliseconds);
     }
 }
