@@ -12,7 +12,7 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
 | P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b hoàn thành sau review độc lập 53/53 pass (`84d7ec6`). P1c hoàn thành sau review độc lập tại `3344735` (67/67 pass, loopback macOS) |
-| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2 hoàn thành; Codex 115/115 pass tại `17778cf`. OC-03 / P2c1 heartbeat Server đang giao; retry/ACK replay và watchdog còn lại |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2 hoàn thành; Codex 115/115 pass tại `17778cf`. OC-03/P2c1 heartbeat Server đã triển khai, 120/120 pass, **CHỜ REVIEW**; retry/ACK replay và watchdog còn lại |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
 | P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
@@ -217,3 +217,13 @@ Test loopback cổng 0: peer vẫn đọc PING nhưng im PONG bị đóng; peer 
 Lưu ý test cũ dùng PONG tự bịa làm barrier/RTT: khi gate mới chặn unsolicited PONG, phải đổi helper sang đồng bộ có ý nghĩa (ví dụ trả probe thật và quan sát xử lý), không nới production gate cho test. Đọc mọi caller/helper dùng PingMs/SendPongAsync trước sửa; giữ assertion bảo vệ ACK/lifecycle, không xóa test để xanh.
 
 Phạm vi chủ yếu ClientSession/TcpControlServer, constants, test harness và docs. Chưa làm Agent reconnect/watchdog, ACK replay/retry, UI/TLS/OS/benchmark. Ghi log OC-03, quyết định và giới hạn vào sổ tay; tracker CHỜ REVIEW. Build/full test, lưu full output nếu lỗi, không lặp hàng chục suite. Commit code/test và docs riêng, giữ branch/identity và dirty cá nhân; không push/merge/amend. Xong dừng chờ người dùng báo review.
+
+## OC-03 đã triển khai — CHỜ REVIEW (07/12/2026)
+
+Commit code/test `2e7c2f4`, base `17778cf`. Thêm `TcpPongTimeoutMs = 5000`; mỗi phiên chỉ một probe PING đang chờ sau handshake. `SentAtUnixMs` trên wire là token tăng dần trong phiên, không phải giờ peer; PONG chỉ được chấp nhận khi khớp đúng token. RTT tính bằng `Stopwatch` đơn điệu. ACK/JPEG/PONG sai/cũ/lặp không làm mới hạn.
+
+Hết hạn `TcpPongTimeoutMs`: đóng socket, vòng PING kết thúc, `RunSessionAsync` thu hồi pending ledger, slot và registry; phiên cũ timeout không chạm phiên mới cùng `ClientId`. Stop/cancel huỷ vòng chờ sạch. Giữ deadline gửi P2a, không thêm vòng gửi song song.
+
+Test: **120/120 pass** (115 cũ + 5 heartbeat), build 0 warning/0 error; lặp `TcpHeartbeatTests` 5 lần đều 5/5. Test cũ dùng PONG bịa làm barrier đã đổi sang `FrameBarrierAsync` (ScreenFrame thật + chờ bộ đếm frame), không nới production gate và giữ assertion P1. Mutation H1 (bỏ đóng khi timeout) đỏ silent-peer; H2 (bỏ đối chiếu token) đỏ stale/duplicate sau khi bổ sung assertion quan sát probe kế tiếp. Chi tiết trong `nguyen-log/04-kiem-thu/2026-12-07-oc-03.md`.
+
+Trạng thái: **CHỜ REVIEW**, chưa chuyển phase. Giới hạn: phát hiện muộn nhất ~10 s (interval 5 s + timeout 5 s); mặc định chưa đo LAN; `SentAtUnixMs` đổi nghĩa thành token nên công cụ ngoài từng đọc như Unix time sẽ sai; chưa Agent reconnect/watchdog, retry/ACK replay, UI/TLS/OS/Windows/30 máy/benchmark. Test không thuộc OC-03 dùng interval 60 s để PING không nhiễu `WriteOverride`, nên chưa có soak heartbeat chen giữa mọi loại traffic.

@@ -282,3 +282,25 @@ Kết quả OC-02R: **115/115 pass**, build 0 warning/0 error, code/test `ef33a0
 ### Codex nghiệm thu OC-02R / OC-03
 
 115/115 pass độc lập tại `17778cf`; P2b2 chấp nhận trong giới hạn đã ghi. OC-03 chỉ heartbeat Server, chưa retry. PONG giả đang dùng trong helper test phải được thay khi thêm correlation; không mở lỗ production để giữ helper cũ. Theo task cuối tracker.
+
+## OC-03 / P2c1 — Heartbeat Server phải khớp probe thật
+
+### Một probe, token tuần tự, RTT đơn điệu
+
+Sau handshake mới bắt đầu PING. Mỗi phiên chỉ một probe đang chờ; `SentAtUnixMs` là token tăng dần trong phiên, không phải giờ peer. PONG chỉ được nhận khi `IsPong=true` và token khớp đúng probe đang chờ. PONG không có probe/sai/cũ/lặp bị bỏ qua, không cập nhật `PingMs`. RTT dùng `Stopwatch.GetElapsedTime`; không trừ timestamp peer. Đặt pending trước khi gửi để PONG đến trong lúc `SendPacketAsync` chưa trả vẫn hoàn tất đúng probe.
+
+Hệ quả: `SentAtUnixMs` đổi nghĩa trên thực tế thành token correlation, dù tên trường vẫn cũ. Không đổi schema/wire. Nếu công cụ ngoài từng đọc trường này như Unix time thật thì phải sửa; Agent hiện chỉ echo.
+
+### Timeout là đóng phiên, không phải retry
+
+`TcpPongTimeoutMs = 5000` cùng interval 5000 là quyết định thiết kế, chưa đo LAN. Phát hiện muộn nhất khoảng interval + timeout (10 s) kể từ PONG cuối. Hết hạn thì `Close()` socket; `RunSessionAsync` thu hồi pending, slot, registry. Chỉ phiên đang là hiện hành mới bị `OnSessionClosed` đánh dấu ngắt, nên phiên cũ timeout không đóng phiên mới. Stop/cancel làm `WaitAsync` ném cancel, không để timer/task mồ côi. Giữ deadline gửi P2a.
+
+### Test barrier cũ không được dùng PONG bịa
+
+PONG bịa trước đây vừa là barrier vừa cập nhật RTT; sau OC-03 nó là unsolicited PONG và bị bỏ qua, có thể làm test treo. Đổi helper sang `FrameBarrierAsync`: gửi ScreenFrame thật rồi chờ `TotalFramesReceived` tăng. TCP bảo toàn thứ tự nên ACK gửi trước đã được xử lý; không nới production gate, không xóa assertion P1. `ValidSession` chờ trực tiếp bộ đếm frame. Heartbeat test dùng `AnswerNextProbeAsync` đọc PING thật và echo đúng token.
+
+### Mutation phải quan sát probe kế tiếp
+
+Mutation bỏ correlation lần đầu không đỏ vì test chỉ so `LastAcceptedProbeId` với token cũ — trùng giá trị nên không phân biệt. Thêm assertion "không có PING mới trong 120 ms" mới bắt được việc probe thứ hai bị hoàn tất oan. Bài học: test correlation phải chứng minh probe đang chờ vẫn pending, không chỉ nhìn giá trị RTT/token đã ghi. Lần đỏ đầu của test replacement cũng là lỗi test: tự sleep 300 ms sau khi trả probe trong khi timeout phiên mới 250 ms; sửa bằng trả probe liên tiếp để vượt hạn phiên cũ, không sửa code.
+
+Kết quả OC-03: **120/120 pass**, build 0 warning/0 error, code/test `2e7c2f4`; lặp heartbeat 5 lần đều 5/5. Mutation H1 (bỏ đóng khi timeout) đỏ silent-peer; H2 (bỏ đối chiếu token) đỏ stale/duplicate. Chi tiết trong `04-kiem-thu/2026-12-07-oc-03.md`. Trạng thái **CHỜ REVIEW**. Test không thuộc OC-03 dùng interval 60 s để PING không nhiễu `WriteOverride`; chưa soak heartbeat chen giữa mọi loại traffic.
