@@ -111,3 +111,7 @@ Codex chạy tại `d144b19`: 53/53 pass, chấp nhận P1b gate/identity. So s�
 Codex: 63/63 pass nhưng hai bằng chứng chưa đủ. R1: test nhỏ giọt gửi toàn `MagicHigh` nên parser đóng phiên vì sai magic; bỏ timer handshake test vẫn pass 619 ms. R2: đường callback/thay phiên chưa được kiểm chứng; test `ClientSession` trực tiếp không thay được test slot phía server. Ghi chú: `_handshakeCts` chưa Dispose. Xem `04-kiem-thu/2026-12-07-review-wb-04.md`.
 
 **Đã xử lý trong WB-04R:** test trickle gửi header hợp lệ + payload chưa xong, bỏ timer thì đỏ sau 5 s; thêm seam `ReplacementWaitOverride` và hai test callback (hết hạn / dừng server) chứng minh task thoát, không ghost, slot trả; phát hiện và sửa lỗi dừng server phải đợi hết hạn (truyền token liên kết xuống callback); dispose CTS theo thứ tự và validate timeout tại constructor `ClientSession`. Toàn bộ 67/67 pass. P1c **vẫn chờ review vòng 2**, không tự đóng.
+
+### Nghiệm thu WB-04R / chuyển WB-05
+
+Codex kiểm tra độc lập 67/67 pass tại `3344735`; P1c được chấp nhận. Gói WB-05 chỉ deadline gửi và dispatch có concurrency hữu hạn, theo tracker. Test timeout phải giữ framing hợp lệ để không xanh vì lỗi parser; test cancellation phải kiểm cả task/slot, không chỉ EOF. Phân biệt bằng chứng mutation agent cung cấp với lệnh reviewer thực chạy.
