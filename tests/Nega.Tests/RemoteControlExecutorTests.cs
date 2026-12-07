@@ -59,15 +59,17 @@ public sealed class RemoteControlExecutorTests
         Assert.InRange(executor.ShutdownRemainingSeconds!.Value, 1, 30);
         Assert.Contains(acks, a => a.CommandType == "SHUTDOWN" && a.CommandId == "sd1");
 
+        // Hủy là một lệnh riêng trên wire, nên dùng CommandId riêng; dùng lại ID shutdown sẽ bị
+        // bộ chống lặp coi là cùng ID khác nội dung.
         await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
         {
-            CommandId = "sd1",
+            CommandId = "sd2",
             Action = "cancel",
             DryRun = true
         });
 
         Assert.Null(executor.ShutdownRemainingSeconds);
-        Assert.Contains(acks, a => a.CommandType == "CANCEL_SHUTDOWN" && a.CommandId == "sd1");
+        Assert.Contains(acks, a => a.CommandType == "CANCEL_SHUTDOWN" && a.CommandId == "sd2");
     }
 
     [Fact]
@@ -94,5 +96,538 @@ public sealed class RemoteControlExecutorTests
         Assert.Equal("THÔNG BÁO THI", executor.ActiveAlertTitle);
         Assert.Equal("Còn 5 phút", executor.ActiveAlertMessage);
         await Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task Lock_DuplicateAfterNewerUnlock_DoesNotReapplyUntilRetentionExpires()
+    {
+        var clock = new FakeClock();
+        var acks = new List<AckResponsePayload>();
+        var executor = CreateExecutor(
+            ack =>
+            {
+                acks.Add(ack);
+                return Task.CompletedTask;
+            },
+            clock,
+            retention: TimeSpan.FromMinutes(10));
+
+        await executor.ExecuteLockCommandAsync(new LockInputPayload { CommandId = "lock-1", Locked = true });
+        await executor.ExecuteLockCommandAsync(new LockInputPayload { CommandId = "lock-2", Locked = false });
+        Assert.False(executor.IsLocked);
+        Assert.Equal(2, acks.Count);
+
+        // Duplicate lệnh khóa cũ sau lệnh mở khóa mới: không được áp lại khóa.
+        await executor.ExecuteLockCommandAsync(new LockInputPayload { CommandId = "lock-1", Locked = true });
+        Assert.False(executor.IsLocked);
+        Assert.Equal(2, acks.Count);
+
+        clock.Advance(TimeSpan.FromMinutes(10) + TimeSpan.FromSeconds(1));
+        await executor.ExecuteLockCommandAsync(new LockInputPayload { CommandId = "lock-1", Locked = true });
+        Assert.True(executor.IsLocked);
+        Assert.Equal(3, acks.Count);
+    }
+
+    [Fact]
+    public async Task Lock_SameIdDifferentPayload_IsRejectedWithoutChangingState()
+    {
+        var acks = new List<AckResponsePayload>();
+        var executor = CreateExecutor(ack =>
+        {
+            acks.Add(ack);
+            return Task.CompletedTask;
+        });
+
+        await executor.ExecuteLockCommandAsync(new LockInputPayload { CommandId = "lock-1", Locked = true });
+        await executor.ExecuteLockCommandAsync(new LockInputPayload { CommandId = "lock-1", Locked = false });
+
+        Assert.True(executor.IsLocked);
+        Assert.Equal(2, acks.Count);
+        Assert.True(acks[0].Success);
+        Assert.False(acks[1].Success);
+        Assert.Equal("UNLOCK", acks[1].CommandType);
+    }
+
+    [Fact]
+    public async Task Shutdown_DuplicateWhileRunning_DoesNotRestartCountdown()
+    {
+        var clock = new FakeClock();
+        var delay = new ManualDelay();
+        var acks = new List<AckResponsePayload>();
+        var executor = CreateExecutor(
+            ack =>
+            {
+                acks.Add(ack);
+                return Task.CompletedTask;
+            },
+            clock,
+            delay: delay.DelayAsync);
+
+        var shutdown = new ShutdownCommandPayload
+        {
+            CommandId = "sd-1",
+            Action = "shutdown",
+            DelaySeconds = 30,
+            DryRun = true
+        };
+
+        await executor.ExecuteShutdownCommandAsync(shutdown);
+        await delay.FirstStarted.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(TimeSpan.FromSeconds(10));
+
+        await executor.ExecuteShutdownCommandAsync(shutdown);
+
+        Assert.Equal(20, executor.ShutdownRemainingSeconds);
+        Assert.Equal(1, acks.Count(a => a.CommandType == "SHUTDOWN"));
+        Assert.Equal(1, delay.Count);
+
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = "sd-2",
+            Action = "cancel",
+            DryRun = true
+        });
+        Assert.Null(executor.ShutdownRemainingSeconds);
+    }
+
+    [Fact]
+    public async Task Shutdown_SameIdDifferentPayload_IsRejectedWithoutReplacingCountdown()
+    {
+        var clock = new FakeClock();
+        var delay = new ManualDelay();
+        var acks = new List<AckResponsePayload>();
+        var executor = CreateExecutor(
+            ack =>
+            {
+                acks.Add(ack);
+                return Task.CompletedTask;
+            },
+            clock,
+            delay: delay.DelayAsync);
+
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = "sd-1",
+            Action = "shutdown",
+            DelaySeconds = 30,
+            DryRun = true
+        });
+        await delay.FirstStarted.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(TimeSpan.FromSeconds(5));
+
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = "sd-1",
+            Action = "shutdown",
+            DelaySeconds = 60,
+            DryRun = true
+        });
+
+        Assert.Equal(25, executor.ShutdownRemainingSeconds);
+        Assert.False(acks[^1].Success);
+        Assert.Equal(1, delay.Count);
+
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = "sd-2",
+            Action = "cancel",
+            DryRun = true
+        });
+    }
+
+    [Fact]
+    public async Task Shutdown_CancelThenDuplicateOriginal_DoesNotRestartOrClearNewCountdown()
+    {
+        var clock = new FakeClock();
+        var delay = new ManualDelay();
+        var executor = CreateExecutor(_ => Task.CompletedTask, clock, delay: delay.DelayAsync);
+
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = "sd-1",
+            Action = "shutdown",
+            DelaySeconds = 30,
+            DryRun = true
+        });
+        await delay.FirstStarted.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(TimeSpan.FromSeconds(3));
+
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = "sd-2",
+            Action = "cancel",
+            DryRun = true
+        });
+        Assert.Null(executor.ShutdownRemainingSeconds);
+
+        // Duplicate lệnh gốc sau khi huỷ: không được khởi động lại countdown.
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = "sd-1",
+            Action = "shutdown",
+            DelaySeconds = 30,
+            DryRun = true
+        });
+        Assert.Null(executor.ShutdownRemainingSeconds);
+        Assert.Equal(1, delay.Count);
+
+        // Lệnh mới khác ID vẫn chạy; duplicate cũ không được xoá target của lệnh mới.
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = "sd-3",
+            Action = "shutdown",
+            DelaySeconds = 10,
+            DryRun = true
+        });
+        await delay.WaitForCountAsync(2);
+        Assert.Equal(10, executor.ShutdownRemainingSeconds);
+
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = "sd-1",
+            Action = "shutdown",
+            DelaySeconds = 30,
+            DryRun = true
+        });
+        Assert.Equal(10, executor.ShutdownRemainingSeconds);
+        Assert.Equal(2, delay.Count);
+
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = "sd-4",
+            Action = "cancel",
+            DryRun = true
+        });
+        Assert.Null(executor.ShutdownRemainingSeconds);
+    }
+
+    [Fact]
+    public async Task Shutdown_DuplicateAfterCompletion_DoesNotStartNewCountdown()
+    {
+        var clock = new FakeClock();
+        int delayCalls = 0;
+        var completion = new TaskCompletionSource<AckResponsePayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executor = CreateExecutor(
+            ack =>
+            {
+                if (ack.CommandType == "SHUTDOWN_COMPLETED")
+                {
+                    completion.TrySetResult(ack);
+                }
+
+                return Task.CompletedTask;
+            },
+            clock,
+            delay: (_, _) =>
+            {
+                Interlocked.Increment(ref delayCalls);
+                return Task.CompletedTask;
+            });
+
+        var shutdown = new ShutdownCommandPayload
+        {
+            CommandId = "sd-1",
+            Action = "shutdown",
+            DelaySeconds = 30,
+            DryRun = true
+        };
+
+        await executor.ExecuteShutdownCommandAsync(shutdown);
+        await completion.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Null(executor.ShutdownRemainingSeconds);
+        Assert.Equal(1, Volatile.Read(ref delayCalls));
+
+        await executor.ExecuteShutdownCommandAsync(shutdown);
+        Assert.Null(executor.ShutdownRemainingSeconds);
+        Assert.Equal(1, Volatile.Read(ref delayCalls));
+    }
+
+    [Fact]
+    public async Task Alert_DuplicateWhileRunningOrCompleted_DoesNotStartSecondTask()
+    {
+        var delay = new ManualDelay();
+        var acks = new List<AckResponsePayload>();
+        var read = new TaskCompletionSource<AckResponsePayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executor = CreateExecutor(
+            ack =>
+            {
+                acks.Add(ack);
+                if (ack.CommandType == "ALERT_READ" && ack.Success)
+                {
+                    read.TrySetResult(ack);
+                }
+
+                return Task.CompletedTask;
+            },
+            delay: delay.DelayAsync);
+
+        var alert = new EmergencyAlertPayload
+        {
+            AlertId = "al-1",
+            Title = "THÔNG BÁO THI",
+            Message = "Còn 5 phút",
+            RequireAck = true
+        };
+
+        executor.ExecuteEmergencyAlert(alert);
+        await delay.FirstStarted.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("THÔNG BÁO THI", executor.ActiveAlertTitle);
+
+        executor.ExecuteEmergencyAlert(alert);
+        Assert.Equal(1, delay.Count);
+        Assert.Empty(acks);
+        Assert.Equal("THÔNG BÁO THI", executor.ActiveAlertTitle);
+
+        delay.Release(0);
+        var readAck = await read.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("al-1", readAck.CommandId);
+        Assert.Null(executor.ActiveAlertTitle);
+        Assert.Single(acks);
+
+        executor.ExecuteEmergencyAlert(alert);
+        Assert.Equal(1, delay.Count);
+        Assert.Single(acks);
+    }
+
+    [Fact]
+    public async Task Alert_SameIdDifferentPayload_IsRejectedWithoutReplacingPopup()
+    {
+        var delay = new ManualDelay();
+        var rejection = new TaskCompletionSource<AckResponsePayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var read = new TaskCompletionSource<AckResponsePayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executor = CreateExecutor(
+            ack =>
+            {
+                if (!ack.Success)
+                {
+                    rejection.TrySetResult(ack);
+                }
+                else if (ack.CommandType == "ALERT_READ")
+                {
+                    read.TrySetResult(ack);
+                }
+
+                return Task.CompletedTask;
+            },
+            delay: delay.DelayAsync);
+
+        executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
+        {
+            AlertId = "al-1",
+            Title = "Nội dung gốc",
+            Message = "M",
+            RequireAck = true
+        });
+        await delay.FirstStarted.WaitAsync(TimeSpan.FromSeconds(5));
+
+        executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
+        {
+            AlertId = "al-1",
+            Title = "Nội dung khác",
+            Message = "M",
+            RequireAck = true
+        });
+
+        var rejected = await rejection.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("ALERT_READ", rejected.CommandType);
+        Assert.Equal(1, delay.Count);
+        Assert.Equal("Nội dung gốc", executor.ActiveAlertTitle);
+
+        delay.Release(0);
+        await read.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, delay.Count);
+    }
+
+    [Fact]
+    public async Task Capacity_ActiveEntryIsNotEvictedAndNewCommandIsRejected()
+    {
+        var clock = new FakeClock();
+        var delay = new ManualDelay();
+        var acks = new List<AckResponsePayload>();
+        var executor = CreateExecutor(
+            ack =>
+            {
+                acks.Add(ack);
+                return Task.CompletedTask;
+            },
+            clock,
+            capacity: 1,
+            delay: delay.DelayAsync);
+
+        var shutdown = new ShutdownCommandPayload
+        {
+            CommandId = "sd-1",
+            Action = "shutdown",
+            DelaySeconds = 30,
+            DryRun = true
+        };
+
+        await executor.ExecuteShutdownCommandAsync(shutdown);
+        await delay.FirstStarted.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(30, executor.ShutdownRemainingSeconds);
+
+        await executor.ExecuteLockCommandAsync(new LockInputPayload { CommandId = "lock-1", Locked = true });
+        Assert.False(executor.IsLocked);
+        Assert.False(acks[^1].Success);
+        Assert.Equal("LOCK", acks[^1].CommandType);
+
+        // Entry đang chạy vẫn còn nguyên: duplicate của nó không được chạy lại.
+        await executor.ExecuteShutdownCommandAsync(shutdown);
+        Assert.Equal(30, executor.ShutdownRemainingSeconds);
+        Assert.Equal(1, delay.Count);
+
+        // Sổ đầy vì entry đang chạy: lệnh mới kể cả cancel cũng bị từ chối có kiểm soát,
+        // không gửi Success=true và không đẩy entry đang chạy ra.
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = "sd-2",
+            Action = "cancel",
+            DryRun = true
+        });
+        Assert.Equal(30, executor.ShutdownRemainingSeconds);
+        Assert.False(acks[^1].Success);
+        Assert.Equal("CANCEL_SHUTDOWN", acks[^1].CommandType);
+    }
+
+    [Fact]
+    public async Task AckCallbackFailure_DoesNotForgetExecutedShutdownOrStopCountdown()
+    {
+        var clock = new FakeClock();
+        var delay = new ManualDelay();
+        var executor = CreateExecutor(
+            _ => throw new InvalidOperationException("ACK transport down"),
+            clock,
+            delay: delay.DelayAsync);
+
+        var shutdown = new ShutdownCommandPayload
+        {
+            CommandId = "sd-1",
+            Action = "shutdown",
+            DelaySeconds = 30,
+            DryRun = true
+        };
+
+        await executor.ExecuteShutdownCommandAsync(shutdown);
+        await delay.FirstStarted.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(TimeSpan.FromSeconds(10));
+
+        await executor.ExecuteShutdownCommandAsync(shutdown);
+        Assert.Equal(20, executor.ShutdownRemainingSeconds);
+        Assert.Equal(1, delay.Count);
+
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = "sd-2",
+            Action = "cancel",
+            DryRun = true
+        });
+        Assert.Null(executor.ShutdownRemainingSeconds);
+    }
+
+    private static RemoteControlExecutor CreateExecutor(
+        Func<AckResponsePayload, Task> ack,
+        FakeClock? clock = null,
+        int capacity = RemoteControlExecutor.DefaultDedupCapacity,
+        TimeSpan? retention = null,
+        Func<TimeSpan, CancellationToken, Task>? delay = null)
+    {
+        Func<DateTimeOffset>? now = clock is null ? null : () => clock.Now;
+        return new RemoteControlExecutor(
+            "sim-may-01",
+            "MAY-01",
+            isSimulated: true,
+            ack,
+            now,
+            capacity,
+            retention,
+            delay);
+    }
+
+    private sealed class FakeClock
+    {
+        private readonly object _gate = new();
+        private DateTimeOffset _now = new(2026, 12, 7, 0, 0, 0, TimeSpan.Zero);
+
+        public DateTimeOffset Now
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _now;
+                }
+            }
+        }
+
+        public void Advance(TimeSpan delta)
+        {
+            lock (_gate)
+            {
+                _now += delta;
+            }
+        }
+    }
+
+    private sealed class ManualDelay
+    {
+        private readonly object _gate = new();
+        private readonly List<TaskCompletionSource<bool>> _pending = new();
+        private readonly TaskCompletionSource<bool> _firstStarted =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task FirstStarted => _firstStarted.Task;
+
+        public int Count
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _pending.Count;
+                }
+            }
+        }
+
+        public Task DelayAsync(TimeSpan _, CancellationToken ct)
+        {
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_gate)
+            {
+                _pending.Add(tcs);
+            }
+
+            _firstStarted.TrySetResult(true);
+            if (ct.CanBeCanceled)
+            {
+                ct.Register(() => tcs.TrySetCanceled(ct));
+            }
+
+            return tcs.Task;
+        }
+
+        public void Release(int index)
+        {
+            TaskCompletionSource<bool> tcs;
+            lock (_gate)
+            {
+                tcs = _pending[index];
+            }
+
+            tcs.TrySetResult(true);
+        }
+
+        public async Task WaitForCountAsync(int expected)
+        {
+            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+            while (Count < expected)
+            {
+                if (DateTimeOffset.UtcNow >= deadline)
+                {
+                    throw new TimeoutException($"Chỉ thấy {Count}/{expected} lần gọi delay.");
+                }
+
+                await Task.Delay(10);
+            }
+        }
     }
 }

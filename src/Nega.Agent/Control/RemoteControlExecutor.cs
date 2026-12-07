@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using Nega.Common.Models;
 using Nega.Common.Security;
 
@@ -10,20 +11,42 @@ namespace Nega.Agent.Control;
 /// 1. Khóa / Mở khóa chuột và bàn phím (kèm cơ chế Fail-safe Auto-Unlock khi mất mạng > 30s).
 /// 2. Hiển thị Thông báo khẩn cấp (AlwaysOnTop / Non-blocking) và trả gói xác nhận ACK khi người dùng đọc.
 /// 3. Tắt máy từ xa có đếm ngược thời gian, hỗ trợ Hủy lệnh tắt máy và chế độ Safe/Dry-Run Mode khi Demo.
+///
+/// Từ P2b2, executor giữ một sổ chống thực thi lặp theo (loại gói lệnh, ID opaque) và fingerprint
+/// nội dung. Sổ sống theo vòng đời executor — tức một tiến trình Agent, kể cả qua reconnect TCP —
+/// nhưng không persist qua restart. Đây là chống lặp trong cửa sổ lưu, không phải exactly-once.
 /// </summary>
 public sealed class RemoteControlExecutor
 {
+    /// <summary>Trần số lệnh được ghi nhớ. 256 là lựa chọn thiết kế cho một Agent, chưa đo tải.</summary>
+    public const int DefaultDedupCapacity = 256;
+
+    /// <summary>
+    /// Thời gian giữ một lệnh <b>đã hoàn tất</b> để nhận diện duplicate. Lựa chọn thiết kế, không phải
+    /// số đo: phủ countdown tối đa 300 s và để duplicate đến muộn vẫn bị chặn. Entry đang chạy không
+    /// hết hạn và không bị đẩy ra; hết hạn thì cùng ID có thể chạy lại (đã ra khỏi cửa sổ bảo đảm).
+    /// </summary>
+    public static readonly TimeSpan DefaultDedupRetention = TimeSpan.FromMinutes(10);
+
     private readonly string _clientId;
     private readonly string _hostname;
     private readonly bool _isSimulated;
     private readonly Func<AckResponsePayload, Task> _sendAckCallback;
+    private readonly Func<DateTimeOffset> _now;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
+    private readonly int _dedupCapacity;
+    private readonly TimeSpan _dedupRetention;
+
+    private readonly object _dedupGate = new();
+    private readonly Dictionary<CommandKey, CommandRecord> _dedup = new();
 
     private bool _isLocked;
     private string? _activeAlertId;
     private string? _activeAlertTitle;
     private string? _activeAlertMessage;
+
+    private readonly object _shutdownGate = new();
     private DateTimeOffset? _shutdownTargetUtc;
-    private bool _shutdownDryRun = true;
     private CancellationTokenSource? _shutdownCts;
 
     public bool IsLocked => _isLocked;
@@ -34,45 +57,145 @@ public sealed class RemoteControlExecutor
     {
         get
         {
-            if (_shutdownTargetUtc is null) return null;
-            int rem = (int)Math.Ceiling((_shutdownTargetUtc.Value - DateTimeOffset.UtcNow).TotalSeconds);
-            return rem > 0 ? rem : 0;
+            lock (_shutdownGate)
+            {
+                if (_shutdownTargetUtc is null) return null;
+                int rem = (int)Math.Ceiling((_shutdownTargetUtc.Value - _now()).TotalSeconds);
+                return rem > 0 ? rem : 0;
+            }
         }
     }
 
+    /// <summary>
+    /// Các tham số sau <paramref name="sendAckCallback"/> là seam cho test (đồng hồ, scheduler, trần,
+    /// cửa sổ lưu). Production dùng mặc định, nên caller cũ không phải sửa.
+    /// </summary>
     public RemoteControlExecutor(
         string clientId,
         string hostname,
         bool isSimulated,
-        Func<AckResponsePayload, Task> sendAckCallback)
+        Func<AckResponsePayload, Task> sendAckCallback,
+        Func<DateTimeOffset>? now = null,
+        int dedupCapacity = DefaultDedupCapacity,
+        TimeSpan? dedupRetention = null,
+        Func<TimeSpan, CancellationToken, Task>? delayAsync = null)
     {
+        if (dedupCapacity < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(dedupCapacity), dedupCapacity, "Trần sổ chống lặp phải lớn hơn 0.");
+        }
+
+        TimeSpan retention = dedupRetention ?? DefaultDedupRetention;
+        if (retention <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(dedupRetention), retention, "Cửa sổ lưu phải lớn hơn 0.");
+        }
+
         _clientId = clientId;
         _hostname = hostname;
         _isSimulated = isSimulated;
         _sendAckCallback = sendAckCallback;
+        _now = now ?? (() => DateTimeOffset.UtcNow);
+        _dedupCapacity = dedupCapacity;
+        _dedupRetention = retention;
+        _delayAsync = delayAsync ?? ((delay, ct) => Task.Delay(delay, ct));
+    }
+
+    private enum CommandFamily
+    {
+        Lock,
+        Shutdown,
+        Alert
+    }
+
+    private readonly record struct CommandKey(CommandFamily Family, string Id);
+
+    private sealed class CommandRecord
+    {
+        public CommandRecord(string fingerprint)
+        {
+            Fingerprint = fingerprint;
+        }
+
+        public string Fingerprint { get; }
+
+        public bool Running { get; set; } = true;
+
+        public DateTimeOffset? CompletedAt { get; set; }
+    }
+
+    private enum DedupDecision
+    {
+        Execute,
+        DuplicateRunning,
+        DuplicateCompleted,
+        Conflict,
+        CapacityFull
     }
 
     /// <summary>
     /// Thực thi lệnh Khóa hoặc Mở khóa chuột &amp; bàn phím (0x03 CMD_LOCK_INPUT).
+    /// Cùng một CommandId đi kèm nội dung khác bị từ chối; duplicate cùng nội dung không đổi trạng thái.
     /// </summary>
     public async Task ExecuteLockCommandAsync(LockInputPayload cmd)
     {
-        _isLocked = cmd.Locked;
         string actionName = cmd.Locked ? "LOCK" : "UNLOCK";
-        string detail = cmd.Locked
-            ? $"Đã khóa chuột & bàn phím máy {_hostname} (Fail-safe: {cmd.FailSafeUnlockSeconds}s)"
-            : $"Đã mở khóa chuột & bàn phím máy {_hostname}";
-
-        await _sendAckCallback(new AckResponsePayload
+        if (string.IsNullOrWhiteSpace(cmd.CommandId))
         {
-            CommandId = cmd.CommandId,
-            ClientId = _clientId,
-            Hostname = _hostname,
-            CommandType = actionName,
-            Success = true,
-            Detail = detail
-        }).ConfigureAwait(false);
+            // Wire cũ cho phép payload không có ID (test/legacy): không có khóa thì không thể chống lặp.
+            _isLocked = cmd.Locked;
+            await SendAckSafeAsync(BuildLockAck(cmd, actionName)).ConfigureAwait(false);
+            return;
+        }
+
+        var key = new CommandKey(CommandFamily.Lock, cmd.CommandId);
+        DedupDecision decision = TryBegin(key, FingerprintLock(cmd), out CommandRecord? record);
+        switch (decision)
+        {
+            case DedupDecision.Conflict:
+                await SendRejectionAsync(
+                    cmd.CommandId,
+                    actionName,
+                    $"CommandId '{cmd.CommandId}' đã được dùng cho nội dung khác; không thực thi payload mới.").ConfigureAwait(false);
+                return;
+
+            case DedupDecision.CapacityFull:
+                await SendRejectionAsync(
+                    cmd.CommandId,
+                    actionName,
+                    "Sổ chống lặp đã đầy; không thực thi lệnh mới để giữ đúng cửa sổ chống lặp.").ConfigureAwait(false);
+                return;
+
+            case DedupDecision.Execute:
+                try
+                {
+                    _isLocked = cmd.Locked;
+                }
+                finally
+                {
+                    Complete(key, record!);
+                }
+
+                await SendAckSafeAsync(BuildLockAck(cmd, actionName)).ConfigureAwait(false);
+                return;
+
+            default:
+                // Duplicate đang chạy hoặc đã hoàn tất: không áp lại trạng thái cũ, không gửi ACK bịa.
+                return;
+        }
     }
+
+    private AckResponsePayload BuildLockAck(LockInputPayload cmd, string actionName) => new()
+    {
+        CommandId = cmd.CommandId,
+        ClientId = _clientId,
+        Hostname = _hostname,
+        CommandType = actionName,
+        Success = true,
+        Detail = cmd.Locked
+            ? $"Đã khóa chuột & bàn phím máy {_hostname} (Fail-safe: {cmd.FailSafeUnlockSeconds}s)"
+            : $"Đã mở khóa chuột & bàn phím máy {_hostname}"
+    };
 
     /// <summary>
     /// Cơ chế Fail-safe Auto-Unlock: Tự động mở khóa máy trạm nếu mất kết nối với Server quá 30 giây.
@@ -87,8 +210,45 @@ public sealed class RemoteControlExecutor
 
     /// <summary>
     /// Thực thi lệnh Gửi thông báo khẩn cấp (0x05 CMD_ALERT) trên luồng bất đồng bộ (Non-blocking).
+    /// Duplicate cùng AlertId/nội dung không tạo thêm popup hay task đọc; cùng ID khác nội dung bị từ chối.
     /// </summary>
     public void ExecuteEmergencyAlert(EmergencyAlertPayload alert)
+    {
+        if (string.IsNullOrWhiteSpace(alert.AlertId))
+        {
+            StartAlert(alert, null, null);
+            return;
+        }
+
+        var key = new CommandKey(CommandFamily.Alert, alert.AlertId);
+        DedupDecision decision = TryBegin(key, FingerprintAlert(alert), out CommandRecord? record);
+        switch (decision)
+        {
+            case DedupDecision.Execute:
+                StartAlert(alert, key, record);
+                return;
+
+            case DedupDecision.Conflict:
+                _ = SendRejectionAsync(
+                    alert.AlertId,
+                    "ALERT_READ",
+                    $"AlertId '{alert.AlertId}' đã được dùng cho nội dung khác; không mở popup mới.");
+                return;
+
+            case DedupDecision.CapacityFull:
+                _ = SendRejectionAsync(
+                    alert.AlertId,
+                    "ALERT_READ",
+                    "Sổ chống lặp đã đầy; không mở popup mới để giữ đúng cửa sổ chống lặp.");
+                return;
+
+            default:
+                // Duplicate đang chạy hoặc đã hoàn tất: không tạo task/popup thứ hai.
+                return;
+        }
+    }
+
+    private void StartAlert(EmergencyAlertPayload alert, CommandKey? key, CommandRecord? record)
     {
         _activeAlertId = alert.AlertId;
         _activeAlertTitle = alert.Title;
@@ -99,19 +259,22 @@ public sealed class RemoteControlExecutor
         {
             try
             {
+                TimeSpan readDelay;
                 if (!_isSimulated && RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
                 {
                     // Trên máy thật macOS: có thể hiển thị thông báo nổi hoặc tự xác nhận sau khi hiển thị
-                    await Task.Delay(2500).ConfigureAwait(false);
+                    readDelay = TimeSpan.FromMilliseconds(2500);
                 }
                 else
                 {
                     // Trên máy trạm giả lập: hiển thị popup trực quan trên luồng JPEG trong 2.5-4.5s rồi gửi ACK "Đã đọc"
                     int simulatedReadDelay = 2000 + Math.Abs(_hostname.GetHashCode() % 2500);
-                    await Task.Delay(simulatedReadDelay).ConfigureAwait(false);
+                    readDelay = TimeSpan.FromMilliseconds(simulatedReadDelay);
                 }
 
-                if (_activeAlertId == alert.AlertId)
+                await _delayAsync(readDelay, CancellationToken.None).ConfigureAwait(false);
+
+                if (string.Equals(_activeAlertId, alert.AlertId, StringComparison.Ordinal))
                 {
                     _activeAlertTitle = null;
                     _activeAlertMessage = null;
@@ -119,7 +282,7 @@ public sealed class RemoteControlExecutor
 
                 if (alert.RequireAck)
                 {
-                    await _sendAckCallback(new AckResponsePayload
+                    await SendAckSafeAsync(new AckResponsePayload
                     {
                         CommandId = alert.AlertId,
                         ClientId = _clientId,
@@ -132,49 +295,102 @@ public sealed class RemoteControlExecutor
             }
             catch
             {
-                // Ignore background alert error
+                // Ignore background alert error; entry vẫn được đóng trong finally.
+            }
+            finally
+            {
+                if (key is { } completedKey && record is not null)
+                {
+                    Complete(completedKey, record);
+                }
             }
         });
     }
 
     /// <summary>
     /// Thực thi lệnh Tắt máy từ xa hoặc Hủy lệnh tắt máy (0x04 CMD_SHUTDOWN).
+    /// Duplicate cùng CommandId/nội dung không khởi động lại countdown; cùng ID khác nội dung bị chặn.
     /// </summary>
     public async Task ExecuteShutdownCommandAsync(ShutdownCommandPayload cmd)
     {
-        if (string.Equals(cmd.Action, "cancel", StringComparison.OrdinalIgnoreCase))
+        bool isCancel = string.Equals(cmd.Action, "cancel", StringComparison.OrdinalIgnoreCase);
+        string commandType = isCancel ? "CANCEL_SHUTDOWN" : "SHUTDOWN";
+
+        if (string.IsNullOrWhiteSpace(cmd.CommandId))
         {
-            _shutdownCts?.Cancel();
-            _shutdownTargetUtc = null;
-
-            if (!_isSimulated && RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            if (isCancel)
             {
-                TryRunOsCommand("shutdown", "/a");
+                await CancelShutdownAsync(cmd).ConfigureAwait(false);
             }
-
-            await _sendAckCallback(new AckResponsePayload
+            else
             {
-                CommandId = cmd.CommandId,
-                ClientId = _clientId,
-                Hostname = _hostname,
-                CommandType = "CANCEL_SHUTDOWN",
-                Success = true,
-                Detail = $"Đã hủy lệnh tắt máy trên {_hostname}"
-            }).ConfigureAwait(false);
+                await StartShutdownAsync(cmd, null, null).ConfigureAwait(false);
+            }
             return;
         }
 
-        _shutdownCts?.Cancel();
-        _shutdownCts = new CancellationTokenSource();
-        CancellationToken ct = _shutdownCts.Token;
+        var key = new CommandKey(CommandFamily.Shutdown, cmd.CommandId);
+        DedupDecision decision = TryBegin(key, FingerprintShutdown(cmd, isCancel), out CommandRecord? record);
+        switch (decision)
+        {
+            case DedupDecision.Conflict:
+                await SendRejectionAsync(
+                    cmd.CommandId,
+                    commandType,
+                    $"CommandId '{cmd.CommandId}' đã được dùng cho nội dung khác; không thực thi payload mới.").ConfigureAwait(false);
+                return;
 
+            case DedupDecision.CapacityFull:
+                await SendRejectionAsync(
+                    cmd.CommandId,
+                    commandType,
+                    "Sổ chống lặp đã đầy; không thực thi lệnh mới để giữ đúng cửa sổ chống lặp.").ConfigureAwait(false);
+                return;
+
+            case DedupDecision.Execute:
+                if (isCancel)
+                {
+                    try
+                    {
+                        await CancelShutdownAsync(cmd).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        Complete(key, record!);
+                    }
+                }
+                else
+                {
+                    await StartShutdownAsync(cmd, key, record!).ConfigureAwait(false);
+                }
+                return;
+
+            default:
+                // Duplicate đang chạy hoặc đã hoàn tất: không đổi countdown, không gửi ACK bịa.
+                return;
+        }
+    }
+
+    private async Task StartShutdownAsync(ShutdownCommandPayload cmd, CommandKey? key, CommandRecord? record)
+    {
         int delaySec = Math.Clamp(cmd.DelaySeconds, 5, 300);
         bool effectiveDryRun = cmd.DryRun || !NegaRuntimeConfig.Current.AllowRealShutdown;
-        _shutdownDryRun = effectiveDryRun;
-        _shutdownTargetUtc = DateTimeOffset.UtcNow.AddSeconds(delaySec);
+        var cts = new CancellationTokenSource();
+
+        CancellationTokenSource? previous;
+        lock (_shutdownGate)
+        {
+            previous = _shutdownCts;
+            _shutdownCts = cts;
+            _shutdownTargetUtc = _now().AddSeconds(delaySec);
+        }
+
+        // Huỷ countdown cũ sau khi đã chuyển ownership sang CTS mới: task cũ sẽ thấy mình không còn
+        // là chủ sở hữu nên không xoá target/không gửi SHUTDOWN_COMPLETED của lệnh mới.
+        TryCancel(previous);
 
         string modeLabel = effectiveDryRun ? "Chế độ Demo An toàn (Dry-Run)" : "Tắt nguồn hệ thống";
-        await _sendAckCallback(new AckResponsePayload
+        await SendAckSafeAsync(new AckResponsePayload
         {
             CommandId = cmd.CommandId,
             ClientId = _clientId,
@@ -194,26 +410,226 @@ public sealed class RemoteControlExecutor
         {
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(delaySec), ct).ConfigureAwait(false);
-                _shutdownTargetUtc = null;
+                await _delayAsync(TimeSpan.FromSeconds(delaySec), cts.Token).ConfigureAwait(false);
+                cts.Token.ThrowIfCancellationRequested();
 
-                await _sendAckCallback(new AckResponsePayload
+                bool isCurrent;
+                lock (_shutdownGate)
                 {
-                    CommandId = cmd.CommandId,
-                    ClientId = _clientId,
-                    Hostname = _hostname,
-                    CommandType = "SHUTDOWN_COMPLETED",
-                    Success = true,
-                    Detail = effectiveDryRun
-                        ? $"{_hostname} đã hoàn tất đếm ngược tắt máy (Safe Mode - không tắt nguồn thật)"
-                        : $"{_hostname} đang thực thi lệnh tắt nguồn hệ điều hành"
-                }).ConfigureAwait(false);
+                    isCurrent = ReferenceEquals(_shutdownCts, cts);
+                    if (isCurrent)
+                    {
+                        _shutdownTargetUtc = null;
+                    }
+                }
+
+                if (isCurrent)
+                {
+                    await SendAckSafeAsync(new AckResponsePayload
+                    {
+                        CommandId = cmd.CommandId,
+                        ClientId = _clientId,
+                        Hostname = _hostname,
+                        CommandType = "SHUTDOWN_COMPLETED",
+                        Success = true,
+                        Detail = effectiveDryRun
+                            ? $"{_hostname} đã hoàn tất đếm ngược tắt máy (Safe Mode - không tắt nguồn thật)"
+                            : $"{_hostname} đang thực thi lệnh tắt nguồn hệ điều hành"
+                    }).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException)
             {
-                // Đã hủy đếm ngược
+                // Đã hủy hoặc bị lệnh shutdown mới thay thế.
             }
-        }, ct);
+            finally
+            {
+                lock (_shutdownGate)
+                {
+                    if (ReferenceEquals(_shutdownCts, cts))
+                    {
+                        _shutdownCts = null;
+                        _shutdownTargetUtc = null;
+                    }
+                }
+
+                cts.Dispose();
+                if (key is { } completedKey && record is not null)
+                {
+                    Complete(completedKey, record);
+                }
+            }
+        });
+    }
+
+    private async Task CancelShutdownAsync(ShutdownCommandPayload cmd)
+    {
+        CancellationTokenSource? cts;
+        lock (_shutdownGate)
+        {
+            cts = _shutdownCts;
+            _shutdownCts = null;
+            _shutdownTargetUtc = null;
+        }
+
+        if (cts is not null)
+        {
+            // Countdown có thể đã tự kết thúc và dispose trước khi lệnh huỷ tới.
+            TryCancel(cts);
+        }
+
+        if (!_isSimulated && RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            TryRunOsCommand("shutdown", "/a");
+        }
+
+        await SendAckSafeAsync(new AckResponsePayload
+        {
+            CommandId = cmd.CommandId,
+            ClientId = _clientId,
+            Hostname = _hostname,
+            CommandType = "CANCEL_SHUTDOWN",
+            Success = true,
+            Detail = $"Đã hủy lệnh tắt máy trên {_hostname}"
+        }).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Ghi nhận lệnh trước khi gây tác động. Entry đang chạy không bao giờ bị purge/đẩy ra; khi sổ đầy
+    /// thì từ chối lệnh mới thay vì quên một lệnh cũ rồi để duplicate của nó chạy lại.
+    /// </summary>
+    private DedupDecision TryBegin(CommandKey key, string fingerprint, out CommandRecord? record)
+    {
+        lock (_dedupGate)
+        {
+            PurgeExpiredLocked(_now());
+
+            if (_dedup.TryGetValue(key, out CommandRecord? existing))
+            {
+                record = existing;
+                if (!string.Equals(existing.Fingerprint, fingerprint, StringComparison.Ordinal))
+                {
+                    return DedupDecision.Conflict;
+                }
+
+                return existing.Running ? DedupDecision.DuplicateRunning : DedupDecision.DuplicateCompleted;
+            }
+
+            if (_dedup.Count >= _dedupCapacity)
+            {
+                record = null;
+                return DedupDecision.CapacityFull;
+            }
+
+            record = new CommandRecord(fingerprint);
+            _dedup.Add(key, record);
+            return DedupDecision.Execute;
+        }
+    }
+
+    private void Complete(CommandKey key, CommandRecord record)
+    {
+        lock (_dedupGate)
+        {
+            if (_dedup.TryGetValue(key, out CommandRecord? current) && ReferenceEquals(current, record))
+            {
+                record.Running = false;
+                record.CompletedAt = _now();
+            }
+        }
+    }
+
+    private void PurgeExpiredLocked(DateTimeOffset now)
+    {
+        List<CommandKey>? expired = null;
+        foreach (KeyValuePair<CommandKey, CommandRecord> pair in _dedup)
+        {
+            if (pair.Value.CompletedAt is { } completedAt && now - completedAt >= _dedupRetention)
+            {
+                (expired ??= new List<CommandKey>()).Add(pair.Key);
+            }
+        }
+
+        if (expired is null)
+        {
+            return;
+        }
+
+        foreach (CommandKey key in expired)
+        {
+            _dedup.Remove(key);
+        }
+    }
+
+    /// <summary>
+    /// Lỗi gửi ACK không được làm mất ký ức đã thực thi: entry đã được ghi nhận/đóng trước hoặc trong
+    /// finally, nên duplicate sau đó vẫn bị chặn. Callback production đã tự nuốt lỗi socket; seam test
+    /// cũng được xử lý ở đây để executor không phụ thuộc vào hành vi đó.
+    /// </summary>
+    private async Task SendAckSafeAsync(AckResponsePayload ack)
+    {
+        try
+        {
+            await _sendAckCallback(ack).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Không đổi trạng thái nghiệp vụ vì ACK chỉ là báo cáo.
+        }
+    }
+
+    private Task SendRejectionAsync(string commandId, string commandType, string detail) =>
+        SendAckSafeAsync(new AckResponsePayload
+        {
+            CommandId = commandId,
+            ClientId = _clientId,
+            Hostname = _hostname,
+            CommandType = commandType,
+            Success = false,
+            Detail = detail
+        });
+
+    private static string FingerprintLock(LockInputPayload cmd) =>
+        JsonSerializer.Serialize(new
+        {
+            cmd.Locked,
+            cmd.Message,
+            cmd.FailSafeUnlockSeconds
+        });
+
+    private static string FingerprintShutdown(ShutdownCommandPayload cmd, bool isCancel) =>
+        JsonSerializer.Serialize(new
+        {
+            Action = isCancel ? "cancel" : "shutdown",
+            cmd.DelaySeconds,
+            cmd.DryRun,
+            cmd.Reason
+        });
+
+    private static string FingerprintAlert(EmergencyAlertPayload alert) =>
+        JsonSerializer.Serialize(new
+        {
+            alert.Title,
+            alert.Message,
+            alert.Severity,
+            alert.RequireAck
+        });
+
+    private static void TryCancel(CancellationTokenSource? cts)
+    {
+        if (cts is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Countdown đã kết thúc và dispose; không còn gì để huỷ.
+        }
     }
 
     private static string SanitizeShutdownComment(string? raw)
