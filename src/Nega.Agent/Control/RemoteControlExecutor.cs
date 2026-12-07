@@ -142,9 +142,9 @@ public sealed class RemoteControlExecutor
         string actionName = cmd.Locked ? "LOCK" : "UNLOCK";
         if (string.IsNullOrWhiteSpace(cmd.CommandId))
         {
-            // Wire cũ cho phép payload không có ID (test/legacy): không có khóa thì không thể chống lặp.
-            _isLocked = cmd.Locked;
-            await SendAckSafeAsync(BuildLockAck(cmd, actionName)).ConfigureAwait(false);
+            // ID explicit-invalid không được thực thi ngoài sổ: không có khóa thì không thể chống lặp,
+            // và tự sinh ID sẽ che mất payload lỗi của phía phát.
+            await SendInvalidIdAsync(cmd.CommandId, actionName, "Lệnh khóa/mở khóa").ConfigureAwait(false);
             return;
         }
 
@@ -216,7 +216,7 @@ public sealed class RemoteControlExecutor
     {
         if (string.IsNullOrWhiteSpace(alert.AlertId))
         {
-            StartAlert(alert, null, null);
+            _ = SendInvalidIdAsync(alert.AlertId, "ALERT_READ", "Lệnh alert");
             return;
         }
 
@@ -318,14 +318,7 @@ public sealed class RemoteControlExecutor
 
         if (string.IsNullOrWhiteSpace(cmd.CommandId))
         {
-            if (isCancel)
-            {
-                await CancelShutdownAsync(cmd).ConfigureAwait(false);
-            }
-            else
-            {
-                await StartShutdownAsync(cmd, null, null).ConfigureAwait(false);
-            }
+            await SendInvalidIdAsync(cmd.CommandId, commandType, "Lệnh shutdown/cancel").ConfigureAwait(false);
             return;
         }
 
@@ -588,6 +581,17 @@ public sealed class RemoteControlExecutor
             Success = false,
             Detail = detail
         });
+
+    /// <summary>
+    /// ID null/rỗng/whitespace là payload explicit-invalid, không phải lệnh thiếu field. Từ chối trước
+    /// mọi tác động, không tự sinh ID thay thế và không ghi vào sổ. ACK thất bại mang ID gốc (rỗng nếu
+    /// null) chỉ để chẩn đoán; Server không thể correlate nếu không có pending tương ứng.
+    /// </summary>
+    private Task SendInvalidIdAsync(string? commandId, string commandType, string commandLabel) =>
+        SendRejectionAsync(
+            commandId ?? string.Empty,
+            commandType,
+            $"{commandLabel} có ID rỗng/không hợp lệ; không thực thi và không tự sinh ID thay payload.");
 
     private static string FingerprintLock(LockInputPayload cmd) =>
         JsonSerializer.Serialize(new

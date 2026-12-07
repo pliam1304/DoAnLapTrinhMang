@@ -5,6 +5,167 @@ namespace Nega.Tests;
 
 public sealed class RemoteControlExecutorTests
 {
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task Lock_InvalidCommandId_DoesNotBypassDedup(string id)
+    {
+        var acks = new List<AckResponsePayload>();
+        var executor = new RemoteControlExecutor("review", "review", true, ack =>
+        {
+            acks.Add(ack);
+            return Task.CompletedTask;
+        }, dedupCapacity: 1);
+        await executor.ExecuteLockCommandAsync(new LockInputPayload { CommandId = id, Locked = true });
+        Assert.False(executor.IsLocked);
+        Assert.DoesNotContain(acks, ack => ack.Success);
+    }
+
+    [Fact]
+    public async Task Lock_NullCommandId_DoesNotExecuteOrConsumeCapacity()
+    {
+        var acks = new List<AckResponsePayload>();
+        var executor = CreateExecutor(
+            ack =>
+            {
+                acks.Add(ack);
+                return Task.CompletedTask;
+            },
+            capacity: 1);
+
+        await executor.ExecuteLockCommandAsync(new LockInputPayload { CommandId = null!, Locked = true });
+        Assert.False(executor.IsLocked);
+        Assert.DoesNotContain(acks, ack => ack.Success);
+
+        await executor.ExecuteLockCommandAsync(new LockInputPayload { CommandId = "lock-hop-le", Locked = true });
+        Assert.True(executor.IsLocked);
+        Assert.Contains(acks, ack => ack.Success && ack.CommandType == "LOCK");
+    }
+
+    [Fact]
+    public async Task Shutdown_InvalidId_DoesNotStartReplaceOrCancelCountdown()
+    {
+        var clock = new FakeClock();
+        var delay = new ManualDelay();
+        var acks = new List<AckResponsePayload>();
+        var executor = CreateExecutor(
+            ack =>
+            {
+                acks.Add(ack);
+                return Task.CompletedTask;
+            },
+            clock,
+            delay: delay.DelayAsync);
+
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = "sd-hop-le",
+            Action = "shutdown",
+            DelaySeconds = 30,
+            DryRun = true
+        });
+        await delay.FirstStarted.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(TimeSpan.FromSeconds(5));
+        Assert.Equal(25, executor.ShutdownRemainingSeconds);
+
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = null!,
+            Action = "shutdown",
+            DelaySeconds = 60,
+            DryRun = true
+        });
+        Assert.Equal(25, executor.ShutdownRemainingSeconds);
+        Assert.Equal(1, delay.Count);
+        Assert.False(acks[^1].Success);
+
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = "   ",
+            Action = "cancel",
+            DryRun = true
+        });
+        Assert.Equal(25, executor.ShutdownRemainingSeconds);
+        Assert.Equal(1, delay.Count);
+        Assert.False(acks[^1].Success);
+
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = "sd-huy",
+            Action = "cancel",
+            DryRun = true
+        });
+        Assert.Null(executor.ShutdownRemainingSeconds);
+
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = "",
+            Action = "shutdown",
+            DelaySeconds = 10,
+            DryRun = true
+        });
+        Assert.Null(executor.ShutdownRemainingSeconds);
+        Assert.Equal(1, delay.Count);
+        Assert.False(acks[^1].Success);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task Alert_InvalidId_DoesNotReplacePopupOrStartTask(string? id)
+    {
+        var delay = new ManualDelay();
+        var acks = new List<AckResponsePayload>();
+        var rejection = new TaskCompletionSource<AckResponsePayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var read = new TaskCompletionSource<AckResponsePayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executor = CreateExecutor(
+            ack =>
+            {
+                acks.Add(ack);
+                if (!ack.Success)
+                {
+                    rejection.TrySetResult(ack);
+                }
+                else if (ack.CommandType == "ALERT_READ")
+                {
+                    read.TrySetResult(ack);
+                }
+
+                return Task.CompletedTask;
+            },
+            delay: delay.DelayAsync);
+
+        executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
+        {
+            AlertId = "al-hop-le",
+            Title = "Nội dung gốc",
+            Message = "M",
+            RequireAck = true
+        });
+        await delay.FirstStarted.WaitAsync(TimeSpan.FromSeconds(5));
+
+        executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
+        {
+            AlertId = id!,
+            Title = "Nội dung invalid",
+            Message = "M",
+            RequireAck = true
+        });
+
+        var rejected = await rejection.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("ALERT_READ", rejected.CommandType);
+        Assert.True(string.IsNullOrWhiteSpace(rejected.CommandId));
+        Assert.Equal("Nội dung gốc", executor.ActiveAlertTitle);
+        Assert.Equal(1, delay.Count);
+        Assert.DoesNotContain(acks, ack => ack.Success);
+
+        delay.Release(0);
+        var readAck = await read.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("al-hop-le", readAck.CommandId);
+        Assert.Null(executor.ActiveAlertTitle);
+    }
+
     [Fact]
     public async Task ExecuteLockAndUnlock_TogglesStateAndEmitsAck()
     {
