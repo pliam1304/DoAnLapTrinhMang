@@ -189,21 +189,26 @@ public sealed class WorkstationRegistry
         state.LastSeenUtc = DateTimeOffset.UtcNow;
         state.LastAckDetail = ack.Detail;
 
-        switch (ack.CommandType)
+        // ACK Success=false là Agent báo thực thi thất bại: vẫn ghi nhận liên lạc và chi tiết, nhưng
+        // không được suy ra trạng thái thành công (khóa đã bật, máy đang chờ tắt, …).
+        if (ack.Success)
         {
-            case "LOCK":
-                state.IsLocked = true;
-                break;
-            case "UNLOCK":
-                state.IsLocked = false;
-                break;
-            case "SHUTDOWN":
-                state.IsShutdownPending = true;
-                break;
-            case "CANCEL_SHUTDOWN":
-            case "SHUTDOWN_COMPLETED":
-                state.IsShutdownPending = false;
-                break;
+            switch (ack.CommandType)
+            {
+                case "LOCK":
+                    state.IsLocked = true;
+                    break;
+                case "UNLOCK":
+                    state.IsLocked = false;
+                    break;
+                case "SHUTDOWN":
+                    state.IsShutdownPending = true;
+                    break;
+                case "CANCEL_SHUTDOWN":
+                case "SHUTDOWN_COMPLETED":
+                    state.IsShutdownPending = false;
+                    break;
+            }
         }
 
         OnWorkstationUpdated?.Invoke(state, false);

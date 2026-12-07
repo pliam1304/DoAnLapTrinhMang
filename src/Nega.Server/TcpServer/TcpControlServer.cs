@@ -29,6 +29,12 @@ public sealed class TcpControlServer : BackgroundService
     private readonly int _sendTimeoutMs;
     private readonly int _dispatchConcurrency;
 
+    // Sổ lệnh đang chờ ACK: cổng chặn ACK không ứng với lệnh đã phát tới đúng phiên (P2b1).
+    private readonly PendingCommandLedger _ledger;
+
+    // Hạn hiệu lực của một lệnh trong sổ; test dùng giá trị ngắn để kiểm đường hết hạn.
+    private readonly TimeSpan _pendingTtl;
+
     // Chỉ một phiên hiện hành cho mỗi ClientId; _sessionGate giữ dictionary phiên và trạng thái registry luôn khớp nhau.
     private readonly ConcurrentDictionary<string, ClientSession> _sessions = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<ClientSession, Task> _runningSessions = new();
@@ -48,7 +54,9 @@ public sealed class TcpControlServer : BackgroundService
         int maxConnections = ProtocolConstants.MaxConcurrentTcpConnections,
         int handshakeTimeoutMs = ProtocolConstants.TcpHandshakeTimeoutMs,
         int sendTimeoutMs = ProtocolConstants.TcpSendTimeoutMs,
-        int dispatchConcurrency = ProtocolConstants.MaxDispatchConcurrency)
+        int dispatchConcurrency = ProtocolConstants.MaxDispatchConcurrency,
+        PendingCommandLedger? ledger = null,
+        TimeSpan? pendingTtl = null)
     {
         if (maxConnections < 1)
         {
@@ -78,6 +86,12 @@ public sealed class TcpControlServer : BackgroundService
         _handshakeTimeoutMs = handshakeTimeoutMs;
         _sendTimeoutMs = sendTimeoutMs;
         _dispatchConcurrency = dispatchConcurrency;
+        _ledger = ledger ?? new PendingCommandLedger();
+        _pendingTtl = pendingTtl ?? PendingCommandLedger.DefaultTtl;
+        if (_pendingTtl <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(pendingTtl), _pendingTtl, "Hạn sổ lệnh phải lớn hơn 0.");
+        }
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -110,6 +124,7 @@ public sealed class TcpControlServer : BackgroundService
                     tcpClient,
                     _registry,
                     _telemetry,
+                    _ledger,
                     RegisterClientSessionAsync,
                     OnSessionClosed,
                     _handshakeTimeoutMs,
@@ -162,6 +177,9 @@ public sealed class TcpControlServer : BackgroundService
     /// <summary>Test seam: phiên hiện hành của ClientId, để test đặt <see cref="ClientSession.WriteOverride"/>.</summary>
     internal ClientSession? SessionForTest(string clientId)
         => _sessions.TryGetValue(clientId, out ClientSession? session) ? session : null;
+
+    /// <summary>Test seam: sổ lệnh đang chờ ACK, để đặt trần/hạn nhỏ và kiểm số mục còn lại.</summary>
+    internal PendingCommandLedger LedgerForTest => _ledger;
 
     /// <summary>
     /// Đăng ký phiên hiện hành cho ClientId. Phiên cũ cùng ClientId bị đóng và chờ kết thúc
@@ -263,7 +281,14 @@ public sealed class TcpControlServer : BackgroundService
         };
 
         PacketEnvelope packet = PacketEnvelope.FromJson(PacketType.CmdLockInput, payload);
-        int sentCount = await DispatchPacketAsync(targetClientId, packet, ct).ConfigureAwait(false);
+
+        // Agent ACK đúng loại theo đúng payload đã gửi: khóa đi thì chờ LOCK, mở khóa đi thì chờ UNLOCK.
+        var spec = new PendingCommandSpec(
+            payload.CommandId,
+            new[] { locked ? "LOCK" : "UNLOCK" },
+            _pendingTtl);
+
+        int sentCount = await DispatchPacketAsync(targetClientId, packet, spec, ct).ConfigureAwait(false);
 
         string actionText = locked ? "Khóa chuột/bàn phím" : "Mở khóa chuột/bàn phím";
         _telemetry.AddLog("LOCK", $"[@{actorUsername}] Đã gửi lệnh {actionText} tới {(targetClientId == "ALL" ? $"toàn bộ ({sentCount} máy)" : targetClientId)}");
@@ -293,7 +318,12 @@ public sealed class TcpControlServer : BackgroundService
         _telemetry.RegisterAlertBroadcast(payload, targets.Count);
 
         PacketEnvelope packet = PacketEnvelope.FromJson(PacketType.CmdAlert, payload);
-        int sentCount = await DispatchToSessionsAsync(targets, packet, ct).ConfigureAwait(false);
+        var spec = new PendingCommandSpec(
+            payload.AlertId,
+            new[] { "ALERT_READ" },
+            _pendingTtl);
+
+        int sentCount = await DispatchToSessionsAsync(targets, packet, spec, ct).ConfigureAwait(false);
 
         _telemetry.AddLog("ALERT", $"[@{actorUsername}] Đã phát thông báo khẩn \"{payload.Title}\" tới {sentCount} máy trạm");
         return (payload.AlertId, sentCount);
@@ -321,7 +351,14 @@ public sealed class TcpControlServer : BackgroundService
         };
 
         PacketEnvelope packet = PacketEnvelope.FromJson(PacketType.CmdShutdown, payload);
-        int sentCount = await DispatchPacketAsync(targetClientId, packet, ct).ConfigureAwait(false);
+        // Agent báo "đã bắt đầu đếm ngược", "đã tắt xong" hoặc "đã huỷ" — cả ba đều thuộc lệnh này.
+        var spec = new PendingCommandSpec(
+            payload.CommandId,
+            new[] { "SHUTDOWN", "SHUTDOWN_COMPLETED", "CANCEL_SHUTDOWN" },
+            _pendingTtl,
+            "SHUTDOWN_COMPLETED");
+
+        int sentCount = await DispatchPacketAsync(targetClientId, packet, spec, ct).ConfigureAwait(false);
 
         string logDesc = string.Equals(action, "cancel", StringComparison.OrdinalIgnoreCase)
             ? $"[@{actorUsername}] Đã gửi lệnh HỦY TẮT MÁY tới {sentCount} máy trạm"
@@ -369,10 +406,14 @@ public sealed class TcpControlServer : BackgroundService
             : Array.Empty<ClientSession>();
     }
 
-    private async Task<int> DispatchPacketAsync(string targetClientId, PacketEnvelope packet, CancellationToken ct = default)
+    private async Task<int> DispatchPacketAsync(
+        string targetClientId,
+        PacketEnvelope packet,
+        PendingCommandSpec spec,
+        CancellationToken ct = default)
     {
         IReadOnlyList<ClientSession> targets = ResolveTargetSessions(targetClientId);
-        return await DispatchToSessionsAsync(targets, packet, ct).ConfigureAwait(false);
+        return await DispatchToSessionsAsync(targets, packet, spec, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -383,6 +424,7 @@ public sealed class TcpControlServer : BackgroundService
     private async Task<int> DispatchToSessionsAsync(
         IReadOnlyList<ClientSession> targets,
         PacketEnvelope packet,
+        PendingCommandSpec spec,
         CancellationToken ct = default)
     {
         if (targets.Count == 0)
@@ -394,7 +436,7 @@ public sealed class TcpControlServer : BackgroundService
         var sends = new Task<bool>[targets.Count];
         for (int i = 0; i < targets.Count; i++)
         {
-            sends[i] = SendOneAsync(targets[i], packet, gate, ct);
+            sends[i] = SendOneAsync(targets[i], packet, spec, gate, ct);
         }
 
         bool[] results = await Task.WhenAll(sends).ConfigureAwait(false);
@@ -410,9 +452,10 @@ public sealed class TcpControlServer : BackgroundService
         return count;
     }
 
-    private static async Task<bool> SendOneAsync(
+    private async Task<bool> SendOneAsync(
         ClientSession session,
         PacketEnvelope packet,
+        PendingCommandSpec spec,
         SemaphoreSlim gate,
         CancellationToken ct)
     {
@@ -425,9 +468,24 @@ public sealed class TcpControlServer : BackgroundService
             return false; // huỷ trước khi tới lượt: không gửi, không ảnh hưởng peer khác
         }
 
+
+        bool registered = false;
+        bool sent = false;
         try
         {
-            return await session.SendPacketAsync(packet, ct).ConfigureAwait(false);
+            // Đăng ký **trước** write và chỉ khi target đã tới lượt: ACK có thể về trước khi
+            // await SendPacketAsync trả về, nên đăng ký sau sẽ làm mất ACK đến nhanh.
+            if (!_ledger.TryRegister(session, spec))
+            {
+                _telemetry.AddLog(
+                    "TCP",
+                    $"Sổ lệnh đầy (trần {_ledger.Capacity}); không gửi lệnh {spec.CommandId} tới {session.ClientId}");
+                return false;
+            }
+
+            registered = true;
+            sent = await session.SendPacketAsync(packet, ct).ConfigureAwait(false);
+            return sent;
         }
         catch
         {
@@ -435,6 +493,14 @@ public sealed class TcpControlServer : BackgroundService
         }
         finally
         {
+            // Chỉ thu hồi khi lệnh **không** được ghi trọn: Agent không nhận lệnh nên ACK lạc phải vô hiệu.
+            // Ghi thành công thì phải giữ entry để ACK (kể cả ACK đến trước khi hàm này trả về) được chấp nhận;
+            // entry đó tự hết hạn theo TTL. Thu hồi vô điều kiện sẽ làm mất đúng những ACK nhanh nhất.
+            if (registered && !sent)
+            {
+                _ledger.Remove(session, spec.CommandId);
+            }
+
             gate.Release();
         }
     }

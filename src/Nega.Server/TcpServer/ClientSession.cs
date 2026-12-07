@@ -19,6 +19,7 @@ public sealed class ClientSession : IAsyncDisposable
     private readonly System.Net.Sockets.TcpClient _tcpClient;
     private readonly WorkstationRegistry _registry;
     private readonly TelemetryService _telemetry;
+    private readonly PendingCommandLedger _ledger;
     private readonly Func<HandshakePayload, ClientSession, CancellationToken, Task> _onHandshake;
     private readonly Action<ClientSession> _onClosed;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
@@ -46,11 +47,14 @@ public sealed class ClientSession : IAsyncDisposable
         System.Net.Sockets.TcpClient tcpClient,
         WorkstationRegistry registry,
         TelemetryService telemetry,
+        PendingCommandLedger ledger,
         Func<HandshakePayload, ClientSession, CancellationToken, Task> onHandshake,
         Action<ClientSession> onClosed,
         int handshakeTimeoutMs = ProtocolConstants.TcpHandshakeTimeoutMs,
         int sendTimeoutMs = ProtocolConstants.TcpSendTimeoutMs)
     {
+        ArgumentNullException.ThrowIfNull(ledger);
+
         if (handshakeTimeoutMs < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(handshakeTimeoutMs), handshakeTimeoutMs, "Hạn handshake phải lớn hơn 0 ms.");
@@ -65,6 +69,7 @@ public sealed class ClientSession : IAsyncDisposable
         _tcpClient.NoDelay = true;
         _registry = registry;
         _telemetry = telemetry;
+        _ledger = ledger;
         _onHandshake = onHandshake;
         _onClosed = onClosed;
         _sendTimeoutMs = sendTimeoutMs;
@@ -115,6 +120,9 @@ public sealed class ClientSession : IAsyncDisposable
                     // Hai vòng lặp chỉ thoát bằng cancel hoặc socket đã đóng; đã quan sát exception tại đây.
                 }
             }
+
+            // Phiên đóng thì mọi lệnh đang chờ của nó không thể được ACK nữa: thu hồi để sổ không phình.
+            _ledger.RemoveForSession(this);
 
             _onClosed(this);
 
@@ -277,9 +285,32 @@ public sealed class ClientSession : IAsyncDisposable
                     // Chuẩn hóa về ClientId của phiên để nơi tiêu thụ phía sau không tái tạo khác biệt hoa/thường.
                     ack.ClientId = ClientId!;
 
+                    // Cổng thứ hai: ACK phải ứng với một lệnh đã gửi tới đúng phiên này (đúng ID, loại, ClientId).
+                    // Chạy sau khi kiểm danh tính phiên nhưng trước mọi side effect registry/telemetry.
+                    PendingAckOutcome outcome = _ledger.TryAccept(this, ack);
+                    if (outcome != PendingAckOutcome.Accepted)
+                    {
+                        string reason = outcome switch
+                        {
+                            PendingAckOutcome.WrongSession => "lệnh thuộc phiên khác",
+                            PendingAckOutcome.WrongType => "loại ACK không thuộc lệnh",
+                            PendingAckOutcome.Duplicate => "ACK lặp cho cùng lệnh",
+                            _ => "không có lệnh nào đang chờ tương ứng"
+                        };
+                        _telemetry.AddLog(
+                            "TCP",
+                            $"Từ chối ACK từ {ClientId}: {reason} (CommandId '{ack.CommandId}', loại '{ack.CommandType}')");
+                        break;
+                    }
+
                     _registry.UpdateAckState(ack);
                     _telemetry.RecordAlertAck(ack);
-                    _telemetry.AddLog(ack.CommandType, $"[ACK] {ack.Detail}");
+
+                    // Success=false là Agent báo thất thi: ghi log riêng để không lẫn với ACK thành công
+                    // trong nhật ký vận hành, dù trạng thái registry đã từ chối suy ra thành công.
+                    _telemetry.AddLog(
+                        ack.Success ? ack.CommandType : "ACK-FAIL",
+                        $"[ACK] {ack.Detail}");
                     break;
                 }
 

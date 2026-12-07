@@ -78,7 +78,10 @@ public sealed class TelemetryService
 
     public void RecordAlertAck(AckResponsePayload ack)
     {
-        if (ack.CommandType == "ALERT_READ" && _alerts.TryGetValue(ack.CommandId, out AlertBroadcastRecord? record))
+        // Chỉ ACK thành công mới được tính là "đã đọc"; Success=false vẫn là báo cáo thất bại.
+        if (ack.Success &&
+            ack.CommandType == "ALERT_READ" &&
+            _alerts.TryGetValue(ack.CommandId, out AlertBroadcastRecord? record))
         {
             record.AcknowledgedWorkstations[ack.ClientId] = ack.Hostname;
         }
