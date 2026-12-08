@@ -12,7 +12,7 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
 | P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b hoàn thành sau review độc lập 53/53 pass (`84d7ec6`). P1c hoàn thành sau review độc lập tại `3344735` (67/67 pass, loopback macOS) |
-| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1 hoàn thành; Codex 120/120 tại `274b820`. OC-04R sửa cancellation ACK theo token phiên (review 08/12), 133/133 pass, **CHỜ REVIEW**; watchdog/retry/ACK replay còn lại |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1/P2c2 hoàn thành; Codex 133/133 tại `d24f86e`. Giao OC-05 watchdog Agent; retry/ACK replay/backoff còn lại |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
 | P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
@@ -265,3 +265,15 @@ Giới hạn giữ nguyên: không watchdog/backoff/retry ACK/TLS/UI/OS thật/W
 ## Codex review OC-04 / giao OC-04R (08/12/2026)
 
 129/129 test cũ pass độc lập tại `9d7f263`. Regression Stop khi ACK đang ghi fail: SendAckAsync dùng CancellationToken.None, không liên kết token phiên. P2c2 chưa nghiệm thu. OC-04R theo `nguyen-log/04-kiem-thu/2026-12-08-review-oc-04.md`; chưa chuyển watchdog.
+
+## OC-05 / P2c3 — Watchdog Agent và fail-safe độc lập reconnect
+
+P2c2 nghiệm thu tại `d24f86e`, độc lập 133/133 pass. Đọc review OC-04, sổ tay và các vòng Agent trước sửa. Hiện fail-safe chỉ kiểm trong finally của mỗi lần kết nối, còn _disconnectedSinceUtc reset khi gửi frame đầu; server im nhưng vẫn nhận frame có thể giữ Agent khóa mãi.
+
+Thêm watchdog có lifetime thuộc RunAsync và được await khi Stop. Đo thời gian đơn điệu từ bằng chứng liên lạc hợp lệ nhận từ Server, không lấy TCP connect/ghi JPEG thành công làm bằng chứng Server đang đáp ứng. Chốt rõ loại gói được gia hạn liveness (PING hợp lệ/command hợp lệ), không cho byte dở hoặc payload lỗi gia hạn. Khi quá hạn inbound, Abort đúng connection để vòng nhận/ghi được dọn rồi reconnect. Callback/timer của phiên cũ không abort hoặc gia hạn phiên mới. Dùng mặc định tương thích heartbeat Server (interval 5s, send budget 2s, timeout PONG 5s), có dư địa scheduler và ghi là lựa chọn thiết kế chưa đo LAN.
+
+Fail-safe mở khóa khi mất liên lạc quá hạn phải chạy độc lập connect/handshake/write/reconnect: TCP vừa connect nhưng không nhận gói hợp lệ không được reset mốc. Không để nhiều reconnect nhanh trì hoãn unlock vô hạn. Khi liên lạc phục hồi trước hạn thì hành vi giữ khóa/không unlock phải rõ; sau fail-safe đã unlock, lệnh LOCK mới có ID mới được áp dụng, duplicate LOCK cũ vẫn không khóa lại. Khi Stop chủ động, chốt chính sách unlock mô phỏng và test rõ; không để khóa sót do watchdog đã dừng. Xử lý FailSafeUnlockSeconds đang có trên payload: hoặc dùng với validate/bounds rõ ràng, hoặc giải thích chính sách cấu hình hiện tại, không tiếp tục chỉ hiện trong ACK mà không có hiệu lực.
+
+Test loopback Agent thật với fake framed server và simulated effects: server nhận JPEG nhưng im inbound; liên lạc hợp lệ nhiều chu kỳ; payload dở/sai không gia hạn; disconnect rồi connect không có traffic hợp lệ không né fail-safe; phục hồi trước hạn; Stop; old-session callback; duplicate lock sau unlock fail-safe. Đồng hồ/scheduler điều khiển để không chờ 30s thật khi phù hợp, có ít nhất integration chứng minh wiring chứ không chỉ helper. Mutation bỏ watchdog/đổi reset trên connect phải đỏ đúng nguyên nhân. Không khóa/tắt máy thật/capture desktop thật.
+
+Không retry lệnh/ACK replay/backoff/TLS/UI/benchmark trong gói này. Hiệu chỉnh diễn giải test EOF-lock trong log OC-04R theo review, không tự nhận bằng chứng chưa có. Build/full test, lưu full output khi fail; không lặp hàng chục suite. Ghi log OC-05/sổ tay/tracker CHỜ REVIEW, commit code/test và docs riêng. Giữ branch/identity/dirty cá nhân; không push/merge/amend. Xong dừng chờ review.

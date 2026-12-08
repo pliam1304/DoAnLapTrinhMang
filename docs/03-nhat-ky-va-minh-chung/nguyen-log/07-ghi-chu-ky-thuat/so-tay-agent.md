@@ -330,3 +330,7 @@ Callback ACK của executor không có tham số phiên và có thể chạy n�
 M1 bỏ await cleanup đỏ `Eof_OneLoopEnds` (reconnect khi sender cũ còn chạy). M2 gắn ACK vào active connection đỏ `ShutdownAckFromOldSession` (ACK cũ lọt stream mới). M3 bỏ `CancelAfter` đỏ `SlowHandshakeWrite`. OC-04R R1 (bỏ liên kết token phiên trong CTS gửi) đỏ 3/4 test ACK-pending (Stop đang ghi, EOF khi ACK nền đang ghi, Stop khi ACK chờ lock); test "ACK nền chờ lock rồi EOF/reconnect" vẫn xanh vì receiver bị block bởi ACK chờ lock nên không đọc EOF trong kịch bản đó — giới hạn của mutation/test, không phải bằng chứng đường này đúng nếu không có session token.
 
 Giới hạn: chưa watchdog fail-safe khi còn kết nối nhưng im, chưa backoff/jitter, chưa retry ACK/lệnh, chưa integration thật Agent↔TcpControlServer cho ACK reconnect, không OS thật/Windows/LAN/30 máy/TLS/benchmark. CTS/`SemaphoreSlim` phiên không dispose để tránh race với callback nền còn giữ reference; socket đóng và phiên không tái sử dụng. Không khẳng định leak OS handle ở cấu hình hiện tại (`SemaphoreSlim` chỉ cấp wait handle khi contended). Correction OC-03: bound heartbeat là `interval + send budget + pong timeout + scheduler delay`; 10 s chỉ khi gửi nhanh.
+
+### Codex nghiệm thu OC-04R / OC-05
+
+133/133 pass độc lập tại `d24f86e`, P2c2 chấp nhận. Test EOF background ACK chờ lock không chứng minh token cancellation khi mutation còn xanh; đọc review để hiệu chỉnh diễn giải. OC-05 watchdog/fail-safe phải độc lập vòng reconnect và không reset chỉ vì TCP connect/ghi frame thành công.
