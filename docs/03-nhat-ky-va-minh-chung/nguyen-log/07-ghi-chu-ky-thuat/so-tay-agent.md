@@ -293,7 +293,7 @@ Hệ quả: `SentAtUnixMs` đổi nghĩa trên thực tế thành token correlat
 
 ### Timeout là đóng phiên, không phải retry
 
-`TcpPongTimeoutMs = 5000` cùng interval 5000 là quyết định thiết kế, chưa đo LAN. Phát hiện muộn nhất khoảng interval + timeout (10 s) kể từ PONG cuối. Hết hạn thì `Close()` socket; `RunSessionAsync` thu hồi pending, slot, registry. Chỉ phiên đang là hiện hành mới bị `OnSessionClosed` đánh dấu ngắt, nên phiên cũ timeout không đóng phiên mới. Stop/cancel làm `WaitAsync` ném cancel, không để timer/task mồ côi. Giữ deadline gửi P2a.
+`TcpPongTimeoutMs = 5000` cùng interval 5000 là quyết định thiết kế, chưa đo LAN. Nếu ghi PING nhanh, phát hiện muộn nhất khoảng interval + timeout (10 s) kể từ PONG cuối; bound thực tế phải cộng thêm thời gian chờ/ghi PING (`TcpSendTimeoutMs`, mặc định 2 s) và độ trễ scheduler, nên 10 s không phải hard upper bound. Hết hạn thì `Close()` socket; `RunSessionAsync` thu hồi pending, slot, registry. Chỉ phiên đang là hiện hành mới bị `OnSessionClosed` đánh dấu ngắt, nên phiên cũ timeout không đóng phiên mới. Stop/cancel làm `WaitAsync` ném cancel, không để timer/task mồ côi. Giữ deadline gửi P2a.
 
 ### Test barrier cũ không được dùng PONG bịa
 
@@ -308,3 +308,25 @@ Kết quả OC-03: **120/120 pass**, build 0 warning/0 error, code/test `2e7c2f4
 ### Codex nghiệm thu OC-03 / giao OC-04
 
 120/120 pass độc lập tại `274b820`; P2c1 chấp nhận. Hạn phát hiện heartbeat phải tính cả send budget, không chỉ interval+PONG timeout. OC-04 xử lý vòng đời/write deadline/ACK ownership Agent; watchdog và retry chưa làm. Đọc task cuối tracker trước sửa.
+
+## OC-04 / P2c2 — Vòng đời TCP Agent phải có owner và deadline
+
+### Một phiên = một owner
+
+Mỗi kết nối Agent có `TcpConnection` riêng (socket, stream, write lock, cờ đóng). Khi `WhenAny(sender, receiver)` xong hoặc Stop/connect lỗi sớm: cancel token phiên, `Abort()` socket để bỏ chặn read/write, `await`/quan sát cả hai vòng rồi mới reconnect. Không dùng `Task.Run` rời rạc; không bỏ task phiên chạy ngầm.
+
+`RunAsync` liên kết capture loop + connection loop bằng CTS chung; một bên dừng thì cancel và await bên còn lại. Nếu không làm vậy, Stop có thể rời connection loop nhưng capture loop vẫn sống.
+
+### Deadline mọi đường ghi
+
+Handshake, frame đầu, frame thường, ACK, PONG đều đi qua một hàm ghi có hạn duy nhất cho cả chờ lock lẫn write (`TcpSendTimeoutMs`, mặc định 2 s). Chờ lock quá hạn: chưa ghi byte nào, chỉ kết thúc phiên. Vào vùng ghi rồi lỗi/hết hạn: đóng đúng phiên vì framing có thể dở. Frame đầu chỉ gửi sau handshake; `_isConnected` chỉ bật sau frame đầu và `LatestFrameSlot.Clear()` để không gửi frame phiên cũ.
+
+### ACK phải gắn phiên nguồn
+
+Callback ACK của executor không có tham số phiên và có thể chạy nền sau reconnect. Dùng `AsyncLocal<TcpConnection?>` bọc phạm vi xử lý gói lệnh; callback chỉ ghi vào connection đó, không đụng `_activeConnection` hiện hành. Nếu đổi sang connection hiện hành, ACK cũ sẽ lọt stream mới hoặc đóng nhầm phiên mới.
+
+### Mutation/giới hạn
+
+M1 bỏ await cleanup đỏ `Eof_OneLoopEnds` (reconnect khi sender cũ còn chạy). M2 gắn ACK vào active connection đỏ `ShutdownAckFromOldSession` (ACK cũ lọt stream mới). M3 bỏ `CancelAfter` đỏ `SlowHandshakeWrite`.
+
+Giới hạn: chưa watchdog fail-safe khi còn kết nối nhưng im, chưa backoff/jitter, chưa retry ACK/lệnh, chưa integration thật Agent↔TcpControlServer cho ACK reconnect, không OS thật/Windows/LAN/30 máy/TLS/benchmark. `SemaphoreSlim` phiên không dispose để tránh race với ACK nền; socket đóng và phiên không tái sử dụng (leak handle nhỏ theo số phiên). Correction OC-03: bound heartbeat là `interval + send budget + pong timeout + scheduler delay`; 10 s chỉ khi gửi nhanh.

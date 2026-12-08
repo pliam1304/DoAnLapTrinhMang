@@ -12,7 +12,7 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
 | P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b hoàn thành sau review độc lập 53/53 pass (`84d7ec6`). P1c hoàn thành sau review độc lập tại `3344735` (67/67 pass, loopback macOS) |
-| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1 hoàn thành; Codex 120/120 tại `274b820`. Giao OC-04/P2c2 vòng đời Agent; retry/ACK replay và watchdog chưa làm |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1 hoàn thành; Codex 120/120 tại `274b820`. OC-04/P2c2 vòng đời Agent đã triển khai, 129/129 pass, **CHỜ REVIEW**; watchdog/retry/ACK replay còn lại |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
 | P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
@@ -226,7 +226,7 @@ Hết hạn `TcpPongTimeoutMs`: đóng socket, vòng PING kết thúc, `RunSessi
 
 Test: **120/120 pass** (115 cũ + 5 heartbeat), build 0 warning/0 error; lặp `TcpHeartbeatTests` 5 lần đều 5/5. Test cũ dùng PONG bịa làm barrier đã đổi sang `FrameBarrierAsync` (ScreenFrame thật + chờ bộ đếm frame), không nới production gate và giữ assertion P1. Mutation H1 (bỏ đóng khi timeout) đỏ silent-peer; H2 (bỏ đối chiếu token) đỏ stale/duplicate sau khi bổ sung assertion quan sát probe kế tiếp. Chi tiết trong `nguyen-log/04-kiem-thu/2026-12-07-oc-03.md`.
 
-Trạng thái: **CHỜ REVIEW**, chưa chuyển phase. Giới hạn: phát hiện muộn nhất ~10 s (interval 5 s + timeout 5 s); mặc định chưa đo LAN; `SentAtUnixMs` đổi nghĩa thành token nên công cụ ngoài từng đọc như Unix time sẽ sai; chưa Agent reconnect/watchdog, retry/ACK replay, UI/TLS/OS/Windows/30 máy/benchmark. Test không thuộc OC-03 dùng interval 60 s để PING không nhiễu `WriteOverride`, nên chưa có soak heartbeat chen giữa mọi loại traffic.
+Trạng thái: **CHỜ REVIEW**, chưa chuyển phase. Giới hạn: phát hiện muộn nhất ~`interval + send budget + pong timeout` (nhanh thì ~10 s với mặc định 5 s + 2 s + 5 s), 10 s không phải hard upper bound; mặc định chưa đo LAN; `SentAtUnixMs` đổi nghĩa thành token nên công cụ ngoài từng đọc như Unix time sẽ sai; chưa Agent reconnect/watchdog, retry/ACK replay, UI/TLS/OS/Windows/30 máy/benchmark. Test không thuộc OC-03 dùng interval 60 s để PING không nhiễu `WriteOverride`, nên chưa có soak heartbeat chen giữa mọi loại traffic.
 
 ## OC-04 / P2c2 — Vòng đời kết nối TCP phía Agent
 
@@ -241,3 +241,15 @@ Test fake effects/simulated và loopback cổng 0: EOF/error một vòng dọn v
 Không thay chính sách retry lệnh/ACK replay, không TLS/UI/OS/benchmark. Watchdog fail-safe mở khóa và reconnect backoff/jitter là gói sau; giữ giới hạn đó rõ ràng, không tuyên bố hết half-open phía Agent. Nếu phải đổi interface nội bộ callback, cập nhật caller/test và giải thích compatibility. Áp dụng ponytail, không thêm framework khi .NET đủ dùng.
 
 Build/full test, giữ full output/TRX khi lỗi, không lặp hàng chục lượt. Ghi log OC-04, sổ tay và tracker CHỜ REVIEW; commit code/test và docs riêng. Giữ branch/identity và dirty cá nhân; không push/merge/amend. Xong báo kết quả và dừng chờ review.
+
+## OC-04 đã triển khai — CHỜ REVIEW (07/12/2026)
+
+Code/test commit riêng sau bản này; base review OC-03 là `7b9abbd`/`274b820`. Sửa vòng đời TCP Agent: mỗi phiên có `TcpConnection` riêng (socket/stream/write lock/cờ đóng). Khi `WhenAny(sender, receiver)` xong hoặc Stop/lỗi sớm, Agent cancel token phiên, đóng socket để bỏ chặn I/O, `await`/quan sát cả hai vòng rồi mới reconnect. `RunAsync` liên kết capture loop + connection loop nên Stop không để task nền.
+
+Mọi đường ghi Agent (handshake, frame đầu, frame thường, ACK, PONG) có deadline hữu hạn gồm chờ lock + write (`TcpSendTimeoutMs`, mặc định 2 s). Chờ lock quá hạn thì chỉ kết thúc phiên; đã vào vùng ghi mà lỗi/hết hạn thì đóng đúng phiên vì framing có thể dở. Frame đầu chỉ gửi sau handshake; slot frame cũ bị xóa trước khi producer phiên mới chạy.
+
+ACK callback nền gắn với phiên nguồn bằng `AsyncLocal<TcpConnection?>`, nên ACK của lệnh cũ hoàn tất sau reconnect không ghi lên stream mới và không đóng phiên mới. `RemoteControlExecutor` giữ nguyên sổ chống lặp qua reconnect.
+
+Test: **129/129 pass** (120 cũ + 9 lifecycle Agent), build 0 warning/0 error; lặp `TcpClientAgentLifecycleTests` 3 lần đều 9/9. Mutation M1 (bỏ await cleanup) đỏ EOF/reconnect; M2 (ACK theo active connection) đỏ leak ACK cũ; M3 (bỏ deadline) đỏ slow handshake. Chi tiết trong `nguyen-log/04-kiem-thu/2026-12-07-oc-04.md`.
+
+Trạng thái: **CHỜ REVIEW**, chưa chuyển phase. Giới hạn: chưa watchdog fail-safe khi kết nối còn sống nhưng im, chưa reconnect backoff/jitter, chưa retry ACK/lệnh/ACK replay, chưa integration thật Agent↔TcpControlServer cho ACK reconnect, không TLS/UI/OS thật/Windows/30 máy/benchmark. `SemaphoreSlim` phiên không dispose để tránh race với ACK nền; socket đã đóng và phiên không tái sử dụng. Correction OC-03: bound heartbeat là `interval + send budget + pong timeout + scheduler delay`; 10 s chỉ khi gửi nhanh.
