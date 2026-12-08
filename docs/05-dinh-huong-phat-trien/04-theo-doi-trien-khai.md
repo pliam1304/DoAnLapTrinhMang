@@ -253,3 +253,7 @@ ACK callback nền gắn với phiên nguồn bằng `AsyncLocal<TcpConnection?>
 Test: **129/129 pass** (120 cũ + 9 lifecycle Agent), build 0 warning/0 error; lặp `TcpClientAgentLifecycleTests` 3 lần đều 9/9. Mutation M1 (bỏ await cleanup) đỏ EOF/reconnect; M2 (ACK theo active connection) đỏ leak ACK cũ; M3 (bỏ deadline) đỏ slow handshake. Chi tiết trong `nguyen-log/04-kiem-thu/2026-12-07-oc-04.md`.
 
 Trạng thái: **CHỜ REVIEW**, chưa chuyển phase. Giới hạn: chưa watchdog fail-safe khi kết nối còn sống nhưng im, chưa reconnect backoff/jitter, chưa retry ACK/lệnh/ACK replay, chưa integration thật Agent↔TcpControlServer cho ACK reconnect, không TLS/UI/OS thật/Windows/30 máy/benchmark. `SemaphoreSlim` phiên không dispose để tránh race với ACK nền; socket đã đóng và phiên không tái sử dụng. Correction OC-03: bound heartbeat là `interval + send budget + pong timeout + scheduler delay`; 10 s chỉ khi gửi nhanh.
+
+## Codex review OC-04 / giao OC-04R (08/12/2026)
+
+129/129 test cũ pass độc lập tại `9d7f263`. Regression Stop khi ACK đang ghi fail: SendAckAsync dùng CancellationToken.None, không liên kết token phiên. P2c2 chưa nghiệm thu. OC-04R theo `nguyen-log/04-kiem-thu/2026-12-08-review-oc-04.md`; chưa chuyển watchdog.
