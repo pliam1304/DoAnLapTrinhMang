@@ -183,7 +183,7 @@ public sealed class TcpClientAgent
 
     private async Task RunConnectionAsync(TcpConnection connection, CancellationToken ct)
     {
-        using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct, connection.Lifetime.Token);
         Task? senderTask = null;
         Task? receiverTask = null;
 
@@ -267,6 +267,7 @@ public sealed class TcpClientAgent
 
     /// <summary>
     /// Ghi một frame dưới write lock riêng của phiên, với một hạn duy nhất cho cả chờ lock lẫn ghi.
+    /// Token phiên được liên kết để Stop/EOF/Abort huỷ cả ACK nền đang chờ lock hoặc đang ghi.
     /// Chờ lock hết hạn thì chưa ghi byte nào, chỉ trả false. Đã vào vùng ghi mà lỗi/hết hạn thì khung
     /// có thể dở dang nên đóng đúng phiên này; new session dùng socket/stream mới.
     /// </summary>
@@ -281,8 +282,19 @@ public sealed class TcpClientAgent
             return false;
         }
 
-        using var sendCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        sendCts.CancelAfter(_sendTimeoutMs);
+        CancellationTokenSource sendCts;
+        try
+        {
+            sendCts = CancellationTokenSource.CreateLinkedTokenSource(ct, connection.Lifetime.Token);
+        }
+        catch (ObjectDisposedException)
+        {
+            return false; // token phiên đã bị dispose sau khi kết nối cũ bị thu hồi
+        }
+
+        using (sendCts)
+        {
+            sendCts.CancelAfter(_sendTimeoutMs);
 
         try
         {
@@ -294,36 +306,38 @@ public sealed class TcpClientAgent
         }
         catch (ObjectDisposedException)
         {
+            // Phiên đã đóng/huỷ trong khi callback cũ còn giữ reference.
             return false;
         }
 
-        try
-        {
-            if (connection.IsClosed)
+            try
             {
+                if (connection.IsClosed)
+                {
+                    return false;
+                }
+
+                if (WriteOverride is not null)
+                {
+                    await WriteOverride(connection.Stream, type, payload, sendCts.Token).ConfigureAwait(false);
+                }
+                else
+                {
+                    await PacketFramer.WriteFrameAsync(connection.Stream, type, payload, sendCts.Token).ConfigureAwait(false);
+                }
+
+                return true;
+            }
+            catch
+            {
+                // Đã vào vùng ghi: không được tái sử dụng framing của phiên này.
+                connection.Abort();
                 return false;
             }
-
-            if (WriteOverride is not null)
+            finally
             {
-                await WriteOverride(connection.Stream, type, payload, sendCts.Token).ConfigureAwait(false);
+                connection.WriteLock.Release();
             }
-            else
-            {
-                await PacketFramer.WriteFrameAsync(connection.Stream, type, payload, sendCts.Token).ConfigureAwait(false);
-            }
-
-            return true;
-        }
-        catch
-        {
-            // Đã vào vùng ghi: không được tái sử dụng framing của phiên này.
-            connection.Abort();
-            return false;
-        }
-        finally
-        {
-            connection.WriteLock.Release();
         }
     }
 
@@ -507,7 +521,7 @@ public sealed class TcpClientAgent
     }
 
     /// <summary>
-    /// Ownership của một phiên TCP: stream, write lock và trạng thái đóng. Không tái sử dụng sau lỗi.
+    /// Ownership của một phiên TCP: socket, stream, write lock và token vòng đời. Không tái sử dụng sau lỗi.
     /// </summary>
     private sealed class TcpConnection
     {
@@ -518,18 +532,28 @@ public sealed class TcpClientAgent
         {
             _client = client;
             Stream = client.GetStream();
+            Lifetime = new CancellationTokenSource();
         }
 
         public NetworkStream Stream { get; }
         public SemaphoreSlim WriteLock { get; } = new(1, 1);
+        public CancellationTokenSource Lifetime { get; }
         public bool IsClosed => Volatile.Read(ref _closed) != 0;
 
-        /// <summary>Đóng socket; idempotent. Không dispose write lock vì task ACK nền có thể còn chạm.</summary>
+        /// <summary>Huỷ token phiên rồi đóng socket; idempotent. Không dispose CTS/lock vì callback nền có thể còn giữ reference.</summary>
         public void Abort()
         {
             if (Interlocked.Exchange(ref _closed, 1) != 0)
             {
                 return;
+            }
+
+            try
+            {
+                Lifetime.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
             }
 
             try

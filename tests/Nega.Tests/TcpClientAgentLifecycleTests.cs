@@ -19,6 +19,270 @@ public sealed class TcpClientAgentLifecycleTests
     private static readonly TimeSpan AgentWait = TimeSpan.FromSeconds(6);
 
     [Fact]
+    public async Task Stop_WhileAckWritePending_CancelsBeforeSendDeadline()
+    {
+        await using var server = new FakeServer();
+        using var stop = new CancellationTokenSource();
+        TcpClientAgent agent = CreateAgent(server.Port, sendTimeoutMs: 30_000);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        agent.WriteOverride = async (stream, type, payload, ct) =>
+        {
+            if (type == PacketType.Ack)
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(ct);
+                return;
+            }
+
+            await PacketFramer.WriteFrameAsync(stream, type, payload, ct);
+        };
+
+        Task run = agent.RunAsync(stop.Token);
+        ServerPeer peer = await server.AcceptAsync(AgentWait, "Agent connect");
+        try
+        {
+            await ReadHandshakeAndInitialFrameAsync(peer, "agent-lifecycle");
+            await peer.SendJsonAsync(PacketType.CmdLockInput,
+                new LockInputPayload { CommandId = "stop-ack-review", Locked = true }, AgentWait);
+            await entered.Task.WaitAsync(AgentWait);
+
+            stop.Cancel();
+
+            // Timeout gửi là 30 s; Stop phải huỷ token phiên nên run kết thúc ngay, không chờ deadline.
+            await run.WaitAsync(TimeSpan.FromSeconds(1));
+            Assert.False(agent.CaptureLoopRunningForTest);
+            Assert.False(agent.HasActiveConnectionForTest);
+            Assert.Equal(0, agent.LiveSessionTaskCountForTest);
+            await WaitForEofAsync(peer, "Stop không đóng socket khi ACK đang ghi");
+        }
+        finally
+        {
+            release.TrySetResult();
+            stop.Cancel();
+            await run.WaitAsync(AgentWait);
+            peer.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task Eof_WhileBackgroundAckWaitingForWriteLock_CancelsOldSessionAndNewSessionStaysAlive()
+    {
+        await using var server = new FakeServer();
+        using var stop = new CancellationTokenSource();
+        TcpClientAgent agent = CreateAgent(server.Port, sendTimeoutMs: 30_000);
+        Task run = agent.RunAsync(stop.Token);
+        try
+        {
+            ServerPeer first = await server.AcceptAsync(AgentWait, "kết nối đầu");
+            await ReadHandshakeAndInitialFrameAsync(first, "agent-lifecycle");
+
+            SemaphoreSlim? writeLock = null;
+            await WaitUntilAsync(
+                () => (writeLock = agent.ActiveWriteLockForTest) is not null,
+                "chưa có write lock phiên",
+                AgentWait);
+
+            await first.SendJsonAsync(PacketType.CmdShutdown,
+                new ShutdownCommandPayload
+                {
+                    CommandId = "bg-ack-lock-old",
+                    Action = "shutdown",
+                    DelaySeconds = 5,
+                    DryRun = true
+                },
+                AgentWait);
+
+            await ReadUntilAsync(
+                first,
+                p => p.Type == PacketType.Ack
+                    && string.Equals(p.DeserializeJson<AckResponsePayload>()?.CommandId, "bg-ack-lock-old", StringComparison.Ordinal)
+                    && string.Equals(p.DeserializeJson<AckResponsePayload>()?.CommandType, "SHUTDOWN", StringComparison.Ordinal),
+                "ACK đếm ngược shutdown",
+                AgentWait);
+
+            // Giữ lock cũ: ACK nền SHUTDOWN_COMPLETED (~5s) sẽ chờ lock và phải bị huỷ bởi token phiên.
+            await writeLock!.WaitAsync(AgentWait);
+            try
+            {
+                await Task.Delay(5200);
+                first.Close();
+
+                // Reconnect chỉ thành công nếu cleanup phiên cũ không bị kẹt bởi ACK nền chờ lock.
+                ServerPeer second = await server.AcceptAsync(TimeSpan.FromSeconds(2), "reconnect sau EOF khi ACK nền chờ lock");
+                await ReadHandshakeAndInitialFrameAsync(second, "agent-lifecycle");
+
+                // Nhả lock cũ sau khi phiên mới đã sống để lộ ghi nhầm nếu ACK cũ chưa bị huỷ.
+                writeLock.Release();
+
+                await second.SendJsonAsync(PacketType.CmdLockInput,
+                    new LockInputPayload { CommandId = "new-after-bg-lock", Locked = true }, AgentWait);
+                await ReadUntilAsync(
+                    second,
+                    p => p.Type == PacketType.Ack
+                        && string.Equals(p.DeserializeJson<AckResponsePayload>()?.CommandId, "new-after-bg-lock", StringComparison.Ordinal),
+                    "ACK trên phiên mới sau EOF ACK chờ lock",
+                    AgentWait);
+
+                Assert.True(agent.IsConnected);
+                Assert.Equal(2, agent.ConnectionAttemptsForTest);
+                await AssertNoAckAsync(second, "bg-ack-lock-old", TimeSpan.FromMilliseconds(700));
+                return;
+            }
+            catch
+            {
+                try { writeLock.Release(); } catch { }
+                throw;
+            }
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stop, run);
+        }
+    }
+
+    [Fact]
+    public async Task Eof_WhileBackgroundAckWritePending_CancelsOldSessionAndNewSessionStaysAlive()
+    {
+        await using var server = new FakeServer();
+        using var stop = new CancellationTokenSource();
+        TcpClientAgent agent = CreateAgent(server.Port, sendTimeoutMs: 30_000);
+        int blockCompletionAck = 0;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        agent.WriteOverride = async (stream, type, payload, ct) =>
+        {
+            if (type == PacketType.Ack && Volatile.Read(ref blockCompletionAck) == 1)
+            {
+                AckResponsePayload? ack = new PacketEnvelope(type, payload.ToArray()).DeserializeJson<AckResponsePayload>();
+                if (string.Equals(ack?.CommandId, "bg-ack-old", StringComparison.Ordinal)
+                    && string.Equals(ack?.CommandType, "SHUTDOWN_COMPLETED", StringComparison.Ordinal))
+                {
+                    entered.TrySetResult();
+                    try
+                    {
+                        await release.Task.WaitAsync(ct);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        cancelled.TrySetResult();
+                        throw;
+                    }
+
+                    return;
+                }
+            }
+
+            await PacketFramer.WriteFrameAsync(stream, type, payload, ct);
+        };
+
+        Task run = agent.RunAsync(stop.Token);
+        try
+        {
+            ServerPeer first = await server.AcceptAsync(AgentWait, "kết nối đầu");
+            await ReadHandshakeAndInitialFrameAsync(first, "agent-lifecycle");
+
+            // Lệnh shutdown trả ACK đếm ngược ngay, rồi task nền gửi SHUTDOWN_COMPLETED sau DelaySeconds.
+            // Receiver đã quay lại đọc nên có thể thấy EOF trong lúc ACK nền đang bị chặn.
+            Volatile.Write(ref blockCompletionAck, 1);
+            await first.SendJsonAsync(PacketType.CmdShutdown,
+                new ShutdownCommandPayload
+                {
+                    CommandId = "bg-ack-old",
+                    Action = "shutdown",
+                    DelaySeconds = 5,
+                    DryRun = true
+                },
+                AgentWait);
+
+            await ReadUntilAsync(
+                first,
+                p => p.Type == PacketType.Ack
+                    && string.Equals(p.DeserializeJson<AckResponsePayload>()?.CommandId, "bg-ack-old", StringComparison.Ordinal)
+                    && string.Equals(p.DeserializeJson<AckResponsePayload>()?.CommandType, "SHUTDOWN", StringComparison.Ordinal),
+                "ACK đếm ngược shutdown",
+                AgentWait);
+
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(7));
+
+            // EOF phải làm cleanup phiên cũ huỷ token phiên; ACK nền không được giữ phiên đến 30s.
+            first.Close();
+            ServerPeer second = await server.AcceptAsync(TimeSpan.FromSeconds(2), "reconnect sau EOF khi ACK nền đang ghi");
+            await ReadHandshakeAndInitialFrameAsync(second, "agent-lifecycle");
+
+            await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            Volatile.Write(ref blockCompletionAck, 0);
+            release.TrySetResult();
+
+            // Phiên mới phải còn sống sau khi ACK cũ bị huỷ.
+            await second.SendJsonAsync(PacketType.CmdLockInput,
+                new LockInputPayload { CommandId = "new-after-bg-ack", Locked = true }, AgentWait);
+            await ReadUntilAsync(
+                second,
+                p => p.Type == PacketType.Ack
+                    && string.Equals(p.DeserializeJson<AckResponsePayload>()?.CommandId, "new-after-bg-ack", StringComparison.Ordinal),
+                "ACK trên phiên mới sau EOF phiên cũ",
+                AgentWait);
+            Assert.True(agent.IsConnected);
+            Assert.Equal(2, agent.ConnectionAttemptsForTest);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await StopAgentAsync(agent, stop, run);
+        }
+    }
+
+    [Fact]
+    public async Task Stop_WhileAckWaitingForWriteLock_CancelsBeforeSendDeadline()
+    {
+        await using var server = new FakeServer();
+        using var stop = new CancellationTokenSource();
+        TcpClientAgent agent = CreateAgent(server.Port, sendTimeoutMs: 30_000);
+        Task run = agent.RunAsync(stop.Token);
+        ServerPeer peer = await server.AcceptAsync(AgentWait, "Agent connect");
+        try
+        {
+            await ReadHandshakeAndInitialFrameAsync(peer, "agent-lifecycle");
+
+            SemaphoreSlim? writeLock = null;
+            await WaitUntilAsync(
+                () => (writeLock = agent.ActiveWriteLockForTest) is not null,
+                "chưa có write lock phiên",
+                AgentWait);
+
+            // Giữ lock để ACK nền đi vào nhánh chờ lock, chưa vào vùng ghi.
+            await writeLock!.WaitAsync(AgentWait);
+            try
+            {
+                await peer.SendJsonAsync(PacketType.CmdLockInput,
+                    new LockInputPayload { CommandId = "ack-wait-lock", Locked = true }, AgentWait);
+                await Task.Delay(150);
+
+                stop.Cancel();
+
+                // Nếu token phiên không được liên kết, ACK sẽ chờ hết 30s vì lock chưa nhả.
+                await run.WaitAsync(TimeSpan.FromSeconds(1));
+            }
+            finally
+            {
+                writeLock.Release();
+            }
+
+            Assert.False(agent.CaptureLoopRunningForTest);
+            Assert.False(agent.HasActiveConnectionForTest);
+            Assert.Equal(0, agent.LiveSessionTaskCountForTest);
+        }
+        finally
+        {
+            stop.Cancel();
+            await run.WaitAsync(AgentWait);
+            peer.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task AllWritePaths_HandshakeInitialFramePongAckAndNormalFrame_ReachServer()
     {
         await using var server = new FakeServer();
