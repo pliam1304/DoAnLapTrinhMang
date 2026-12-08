@@ -277,3 +277,7 @@ P2c2 nghiệm thu tại `d24f86e`, độc lập 133/133 pass. OC-05 thêm watchd
 Test: `TcpClientAgentWatchdogTests` 10 case (Agent thật + fake framed server loopback + simulated). Full suite **143/143 pass** (`oc-05-final-after-restore.trx`). Mutation: bỏ watchdog-abort đỏ case silent-inbound; reset-on-connect bị bắt bởi case repeated silent reconnect (fail). Hiệu chỉnh OC-04R log: case EOF-lock waiter không phải bằng chứng cancellation khi mutation xanh.
 
 Giới hạn: không retry ACK/lệnh/replay/backoff/TLS/UI/OS thật/Windows/LAN/30 máy/benchmark. Khi fail-safe < liveness timeout, unlock xảy ra đúng hạn nhưng abort phiên im có thể trễ hơn tới liveness timeout.
+
+## Codex review OC-05 / giao OC-05R (08/12/2026)
+
+143/143 test cũ pass độc lập tại `a8deb56`. Regression mới cho thấy LOCK ID rỗng vẫn đổi policy fail-safe 1 → 300 giây dù bị từ chối. Đọc code còn thấy timestamp global có thể abort phiên reconnect trước PING đầu. **P2c3 chưa nghiệm thu**; sửa theo `nguyen-log/04-kiem-thu/2026-12-08-review-oc-05.md`, giữ regression đang dirty. Không chuyển phase trước review.
