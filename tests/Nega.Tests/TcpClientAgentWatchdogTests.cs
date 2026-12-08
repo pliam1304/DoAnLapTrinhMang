@@ -14,6 +14,194 @@ public sealed class TcpClientAgentWatchdogTests
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(6);
 
     [Fact]
+    public async Task InvalidLockId_DoesNotChangeFailSafePolicy()
+    {
+        await using var server = new FakeServer();
+        using var stop = new CancellationTokenSource();
+        var agent = CreateAgent(server.Port, inboundLivenessTimeoutMs: 5000, failSafeUnlockSeconds: 1);
+        Task run = agent.RunAsync(stop.Token);
+        try
+        {
+            var peer = await server.AcceptAsync(Wait, "connect");
+            await ReadHandshakeAndInitialFrameAsync(peer, "agent-watchdog");
+            await peer.SendJsonAsync(PacketType.CmdLockInput,
+                new LockInputPayload { CommandId = "valid-review", Locked = true, FailSafeUnlockSeconds = 1 }, Wait);
+            await ReadUntilAsync(peer, p => IsAck(p, "valid-review", "LOCK"), "valid ACK", Wait);
+            await peer.SendJsonAsync(PacketType.CmdLockInput,
+                new LockInputPayload { CommandId = "", Locked = true, FailSafeUnlockSeconds = 300 }, Wait);
+            await ReadUntilAsync(peer, p => IsAck(p, "", "LOCK"), "rejection ACK", Wait);
+            Assert.Equal(1, agent.EffectiveFailSafeUnlockSecondsForTest);
+        }
+        finally { await StopAgentAsync(agent, stop, run); }
+    }
+
+    // ---- OC-05R: rejected command không trì hoãn unlock thật, và không đổi policy ----
+
+    [Fact]
+    public async Task RejectedLockDuringWatingPhase_DoesNotDelayRealFailSafeUnlock()
+    {
+        await using var server = new FakeServer();
+        using var stop = new CancellationTokenSource();
+        // Liveness lớn hơn fail-safe: phiên còn sống để gửi được các lệnh bị từ chối.
+        var agent = CreateAgent(server.Port, inboundLivenessTimeoutMs: 5000, failSafeUnlockSeconds: 1);
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+        Task run = agent.RunAsync(stop.Token);
+        try
+        {
+            ServerPeer peer = await server.AcceptAsync(Wait, "kết nối");
+            await ReadHandshakeAndInitialFrameAsync(peer, "agent-watchdog");
+            await peer.SendJsonAsync(PacketType.CmdLockInput,
+                new LockInputPayload { CommandId = "lock-reject-clock", Locked = true, FailSafeUnlockSeconds = 1 }, Wait);
+            await ReadUntilAsync(peer, p => IsAck(p, "lock-reject-clock", "LOCK"), "ACK LOCK", Wait);
+            Assert.True(agent.ControlExecutor.IsLocked);
+
+            // Trong lúc chờ fail-safe, spam lệnh bị từ chối: ID rỗng và cùng ID khác nội dung.
+            // Nếu chúng gia hạn đồng hồ fail-safe, unlock sẽ bị đẩy lùi vô ích.
+            for (int i = 0; i < 3; i++)
+            {
+                await peer.SendJsonAsync(PacketType.CmdLockInput,
+                    new LockInputPayload { CommandId = "", Locked = true, FailSafeUnlockSeconds = 300 }, Wait);
+                await peer.SendJsonAsync(PacketType.CmdLockInput,
+                    new LockInputPayload { CommandId = "lock-reject-clock", Locked = false, FailSafeUnlockSeconds = 300 }, Wait);
+                await Task.Delay(120);
+            }
+
+            await WaitUntilAsync(() => !agent.ControlExecutor.IsLocked, "fail-safe unlock thật dù có lệnh bị từ chối", TimeSpan.FromSeconds(3));
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(4),
+                $"Unlock phải xảy ra gần hạn 1 s, không bị lệnh bị từ chối kéo dài (thực tế {stopwatch.Elapsed.TotalSeconds:F2}s).");
+            Assert.Equal(1, agent.EffectiveFailSafeUnlockSecondsForTest);
+        }
+        finally { await StopAgentAsync(agent, stop, run); }
+    }
+
+    [Fact]
+    public async Task RejectedDuplicateConflict_DoesNotApplyRejectedPayload()
+    {
+        await using var server = new FakeServer();
+        using var stop = new CancellationTokenSource();
+        var agent = CreateAgent(server.Port, inboundLivenessTimeoutMs: 5000, failSafeUnlockSeconds: 30);
+
+        Task run = agent.RunAsync(stop.Token);
+        try
+        {
+            ServerPeer peer = await server.AcceptAsync(Wait, "kết nối");
+            await ReadHandshakeAndInitialFrameAsync(peer, "agent-watchdog");
+            await peer.SendJsonAsync(PacketType.CmdLockInput,
+                new LockInputPayload { CommandId = "lock-conflict", Locked = true, FailSafeUnlockSeconds = 30 }, Wait);
+            await ReadUntilAsync(peer, p => IsAck(p, "lock-conflict", "LOCK"), "ACK LOCK", Wait);
+
+            // Cùng ID nhưng nội dung khác (UNLOCK, policy 300): bị từ chối, không được mở khóa hay đổi policy.
+            await peer.SendJsonAsync(PacketType.CmdLockInput,
+                new LockInputPayload { CommandId = "lock-conflict", Locked = false, FailSafeUnlockSeconds = 300 }, Wait);
+            await ReadUntilAsync(peer,
+                p => IsFailureAck(p) && p.DeserializeJson<AckResponsePayload>()?.CommandId == "lock-conflict",
+                "ACK từ chối conflict",
+                Wait);
+
+            Assert.True(agent.ControlExecutor.IsLocked);
+            Assert.Equal(30, agent.EffectiveFailSafeUnlockSecondsForTest);
+        }
+        finally { await StopAgentAsync(agent, stop, run); }
+    }
+
+    [Fact]
+    public async Task DuplicateLockAfterFailSafeUnlock_KeepsUnlockedAndDoesNotChangePolicy()
+    {
+        await using var server = new FakeServer();
+        using var stop = new CancellationTokenSource();
+        var agent = CreateAgent(server.Port, inboundLivenessTimeoutMs: 5000, failSafeUnlockSeconds: 1);
+
+        Task run = agent.RunAsync(stop.Token);
+        try
+        {
+            ServerPeer peer = await server.AcceptAsync(Wait, "kết nối");
+            await ReadHandshakeAndInitialFrameAsync(peer, "agent-watchdog");
+            await peer.SendJsonAsync(PacketType.CmdLockInput,
+                new LockInputPayload { CommandId = "lock-dup-policy", Locked = true, FailSafeUnlockSeconds = 1 }, Wait);
+            await ReadUntilAsync(peer, p => IsAck(p, "lock-dup-policy", "LOCK"), "ACK LOCK", Wait);
+            await WaitUntilAsync(() => !agent.ControlExecutor.IsLocked, "fail-safe unlock", TimeSpan.FromSeconds(3));
+
+            // Duplicate đúng nội dung nhưng khác policy: không relock và không ghi đè policy 1 s.
+            await peer.SendJsonAsync(PacketType.CmdLockInput,
+                new LockInputPayload { CommandId = "lock-dup-policy", Locked = true, FailSafeUnlockSeconds = 300 }, Wait);
+            await Task.Delay(300);
+
+            Assert.False(agent.ControlExecutor.IsLocked);
+            Assert.Equal(1, agent.EffectiveFailSafeUnlockSecondsForTest);
+        }
+        finally { await StopAgentAsync(agent, stop, run); }
+    }
+
+    // ---- OC-05R: tách đồng hồ fail-safe (xuyên reconnect) khỏi grace inbound đầu của từng phiên ----
+
+    /// <summary>
+    /// Finding #2 của review OC-05: khi mốc inbound của Agent đã cũ (đúng tình huống Agent được tạo/khởi
+    /// động từ lâu rồi mới có Server, hoặc vừa qua một lần timeout), phiên MỚI vẫn phải có grace riêng tính
+    /// từ lúc phiên được kích hoạt. Nếu watchdog dùng đồng hồ global để abort thì phiên bị đóng ngay tick
+    /// 250 ms — trước PING đầu của Server — và Agent rơi vào vòng connect/abort vô hạn.
+    /// Ở đây không cần seam: chỉ cần tạo Agent trước rồi chờ, mốc khởi tạo đã cũ thật.
+    /// </summary>
+    [Fact]
+    public async Task StaleAgentClock_NewSessionStillGetsItsOwnInboundGrace()
+    {
+        await using var server = new FakeServer();
+        using var stop = new CancellationTokenSource();
+        // Liveness 1200 ms -> grace phiên mới = 2.4 s; Agent được tạo sớm hơn ~4 s nên cả mốc
+        // _lastInboundTicks lẫn _activeSessionActivatedTicks đều đã cũ hơn grace ngay khi Run.
+        var agent = CreateAgent(server.Port, inboundLivenessTimeoutMs: 1200, failSafeUnlockSeconds: 30);
+        await Task.Delay(TimeSpan.FromSeconds(4));
+
+        Task run = agent.RunAsync(stop.Token);
+        try
+        {
+            ServerPeer peer = await server.AcceptAsync(Wait, "kết nối");
+            await ReadHandshakeAndInitialFrameAsync(peer, "agent-watchdog");
+
+            // Quan sát gần trọn grace (2 s < 2.4 s): phiên phải còn sống, không có reconnect nào.
+            // Với đồng hồ global (đã 4 s > liveness 1.2 s), phiên bị abort ngay tick đầu -> test đỏ.
+            await WaitNoNewConnectionAsync(server, TimeSpan.FromSeconds(2), "phiên mới bị abort trước grace của chính nó");
+            Assert.True(agent.IsConnected);
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stop, run);
+        }
+    }
+
+    /// <summary>
+    /// Bổ trợ cho regression: lệnh bị từ chối KHÔNG được làm mới mốc inbound của phiên, nên cũng không
+    /// được kéo dài grace inbound đầu. Một LOCK ID rỗng đến sớm không được biến phiên thành "đã có inbound"
+    /// và cũng không được đổi policy fail-safe.
+    /// </summary>
+    [Fact]
+    public async Task RejectedInbound_DoesNotCountAsSessionInbound()
+    {
+        await using var server = new FakeServer();
+        using var stop = new CancellationTokenSource();
+        var agent = CreateAgent(server.Port, inboundLivenessTimeoutMs: 5000, failSafeUnlockSeconds: 30);
+
+        Task run = agent.RunAsync(stop.Token);
+        try
+        {
+            ServerPeer peer = await server.AcceptAsync(Wait, "kết nối");
+            await ReadHandshakeAndInitialFrameAsync(peer, "agent-watchdog");
+
+            await peer.SendJsonAsync(PacketType.CmdLockInput,
+                new LockInputPayload { CommandId = "", Locked = true, FailSafeUnlockSeconds = 300 }, Wait);
+            await ReadUntilAsync(peer, p => IsFailureAck(p), "ACK từ chối ID rỗng", Wait);
+
+            // Không có inbound hợp lệ nào -> policy giữ nguyên mặc định, Agent vẫn đang mở khóa.
+            Assert.Equal(ProtocolConstants.FailSafeAutoUnlockSeconds, agent.EffectiveFailSafeUnlockSecondsForTest);
+            Assert.False(agent.ControlExecutor.IsLocked);
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stop, run);
+        }
+    }
+
+    [Fact]
     public async Task ServerAcceptsFramesButSilentInbound_AbortSessionAndFailSafeUnlocks()
     {
         await using var server = new FakeServer();
@@ -327,10 +515,23 @@ public sealed class TcpClientAgentWatchdogTests
 
     private static TcpClientAgent CreateAgent(int port, int inboundLivenessTimeoutMs = ProtocolConstants.TcpInboundLivenessTimeoutMs, int failSafeUnlockSeconds = ProtocolConstants.FailSafeAutoUnlockSeconds)
     {
+        // failSafeUnlockSeconds chỉ là tài liệu ý định: policy thật do payload LOCK đặt (clamp 1..300),
+        // nên test phải gửi LOCK để thiết lập. Không có đường reflection để seed policy.
+        _ = failSafeUnlockSeconds;
         var agent = new TcpClientAgent("agent-watchdog", "PC-WATCHDOG", "Windows 11", "127.0.0.1", true, 0,
             sendTimeoutMs: 2000, inboundLivenessTimeoutMs: inboundLivenessTimeoutMs);
-        // Áp policy fail-safe mặc định qua field ban đầu; test sẽ gửi lệnh LOCK để set.
-        // Set baseline bằng reflection-free path: gửi command trong test.
+        agent.UpdateDiscoveredServer("127.0.0.1", port);
+        return agent;
+    }
+
+    /// <summary>
+    /// Biến thể cho integration với server thật: cùng thân Agent nhưng hạn gửi ngắn để khớp PING nhanh,
+    /// và Agent có thể được tạo trước <c>RunAsync</c> để thử đồng hồ khởi tạo.
+    /// </summary>
+    private static TcpClientAgent CreateAgent(int port, int inboundLivenessTimeoutMs, int sendTimeoutMs, int themeSeed = 0)
+    {
+        var agent = new TcpClientAgent("agent-watchdog", "PC-WATCHDOG", "Windows 11", "127.0.0.1", true, themeSeed,
+            sendTimeoutMs: sendTimeoutMs, inboundLivenessTimeoutMs: inboundLivenessTimeoutMs);
         agent.UpdateDiscoveredServer("127.0.0.1", port);
         return agent;
     }
@@ -341,6 +542,11 @@ public sealed class TcpClientAgentWatchdogTests
         AckResponsePayload? ack = p.DeserializeJson<AckResponsePayload>();
         return string.Equals(ack?.CommandId, commandId, StringComparison.Ordinal)
             && string.Equals(ack?.CommandType, commandType, StringComparison.Ordinal);
+    }
+
+    private static bool IsFailureAck(PacketEnvelope p)
+    {
+        return p.Type == PacketType.Ack && p.DeserializeJson<AckResponsePayload>()?.Success == false;
     }
 
     // ---- local helpers copied minimal from lifecycle tests ----
@@ -373,10 +579,18 @@ public sealed class TcpClientAgentWatchdogTests
     private static async Task WaitUntilAsync(Func<bool> condition, string because, TimeSpan timeout)
     {
         using var cts = new CancellationTokenSource(timeout);
-        while (!condition())
+        try
         {
-            if (cts.IsCancellationRequested) throw new TimeoutException($"Hết giờ chờ {because}");
-            await Task.Delay(30, cts.Token);
+            while (!condition())
+            {
+                if (cts.IsCancellationRequested) throw new TimeoutException($"Hết giờ chờ {because}");
+                await Task.Delay(30, cts.Token);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Task.Delay ném trước khi kịp hỏi lại điều kiện: vẫn phải báo là hết giờ chờ gì.
+            throw new TimeoutException($"Hết giờ chờ {because}");
         }
     }
 
@@ -388,6 +602,25 @@ public sealed class TcpClientAgentWatchdogTests
         Assert.False(agent.WatchdogLoopRunningForTest);
         Assert.False(agent.HasActiveConnectionForTest);
         Assert.Equal(0, agent.LiveSessionTaskCountForTest);
+    }
+
+    /// <summary>
+    /// Chờ trong <paramref name="window"/> và KHÔNG được thấy kết nối mới nào. Dùng để chứng minh
+    /// một phiên vẫn sống (không bị watchdog abort) trong khoảng thời gian quan sát.
+    /// </summary>
+    private static async Task WaitNoNewConnectionAsync(FakeServer server, TimeSpan window, string because)
+    {
+        using var cts = new CancellationTokenSource(window);
+        try
+        {
+            ServerPeer unexpected = await server.AcceptAsync(window, "kết nối ngoài dự kiến");
+            unexpected.Dispose();
+            throw new InvalidOperationException($"Kết nối ngoài dự kiến: {because}");
+        }
+        catch (TimeoutException)
+        {
+            // Đúng như mong đợi: không có kết nối mới trong suốt cửa sổ quan sát.
+        }
     }
 
     private sealed class FakeServer : IAsyncDisposable

@@ -133,11 +133,23 @@ public sealed class RemoteControlExecutor
         CapacityFull
     }
 
+    public enum CommandDisposition
+    {
+        /// <summary>Lệnh mới được chấp nhận và đã áp dụng (trạng thái/popup/countdown mới).</summary>
+        Applied,
+
+        /// <summary>Duplicate hợp lệ cùng ID+nội dung: inbound hợp lệ nhưng không áp lại trạng thái.</summary>
+        Duplicate,
+
+        /// <summary>ID rỗng, cùng ID khác nội dung, hoặc sổ đầy: không thực thi gì.</summary>
+        Rejected
+    }
+
     /// <summary>
     /// Thực thi lệnh Khóa hoặc Mở khóa chuột &amp; bàn phím (0x03 CMD_LOCK_INPUT).
     /// Cùng một CommandId đi kèm nội dung khác bị từ chối; duplicate cùng nội dung không đổi trạng thái.
     /// </summary>
-    public async Task ExecuteLockCommandAsync(LockInputPayload cmd)
+    public async Task<CommandDisposition> ExecuteLockCommandAsync(LockInputPayload cmd)
     {
         string actionName = cmd.Locked ? "LOCK" : "UNLOCK";
         if (string.IsNullOrWhiteSpace(cmd.CommandId))
@@ -145,7 +157,7 @@ public sealed class RemoteControlExecutor
             // ID explicit-invalid không được thực thi ngoài sổ: không có khóa thì không thể chống lặp,
             // và tự sinh ID sẽ che mất payload lỗi của phía phát.
             await SendInvalidIdAsync(cmd.CommandId, actionName, "Lệnh khóa/mở khóa").ConfigureAwait(false);
-            return;
+            return CommandDisposition.Rejected;
         }
 
         var key = new CommandKey(CommandFamily.Lock, cmd.CommandId);
@@ -157,14 +169,14 @@ public sealed class RemoteControlExecutor
                     cmd.CommandId,
                     actionName,
                     $"CommandId '{cmd.CommandId}' đã được dùng cho nội dung khác; không thực thi payload mới.").ConfigureAwait(false);
-                return;
+                return CommandDisposition.Rejected;
 
             case DedupDecision.CapacityFull:
                 await SendRejectionAsync(
                     cmd.CommandId,
                     actionName,
                     "Sổ chống lặp đã đầy; không thực thi lệnh mới để giữ đúng cửa sổ chống lặp.").ConfigureAwait(false);
-                return;
+                return CommandDisposition.Rejected;
 
             case DedupDecision.Execute:
                 try
@@ -177,11 +189,11 @@ public sealed class RemoteControlExecutor
                 }
 
                 await SendAckSafeAsync(BuildLockAck(cmd, actionName)).ConfigureAwait(false);
-                return;
+                return CommandDisposition.Applied;
 
             default:
-                // Duplicate đang chạy hoặc đã hoàn tất: không áp lại trạng thái cũ, không gửi ACK bịa.
-                return;
+                // Duplicate hợp lệ (cùng ID+nội dung): không áp lại trạng thái/policy, nhưng là inbound hợp lệ.
+                return CommandDisposition.Duplicate;
         }
     }
 
@@ -211,13 +223,14 @@ public sealed class RemoteControlExecutor
     /// <summary>
     /// Thực thi lệnh Gửi thông báo khẩn cấp (0x05 CMD_ALERT) trên luồng bất đồng bộ (Non-blocking).
     /// Duplicate cùng AlertId/nội dung không tạo thêm popup hay task đọc; cùng ID khác nội dung bị từ chối.
+    /// Trả về <see cref="CommandDisposition"/> để caller chỉ gia hạn liveness/fail-safe cho inbound hợp lệ.
     /// </summary>
-    public void ExecuteEmergencyAlert(EmergencyAlertPayload alert)
+    public CommandDisposition ExecuteEmergencyAlert(EmergencyAlertPayload alert)
     {
         if (string.IsNullOrWhiteSpace(alert.AlertId))
         {
             _ = SendInvalidIdAsync(alert.AlertId, "ALERT_READ", "Lệnh alert");
-            return;
+            return CommandDisposition.Rejected;
         }
 
         var key = new CommandKey(CommandFamily.Alert, alert.AlertId);
@@ -226,25 +239,25 @@ public sealed class RemoteControlExecutor
         {
             case DedupDecision.Execute:
                 StartAlert(alert, key, record);
-                return;
+                return CommandDisposition.Applied;
 
             case DedupDecision.Conflict:
                 _ = SendRejectionAsync(
                     alert.AlertId,
                     "ALERT_READ",
                     $"AlertId '{alert.AlertId}' đã được dùng cho nội dung khác; không mở popup mới.");
-                return;
+                return CommandDisposition.Rejected;
 
             case DedupDecision.CapacityFull:
                 _ = SendRejectionAsync(
                     alert.AlertId,
                     "ALERT_READ",
                     "Sổ chống lặp đã đầy; không mở popup mới để giữ đúng cửa sổ chống lặp.");
-                return;
+                return CommandDisposition.Rejected;
 
             default:
                 // Duplicate đang chạy hoặc đã hoàn tất: không tạo task/popup thứ hai.
-                return;
+                return CommandDisposition.Duplicate;
         }
     }
 
@@ -311,7 +324,7 @@ public sealed class RemoteControlExecutor
     /// Thực thi lệnh Tắt máy từ xa hoặc Hủy lệnh tắt máy (0x04 CMD_SHUTDOWN).
     /// Duplicate cùng CommandId/nội dung không khởi động lại countdown; cùng ID khác nội dung bị chặn.
     /// </summary>
-    public async Task ExecuteShutdownCommandAsync(ShutdownCommandPayload cmd)
+    public async Task<CommandDisposition> ExecuteShutdownCommandAsync(ShutdownCommandPayload cmd)
     {
         bool isCancel = string.Equals(cmd.Action, "cancel", StringComparison.OrdinalIgnoreCase);
         string commandType = isCancel ? "CANCEL_SHUTDOWN" : "SHUTDOWN";
@@ -319,7 +332,7 @@ public sealed class RemoteControlExecutor
         if (string.IsNullOrWhiteSpace(cmd.CommandId))
         {
             await SendInvalidIdAsync(cmd.CommandId, commandType, "Lệnh shutdown/cancel").ConfigureAwait(false);
-            return;
+            return CommandDisposition.Rejected;
         }
 
         var key = new CommandKey(CommandFamily.Shutdown, cmd.CommandId);
@@ -331,14 +344,14 @@ public sealed class RemoteControlExecutor
                     cmd.CommandId,
                     commandType,
                     $"CommandId '{cmd.CommandId}' đã được dùng cho nội dung khác; không thực thi payload mới.").ConfigureAwait(false);
-                return;
+                return CommandDisposition.Rejected;
 
             case DedupDecision.CapacityFull:
                 await SendRejectionAsync(
                     cmd.CommandId,
                     commandType,
                     "Sổ chống lặp đã đầy; không thực thi lệnh mới để giữ đúng cửa sổ chống lặp.").ConfigureAwait(false);
-                return;
+                return CommandDisposition.Rejected;
 
             case DedupDecision.Execute:
                 if (isCancel)
@@ -356,11 +369,11 @@ public sealed class RemoteControlExecutor
                 {
                     await StartShutdownAsync(cmd, key, record!).ConfigureAwait(false);
                 }
-                return;
+                return CommandDisposition.Applied;
 
             default:
-                // Duplicate đang chạy hoặc đã hoàn tất: không đổi countdown, không gửi ACK bịa.
-                return;
+                // Duplicate hợp lệ: không đổi countdown, không gửi ACK bịa.
+                return CommandDisposition.Duplicate;
         }
     }
 

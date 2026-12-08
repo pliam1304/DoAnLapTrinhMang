@@ -29,6 +29,7 @@ public sealed class TcpClientAgent
     private readonly bool _isSimulated;
     private readonly int _sendTimeoutMs;
     private readonly int _inboundLivenessTimeoutMs;
+    private readonly int _sessionInboundGraceMs;
     private readonly ScreenCaptureService _captureService;
     private readonly RemoteControlExecutor _controlExecutor;
     private readonly LatestFrameSlot _frameSlot = new();
@@ -47,9 +48,13 @@ public sealed class TcpClientAgent
     private int _liveSessionTasks;
     private int _captureLoopRunning;
 
-    // OC-05: liveness đo bằng đồng hồ đơn điệu từ inbound hợp lệ cuối cùng.
-    // Không reset khi TCP connect/handshake/ghi JPEG thành công.
+    // OC-05R: hai đồng hồ tách biệt.
+    // - _lastInboundTicks: mốc inbound hợp lệ cuối của toàn Agent -> chỉ dùng cho fail-safe, không reset reconnect.
+    // - _activeSessionActivatedTicks/_activeSessionHasInbound: trạng thái của phiên active -> dùng cho grace
+    //   inbound đầu và liveness-abort. Phiên mới luôn bắt đầu lại từ mốc kích hoạt của chính nó.
     private long _lastInboundTicks = Stopwatch.GetTimestamp();
+    private long _activeSessionActivatedTicks = Stopwatch.GetTimestamp();
+    private int _activeSessionHasInbound;
     private int _failSafeUnlockSeconds = ProtocolConstants.FailSafeAutoUnlockSeconds;
     private int _watchdogLoopRunning;
 
@@ -94,6 +99,12 @@ public sealed class TcpClientAgent
         _isSimulated = isSimulated;
         _sendTimeoutMs = sendTimeoutMs;
         _inboundLivenessTimeoutMs = inboundLivenessTimeoutMs;
+        // Grace inbound đầu của một phiên = hạn liveness + biên độ cho chu kỳ PING của Server
+        // (mặc định 15 s + 15 s = 30 s > interval 5 s + send budget 2 s + pong timeout 5 s).
+        // Clamp để không tràn int cũng như không kéo dài vô hạn.
+        _sessionInboundGraceMs = inboundLivenessTimeoutMs > int.MaxValue - inboundLivenessTimeoutMs
+            ? int.MaxValue
+            : inboundLivenessTimeoutMs * 2;
         _captureService = new ScreenCaptureService(hostname, ipAddress, isSimulated, themeSeed);
         _controlExecutor = new RemoteControlExecutor(clientId, hostname, isSimulated, SendAckAsync);
     }
@@ -252,9 +263,11 @@ public sealed class TcpClientAgent
             // Frame còn trong slot thuộc phiên trước; capture chỉ chạy khi _isConnected nên frame
             // publish sau đây thuộc phiên mới.
             _frameSlot.Clear();
+            Volatile.Write(ref _activeSessionActivatedTicks, Stopwatch.GetTimestamp());
+            Volatile.Write(ref _activeSessionHasInbound, 0);
             _isConnected = true;
-            // Không đánh dấu liveness ở đây: connect/handshake/ghi frame thành công không phải
-            // bằng chứng Server còn đáp ứng inbound. Chỉ gói inbound hợp lệ mới gia hạn.
+            // Không đánh dấu liveness/fail-safe ở đây: connect/handshake/ghi frame thành công không phải
+            // bằng chứng Server còn đáp ứng inbound. Chỉ gói inbound hợp lệ mới gia hạn fail-safe.
 
             // 2. Chạy song song luồng Gửi JPEG Frame và luồng Nhận Lệnh Điều khiển
             Interlocked.Increment(ref _liveSessionTasks);
@@ -448,7 +461,6 @@ public sealed class TcpClientAgent
                 break; // Server đóng kết nối
             }
 
-            bool validInbound = false;
             // Mọi ACK phát sinh từ gói này (kể cả task nền alert/shutdown) gắn với phiên nguồn.
             TcpConnection? previousAckConnection = _ackConnection.Value;
             _ackConnection.Value = connection;
@@ -461,10 +473,16 @@ public sealed class TcpClientAgent
                         var cmd = packet.DeserializeJson<LockInputPayload>();
                         if (cmd is not null)
                         {
-                            validInbound = true;
-                            MarkInboundLiveness(connection);
-                            ApplyLockPolicy(cmd.FailSafeUnlockSeconds);
-                            await _controlExecutor.ExecuteLockCommandAsync(cmd).ConfigureAwait(false);
+                            RemoteControlExecutor.CommandDisposition disposition =
+                                await _controlExecutor.ExecuteLockCommandAsync(cmd).ConfigureAwait(false);
+                            // Policy fail-safe chỉ đổi khi executor thực sự chấp nhận LOCK mới.
+                            if (disposition == RemoteControlExecutor.CommandDisposition.Applied)
+                            {
+                                ApplyLockPolicy(cmd.FailSafeUnlockSeconds);
+                            }
+
+                            // Rejected (ID rỗng/conflict/sổ đầy) không phải bằng chứng Server đang phục vụ.
+                            MarkInboundLiveness(connection, disposition);
                         }
                         break;
                     }
@@ -474,9 +492,9 @@ public sealed class TcpClientAgent
                         var alert = packet.DeserializeJson<EmergencyAlertPayload>();
                         if (alert is not null)
                         {
-                            validInbound = true;
-                            MarkInboundLiveness(connection);
-                            _controlExecutor.ExecuteEmergencyAlert(alert);
+                            RemoteControlExecutor.CommandDisposition disposition =
+                                _controlExecutor.ExecuteEmergencyAlert(alert);
+                            MarkInboundLiveness(connection, disposition);
                         }
                         break;
                     }
@@ -486,9 +504,9 @@ public sealed class TcpClientAgent
                         var shutdown = packet.DeserializeJson<ShutdownCommandPayload>();
                         if (shutdown is not null)
                         {
-                            validInbound = true;
-                            MarkInboundLiveness(connection);
-                            await _controlExecutor.ExecuteShutdownCommandAsync(shutdown).ConfigureAwait(false);
+                            RemoteControlExecutor.CommandDisposition disposition =
+                                await _controlExecutor.ExecuteShutdownCommandAsync(shutdown).ConfigureAwait(false);
+                            MarkInboundLiveness(connection, disposition);
                         }
                         break;
                     }
@@ -498,9 +516,9 @@ public sealed class TcpClientAgent
                         var cfg = packet.DeserializeJson<StreamConfigPayload>();
                         if (cfg is not null)
                         {
-                            validInbound = true;
-                            MarkInboundLiveness(connection);
+                            // Không có sổ chống lặp cho cấu hình: payload parse được là inbound hợp lệ.
                             _streamConfig = cfg;
+                            MarkInboundLiveness(connection, RemoteControlExecutor.CommandDisposition.Applied);
                         }
                         break;
                     }
@@ -510,8 +528,7 @@ public sealed class TcpClientAgent
                         var ping = packet.DeserializeJson<PingPongPayload>();
                         if (ping is { IsPong: false })
                         {
-                            validInbound = true;
-                            MarkInboundLiveness(connection);
+                            MarkInboundLiveness(connection, RemoteControlExecutor.CommandDisposition.Applied);
                             var pong = PacketEnvelope.FromJson(PacketType.PingPong, new PingPongPayload
                             {
                                 IsPong = true,
@@ -530,9 +547,6 @@ public sealed class TcpClientAgent
             {
                 _ackConnection.Value = previousAckConnection;
             }
-
-            // validInbound đã mark ở nhánh xử lý; giữ biến để nhấn mạnh chỉ inbound hợp lệ mới gia hạn.
-            _ = validInbound;
         }
     }
 
@@ -555,15 +569,25 @@ public sealed class TcpClientAgent
         }
     }
 
-    private void MarkInboundLiveness(TcpConnection connection)
+    /// <summary>
+    /// Chỉ inbound đã được executor chấp nhận (kể cả duplicate hợp lệ) mới gia hạn liveness và mốc fail-safe.
+    /// Lệnh bị từ chối (ID rỗng, cùng ID khác nội dung, sổ chống lặp đầy) không chứng minh Server đang phục vụ,
+    /// nên không được kéo dài đồng hồ. Chỉ phiên đang active mới được mark; callback/packet cũ không "cứu" phiên mới.
+    /// </summary>
+    private void MarkInboundLiveness(TcpConnection connection, RemoteControlExecutor.CommandDisposition disposition)
     {
-        // Chỉ phiên đang active mới được gia hạn. Callback/packet cũ không được "cứu" phiên mới.
+        if (disposition == RemoteControlExecutor.CommandDisposition.Rejected)
+        {
+            return;
+        }
+
         if (!ReferenceEquals(Volatile.Read(ref _activeConnection), connection) || connection.IsClosed)
         {
             return;
         }
 
         Volatile.Write(ref _lastInboundTicks, Stopwatch.GetTimestamp());
+        Volatile.Write(ref _activeSessionHasInbound, 1);
     }
 
     private void ApplyLockPolicy(int requestedSeconds)
@@ -584,25 +608,38 @@ public sealed class TcpClientAgent
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
             {
                 TcpConnection? connection = Volatile.Read(ref _activeConnection);
-                if (connection is null || connection.IsClosed)
-                {
-                    // Không có phiên active: vẫn có thể cần fail-safe unlock nếu đang locked.
-                }
 
-                long last = Volatile.Read(ref _lastInboundTicks);
-                double noInboundSeconds = Stopwatch.GetElapsedTime(last).TotalSeconds;
+                long lastInbound = Volatile.Read(ref _lastInboundTicks);
+                double noInboundSeconds = Stopwatch.GetElapsedTime(lastInbound).TotalSeconds;
                 int failSafeSeconds = Volatile.Read(ref _failSafeUnlockSeconds);
 
                 if (_controlExecutor.IsLocked && noInboundSeconds >= failSafeSeconds)
                 {
-                    // Fail-safe độc lập reconnect/connect/handshake: dù đang connect hay đã connect
-                    // nhưng im inbound, quá hạn vẫn phải mở khóa mô phỏng.
+                    // Fail-safe độc lập reconnect/connect/handshake: chỉ dùng mốc inbound hợp lệ cuối
+                    // của toàn Agent, không bao giờ reset ở connect/reconnect/phiên mới. Vì vậy lệnh bị
+                    // từ chối không trì hoãn unlock thật, và một phiên reconnect không có inbound cũng
+                    // không làm fail-safe chạy lại từ đầu.
                     _controlExecutor.TriggerFailSafeUnlockIfDisconnected();
                 }
 
-                // Liveness abort chỉ khi có phiên active; mốc tính từ inbound hợp lệ cuối.
-                // Không reset mốc khi connect/reconnect.
-                if (connection is not null && !connection.IsClosed && noInboundSeconds * 1000 >= _inboundLivenessTimeoutMs)
+                if (connection is null || connection.IsClosed)
+                {
+                    continue;
+                }
+
+                // Grace inbound đầu cho từng phiên: mốc kích hoạt phiên + hạn riêng của phiên.
+                // Đồng hồ fail-safe xuyên reconnect (_lastInboundTicks) không được dùng để abort phiên mới,
+                // vì sau một lần timeout nó đã quá hạn và phiên reconnect sẽ bị đóng trước PING đầu.
+                // Sau khi đã có inbound hợp lệ trên phiên này, quay về mốc inbound cuối.
+                long livenessBaseTicks = Volatile.Read(ref _activeSessionHasInbound) == 1
+                    ? lastInbound
+                    : Volatile.Read(ref _activeSessionActivatedTicks);
+                double noSessionInboundMs = Stopwatch.GetElapsedTime(livenessBaseTicks).TotalMilliseconds;
+                double sessionGraceMs = Volatile.Read(ref _activeSessionHasInbound) == 1
+                    ? _inboundLivenessTimeoutMs
+                    : _sessionInboundGraceMs;
+
+                if (noSessionInboundMs >= sessionGraceMs)
                 {
                     // Server im inbound quá hạn liveness: abort đúng phiên active để sender/receiver
                     // thoát và vòng reconnect dọn phiên rồi thử lại. Không tác động phiên đã thay.
