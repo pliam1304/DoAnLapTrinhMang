@@ -1,0 +1,694 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Threading.Channels;
+using Nega.Agent.TcpClient;
+using Nega.Common.Models;
+using Nega.Common.Protocol;
+using static Nega.Tests.TcpTestHarness;
+
+namespace Nega.Tests;
+
+/// <summary>
+/// OC-04 / P2c2: vòng đời kết nối TCP phía Agent. Test chạy đúng <see cref="TcpClientAgent"/> trên
+/// loopback với capture giả lập; server giả chỉ nói đúng <see cref="PacketFramer"/>. Seam
+/// <see cref="TcpClientAgent.WriteOverride"/> thay bước ghi khi đang giữ write lock của phiên để
+/// kiểm chứng deadline/ghi dở mà không cần capture desktop thật.
+/// </summary>
+public sealed class TcpClientAgentLifecycleTests
+{
+    private static readonly TimeSpan AgentWait = TimeSpan.FromSeconds(6);
+
+    [Fact]
+    public async Task AllWritePaths_HandshakeInitialFramePongAckAndNormalFrame_ReachServer()
+    {
+        await using var server = new FakeServer();
+        using var stopCts = new CancellationTokenSource();
+        TcpClientAgent agent = CreateAgent(server.Port);
+        Task runTask = agent.RunAsync(stopCts.Token);
+
+        try
+        {
+            ServerPeer peer = await server.AcceptAsync(AgentWait, "kết nối Agent đầu tiên");
+            await ReadHandshakeAndInitialFrameAsync(peer, "agent-lifecycle");
+
+            await peer.SendJsonAsync(
+                PacketType.PingPong,
+                new PingPongPayload { IsPong = false, SentAtUnixMs = 4_242 },
+                AgentWait);
+
+            PacketEnvelope pongPacket = await ReadUntilAsync(
+                peer,
+                p => p.Type == PacketType.PingPong && p.DeserializeJson<PingPongPayload>()?.IsPong == true,
+                "PONG của Agent",
+                AgentWait);
+            PingPongPayload pong = pongPacket.DeserializeJson<PingPongPayload>()!;
+            Assert.Equal(4_242, pong.SentAtUnixMs);
+
+            await peer.SendJsonAsync(
+                PacketType.CmdLockInput,
+                new LockInputPayload { CommandId = "path-ack", Locked = true },
+                AgentWait);
+
+            PacketEnvelope ackPacket = await ReadUntilAsync(
+                peer,
+                p => p.Type == PacketType.Ack
+                    && string.Equals(p.DeserializeJson<AckResponsePayload>()?.CommandId, "path-ack", StringComparison.Ordinal),
+                "ACK khóa máy",
+                AgentWait);
+            AckResponsePayload ack = ackPacket.DeserializeJson<AckResponsePayload>()!;
+            Assert.Equal("LOCK", ack.CommandType);
+            Assert.True(ack.Success);
+
+            await ReadUntilAsync(peer, p => p.Type == PacketType.ScreenFrame, "frame thường sau frame đầu", AgentWait);
+            Assert.True(agent.IsConnected);
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stopCts, runTask);
+        }
+    }
+
+    [Fact]
+    public async Task Eof_OneLoopEnds_CancelsAndAwaitsOtherLoopBeforeReconnect()
+    {
+        await using var server = new FakeServer();
+        using var stopCts = new CancellationTokenSource();
+        TcpClientAgent agent = CreateAgent(server.Port, sendTimeoutMs: 500);
+
+        int blockFrames = 0;
+        var frameEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFrame = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        agent.WriteOverride = async (stream, type, payload, ct) =>
+        {
+            if (type == PacketType.ScreenFrame && Volatile.Read(ref blockFrames) == 1)
+            {
+                frameEntered.TrySetResult();
+                await releaseFrame.Task; // cố ý không theo ct: mô phỏng write còn chạy
+                return;
+            }
+
+            await PacketFramer.WriteFrameAsync(stream, type, payload, ct);
+        };
+
+        Task runTask = agent.RunAsync(stopCts.Token);
+
+        try
+        {
+            ServerPeer first = await server.AcceptAsync(AgentWait, "kết nối đầu");
+            await ReadHandshakeAndInitialFrameAsync(first, "agent-lifecycle");
+            await WaitUntilAsync(
+                () => agent.LiveSessionTaskCountForTest == 2,
+                "sender/receiver chưa chạy",
+                AgentWait);
+
+            Volatile.Write(ref blockFrames, 1);
+            await frameEntered.Task.WaitAsync(AgentWait);
+
+            first.Close();
+
+            // Receiver kết thúc vì EOF, sender vẫn bị chặn. Reconnect chỉ được bắt đầu sau khi
+            // sender được await xong; nếu bỏ await, kết nối thứ hai sẽ xuất hiện sau delay 1,5 s.
+            ServerPeer? early = await server.TryAcceptAsync(TimeSpan.FromSeconds(1.8));
+            Assert.True(early is null, "Agent reconnect khi sender của phiên cũ còn chạy");
+            early?.Dispose();
+
+            Volatile.Write(ref blockFrames, 0);
+            releaseFrame.TrySetResult();
+
+            ServerPeer second = await server.AcceptAsync(AgentWait, "kết nối sau reconnect");
+            await ReadHandshakeAndInitialFrameAsync(second, "agent-lifecycle");
+            await WaitUntilAsync(
+                () => agent.LiveSessionTaskCountForTest == 2,
+                "sender/receiver của phiên mới chưa chạy",
+                AgentWait);
+
+            Assert.Equal(2, agent.ConnectionAttemptsForTest);
+            Assert.True(agent.IsConnected);
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stopCts, runTask);
+        }
+    }
+
+    [Fact]
+    public async Task SlowHandshakeWrite_TimesOut_AbortsSessionAndRetries()
+    {
+        await using var server = new FakeServer();
+        using var stopCts = new CancellationTokenSource();
+        TcpClientAgent agent = CreateAgent(server.Port, sendTimeoutMs: 80);
+
+        agent.WriteOverride = async (stream, type, payload, ct) =>
+        {
+            if (type == PacketType.Handshake)
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+                return;
+            }
+
+            await PacketFramer.WriteFrameAsync(stream, type, payload, ct);
+        };
+
+        Task runTask = agent.RunAsync(stopCts.Token);
+
+        try
+        {
+            ServerPeer first = await server.AcceptAsync(AgentWait, "kết nối đầu");
+            await WaitForEofAsync(first, "ghi handshake quá hạn không đóng phiên");
+
+            ServerPeer second = await server.AcceptAsync(AgentWait, "Agent không thử kết nối lại sau deadline");
+            second.Dispose();
+
+            Assert.True(
+                agent.ConnectionAttemptsForTest >= 2,
+                "Deadline ghi handshake không dẫn tới reconnect");
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stopCts, runTask);
+        }
+    }
+
+    [Fact]
+    public async Task Stop_WhileHandshakeWritePending_CleansSessionAndCaptureLoop()
+    {
+        await using var server = new FakeServer();
+        using var stopCts = new CancellationTokenSource();
+        TcpClientAgent agent = CreateAgent(server.Port, sendTimeoutMs: 5_000);
+
+        var handshakeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        agent.WriteOverride = async (stream, type, payload, ct) =>
+        {
+            if (type == PacketType.Handshake)
+            {
+                handshakeEntered.TrySetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+                return;
+            }
+
+            await PacketFramer.WriteFrameAsync(stream, type, payload, ct);
+        };
+
+        Task runTask = agent.RunAsync(stopCts.Token);
+        ServerPeer peer = await server.AcceptAsync(AgentWait, "kết nối đang handshake");
+        await handshakeEntered.Task.WaitAsync(AgentWait);
+
+        await StopAgentAsync(agent, stopCts, runTask);
+
+        Assert.False(agent.HasActiveConnectionForTest);
+        Assert.False(agent.CaptureLoopRunningForTest);
+        Assert.Equal(0, agent.LiveSessionTaskCountForTest);
+        await WaitForEofAsync(peer, "Stop không đóng socket đang handshake");
+    }
+
+    [Fact]
+    public async Task Stop_WhenNoServerAvailable_DoesNotHang()
+    {
+        int unusedPort = GetUnusedLoopbackPort();
+        using var stopCts = new CancellationTokenSource();
+        TcpClientAgent agent = CreateAgent(unusedPort);
+        Task runTask = agent.RunAsync(stopCts.Token);
+
+        await WaitUntilAsync(
+            () => agent.ConnectionAttemptsForTest >= 1,
+            "Agent chưa thử kết nối",
+            AgentWait);
+
+        // Dừng trong lúc connect thất bại/đang chờ reconnect; không có task phiên nào để await.
+        await StopAgentAsync(agent, stopCts, runTask);
+
+        Assert.False(agent.HasActiveConnectionForTest);
+        Assert.False(agent.CaptureLoopRunningForTest);
+        Assert.Equal(0, agent.LiveSessionTaskCountForTest);
+    }
+
+    [Fact]
+    public async Task PartialFrameWrite_AbortsOnlyThatSession_NewSessionFramingIsValid()
+    {
+        await using var server = new FakeServer();
+        using var stopCts = new CancellationTokenSource();
+        TcpClientAgent agent = CreateAgent(server.Port, sendTimeoutMs: 300);
+
+        int breakFrames = 0;
+        agent.WriteOverride = async (stream, type, payload, ct) =>
+        {
+            if (type == PacketType.ScreenFrame && Volatile.Read(ref breakFrames) == 1)
+            {
+                // Ghi dở 3 byte header rồi lỗi: framing của phiên này không còn dùng được.
+                await stream.WriteAsync(new byte[] { ProtocolConstants.MagicHigh, ProtocolConstants.MagicLow, (byte)type }, ct)
+                    ;
+                await stream.FlushAsync(ct);
+                throw new IOException("ghi frame dở trong test");
+            }
+
+            await PacketFramer.WriteFrameAsync(stream, type, payload, ct);
+        };
+
+        Task runTask = agent.RunAsync(stopCts.Token);
+
+        try
+        {
+            ServerPeer first = await server.AcceptAsync(AgentWait, "kết nối đầu");
+            await ReadHandshakeAndInitialFrameAsync(first, "agent-lifecycle");
+
+            Volatile.Write(ref breakFrames, 1);
+            await WaitForEofOrBrokenFrameAsync(first, "ghi frame dở không đóng phiên");
+            Volatile.Write(ref breakFrames, 0);
+
+            ServerPeer second = await server.AcceptAsync(AgentWait, "không reconnect sau ghi dở");
+            await ReadHandshakeAndInitialFrameAsync(second, "agent-lifecycle");
+            await WaitUntilAsync(
+                () => agent.LiveSessionTaskCountForTest == 2,
+                "phiên mới chưa chạy đủ hai vòng",
+                AgentWait);
+
+            Assert.Equal(2, agent.ConnectionAttemptsForTest);
+            Assert.True(agent.IsConnected);
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stopCts, runTask);
+        }
+    }
+
+    [Fact]
+    public async Task Pong_WhileWriteLockHeld_WaitsThenWritesWithinDeadline()
+    {
+        await using var server = new FakeServer();
+        using var stopCts = new CancellationTokenSource();
+        TcpClientAgent agent = CreateAgent(server.Port, sendTimeoutMs: 500);
+        Task runTask = agent.RunAsync(stopCts.Token);
+
+        try
+        {
+            ServerPeer peer = await server.AcceptAsync(AgentWait, "kết nối đầu");
+            await ReadHandshakeAndInitialFrameAsync(peer, "agent-lifecycle");
+
+            SemaphoreSlim? writeLock = null;
+            await WaitUntilAsync(
+                () => (writeLock = agent.ActiveWriteLockForTest) is not null,
+                "chưa có write lock của phiên",
+                AgentWait);
+
+            await writeLock!.WaitAsync(AgentWait);
+            try
+            {
+                await peer.SendJsonAsync(
+                    PacketType.PingPong,
+                    new PingPongPayload { IsPong = false, SentAtUnixMs = 7_777 },
+                    AgentWait);
+                await Task.Delay(100);
+            }
+            finally
+            {
+                writeLock.Release();
+            }
+
+            PacketEnvelope pongPacket = await ReadUntilAsync(
+                peer,
+                p => p.Type == PacketType.PingPong && p.DeserializeJson<PingPongPayload>()?.IsPong == true,
+                "PONG sau khi write lock được trả",
+                TimeSpan.FromSeconds(2));
+            Assert.Equal(7_777, pongPacket.DeserializeJson<PingPongPayload>()!.SentAtUnixMs);
+            Assert.True(agent.IsConnected);
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stopCts, runTask);
+        }
+    }
+
+    [Fact]
+    public async Task ShutdownAckFromOldSession_AfterReconnect_DoesNotLeakToNewStream()
+    {
+        await using var server = new FakeServer();
+        using var stopCts = new CancellationTokenSource();
+        TcpClientAgent agent = CreateAgent(server.Port);
+        Task runTask = agent.RunAsync(stopCts.Token);
+
+        try
+        {
+            ServerPeer first = await server.AcceptAsync(AgentWait, "kết nối đầu");
+            await ReadHandshakeAndInitialFrameAsync(first, "agent-lifecycle");
+
+            // Countdown tối thiểu 5 s: ACK SHUTDOWN_COMPLETED phát sau khi phiên đã bị thay.
+            await first.SendJsonAsync(
+                PacketType.CmdShutdown,
+                new ShutdownCommandPayload
+                {
+                    CommandId = "old-ack",
+                    Action = "shutdown",
+                    DelaySeconds = 5,
+                    DryRun = true
+                },
+                AgentWait);
+
+            await ReadUntilAsync(
+                first,
+                p => p.Type == PacketType.Ack
+                    && string.Equals(p.DeserializeJson<AckResponsePayload>()?.CommandId, "old-ack", StringComparison.Ordinal),
+                "ACK nhận lệnh shutdown",
+                AgentWait);
+
+            first.Close();
+
+            ServerPeer second = await server.AcceptAsync(AgentWait, "kết nối sau reconnect");
+            await ReadHandshakeAndInitialFrameAsync(second, "agent-lifecycle");
+
+            // ACK nền của phiên cũ hoàn tất sau reconnect. Nó phải bị bỏ, không được ghi lên stream mới.
+            await AssertNoAckAsync(second, "old-ack", TimeSpan.FromSeconds(5.5));
+
+            Assert.True(agent.IsConnected);
+            Assert.Equal(2, agent.ConnectionAttemptsForTest);
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stopCts, runTask);
+        }
+    }
+
+    [Fact]
+    public async Task ExecutorDedupAndLockState_SurviveReconnect()
+    {
+        await using var server = new FakeServer();
+        using var stopCts = new CancellationTokenSource();
+        TcpClientAgent agent = CreateAgent(server.Port);
+        Task runTask = agent.RunAsync(stopCts.Token);
+
+        var command = new LockInputPayload { CommandId = "dedup-survive", Locked = true };
+
+        try
+        {
+            ServerPeer first = await server.AcceptAsync(AgentWait, "kết nối đầu");
+            await ReadHandshakeAndInitialFrameAsync(first, "agent-lifecycle");
+            await first.SendJsonAsync(PacketType.CmdLockInput, command, AgentWait);
+            await ReadUntilAsync(
+                first,
+                p => p.Type == PacketType.Ack
+                    && string.Equals(p.DeserializeJson<AckResponsePayload>()?.CommandId, "dedup-survive", StringComparison.Ordinal),
+                "ACK lệnh khóa đầu",
+                AgentWait);
+            first.Close();
+
+            ServerPeer second = await server.AcceptAsync(AgentWait, "kết nối sau reconnect");
+            await ReadHandshakeAndInitialFrameAsync(second, "agent-lifecycle");
+
+            // Cùng ID/nội dung sau reconnect: executor còn nhớ nên không chạy lại, không gửi ACK thứ hai.
+            await second.SendJsonAsync(PacketType.CmdLockInput, command, AgentWait);
+            await AssertNoAckAsync(second, "dedup-survive", TimeSpan.FromMilliseconds(700));
+
+            Assert.True(agent.ControlExecutor.IsLocked);
+            Assert.True(agent.IsConnected);
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stopCts, runTask);
+        }
+    }
+
+    private static TcpClientAgent CreateAgent(int port, int sendTimeoutMs = ProtocolConstants.TcpSendTimeoutMs)
+    {
+        var agent = new TcpClientAgent(
+            "agent-lifecycle",
+            "TEST-PC",
+            "macOS-simulated",
+            "10.10.0.42",
+            isSimulated: true,
+            themeSeed: 0,
+            sendTimeoutMs: sendTimeoutMs);
+        agent.UpdateDiscoveredServer("127.0.0.1", port);
+        return agent;
+    }
+
+    private static async Task StopAgentAsync(TcpClientAgent agent, CancellationTokenSource stopCts, Task runTask)
+    {
+        stopCts.Cancel();
+        await runTask.WaitAsync(AgentWait);
+        await WaitUntilAsync(
+            () => agent.LiveSessionTaskCountForTest == 0 && !agent.HasActiveConnectionForTest,
+            "Agent chưa dọn hết task/socket phiên",
+            AgentWait);
+    }
+
+    private static async Task ReadHandshakeAndInitialFrameAsync(ServerPeer peer, string expectedClientId)
+    {
+        PacketEnvelope handshakePacket = await ReadUntilAsync(
+            peer,
+            p => p.Type == PacketType.Handshake,
+            "HANDSHAKE của Agent",
+            AgentWait);
+        HandshakePayload handshake = handshakePacket.DeserializeJson<HandshakePayload>()!;
+        Assert.Equal(expectedClientId, handshake.ClientId);
+
+        await ReadUntilAsync(
+            peer,
+            p => p.Type == PacketType.ScreenFrame,
+            "frame JPEG đầu tiên",
+            AgentWait);
+    }
+
+    private static async Task<PacketEnvelope> ReadUntilAsync(
+        ServerPeer peer,
+        Func<PacketEnvelope, bool> match,
+        string because,
+        TimeSpan timeout)
+    {
+        using var cts = new CancellationTokenSource(timeout);
+        try
+        {
+            while (true)
+            {
+                PacketEnvelope? packet = await peer.ReadAsync(cts.Token);
+                if (packet is null)
+                {
+                    throw new IOException($"EOF trước khi nhận {because}");
+                }
+
+                if (match(packet))
+                {
+                    return packet;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw new TimeoutException($"Hết giờ chờ {because}");
+        }
+    }
+
+    private static async Task AssertNoAckAsync(ServerPeer peer, string commandId, TimeSpan duration)
+    {
+        using var cts = new CancellationTokenSource(duration);
+        try
+        {
+            while (true)
+            {
+                PacketEnvelope? packet = await peer.ReadAsync(cts.Token);
+                if (packet is null)
+                {
+                    throw new IOException("Kết nối mới đóng trong lúc kiểm ACK cũ");
+                }
+
+                if (packet.Type == PacketType.Ack &&
+                    string.Equals(packet.DeserializeJson<AckResponsePayload>()?.CommandId, commandId, StringComparison.Ordinal))
+                {
+                    Assert.Fail($"ACK '{commandId}' của phiên cũ lọt sang stream mới");
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Hết cửa sổ quan sát: không có ACK cũ.
+        }
+    }
+
+    private static async Task WaitForEofAsync(ServerPeer peer, string because)
+    {
+        using var cts = new CancellationTokenSource(AgentWait);
+        try
+        {
+            PacketEnvelope? packet = await peer.ReadAsync(cts.Token);
+            Assert.True(packet is null, because);
+        }
+        catch (OperationCanceledException)
+        {
+            Assert.Fail(because);
+        }
+    }
+
+    private static async Task WaitForEofOrBrokenFrameAsync(ServerPeer peer, string because)
+    {
+        using var cts = new CancellationTokenSource(AgentWait);
+        try
+        {
+            while (true)
+            {
+                PacketEnvelope? packet = await peer.ReadAsync(cts.Token);
+                if (packet is null)
+                {
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            Assert.Fail(because);
+        }
+        catch (InvalidDataException)
+        {
+            // Magic/độ dài hỏng cũng chứng minh stream cũ không được tái sử dụng.
+        }
+    }
+
+    private static int GetUnusedLoopbackPort()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
+    }
+
+    private sealed class FakeServer : IAsyncDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly Channel<ServerPeer> _accepted = Channel.CreateUnbounded<ServerPeer>();
+        private readonly CancellationTokenSource _cts = new();
+        private readonly Task _acceptLoop;
+        private readonly List<ServerPeer> _peers = new();
+
+        public FakeServer()
+        {
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _acceptLoop = Task.Run(AcceptLoopAsync);
+        }
+
+        public int Port { get; }
+
+        public async Task<ServerPeer> AcceptAsync(TimeSpan timeout, string because)
+        {
+            ServerPeer? peer = await TryAcceptAsync(timeout);
+            if (peer is null)
+            {
+                throw new TimeoutException($"Hết giờ chờ {because}");
+            }
+
+            return peer;
+        }
+
+        public async Task<ServerPeer?> TryAcceptAsync(TimeSpan timeout)
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+            cts.CancelAfter(timeout);
+            try
+            {
+                return await _accepted.Reader.ReadAsync(cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return null;
+            }
+        }
+
+        private async Task AcceptLoopAsync()
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                System.Net.Sockets.TcpClient client;
+                try
+                {
+                    client = await _listener.AcceptTcpClientAsync(_cts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+                catch (SocketException) when (_cts.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                var peer = new ServerPeer(client);
+                lock (_peers)
+                {
+                    _peers.Add(peer);
+                }
+
+                if (!_accepted.Writer.TryWrite(peer))
+                {
+                    peer.Dispose();
+                }
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _cts.Cancel();
+            _listener.Stop();
+            try
+            {
+                await _acceptLoop.WaitAsync(TimeSpan.FromSeconds(2));
+            }
+            catch
+            {
+            }
+
+            lock (_peers)
+            {
+                foreach (ServerPeer peer in _peers)
+                {
+                    peer.Dispose();
+                }
+            }
+
+            _cts.Dispose();
+        }
+    }
+
+    private sealed class ServerPeer : IDisposable
+    {
+        private readonly System.Net.Sockets.TcpClient _client;
+        private readonly NetworkStream _stream;
+        private readonly SemaphoreSlim _writeLock = new(1, 1);
+
+        public ServerPeer(System.Net.Sockets.TcpClient client)
+        {
+            _client = client;
+            _client.NoDelay = true;
+            _stream = client.GetStream();
+        }
+
+        public Task<PacketEnvelope?> ReadAsync(CancellationToken ct) =>
+            PacketFramer.ReadPacketAsync(_stream, ct);
+
+        public Task SendJsonAsync<T>(PacketType type, T payload, TimeSpan timeout)
+        {
+            using var cts = new CancellationTokenSource(timeout);
+            PacketEnvelope packet = PacketEnvelope.FromJson(type, payload);
+            return PacketFramer.WritePacketAsync(_stream, packet.Type, packet.Payload, _writeLock, cts.Token);
+        }
+
+        public void Close()
+        {
+            try
+            {
+                _client.Close();
+            }
+            catch
+            {
+            }
+        }
+
+        public void Dispose()
+        {
+            Close();
+            _writeLock.Dispose();
+        }
+    }
+}

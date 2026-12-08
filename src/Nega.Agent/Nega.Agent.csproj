@@ -10,4 +10,8 @@
   <ItemGroup>
     <ProjectReference Include="..\Nega.Common\Nega.Common.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Nega.Tests" />
+  </ItemGroup>
 </Project>

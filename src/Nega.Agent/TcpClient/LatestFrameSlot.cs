@@ -26,6 +26,12 @@ public sealed class LatestFrameSlot
         }
     }
 
+    /// <summary>Bỏ frame còn lại của phiên cũ trước khi phiên mới bắt đầu gửi.</summary>
+    public void Clear()
+    {
+        Interlocked.Exchange(ref _latestJpegFrame, null);
+    }
+
     public async Task<byte[]?> WaitAndTakeFrameAsync(CancellationToken ct)
     {
         await _signal.WaitAsync(ct).ConfigureAwait(false);

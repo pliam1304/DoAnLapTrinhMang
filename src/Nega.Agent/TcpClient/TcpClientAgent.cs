@@ -14,7 +14,10 @@ namespace Nega.Agent.TcpClient;
 /// - Duy trì 2 luồng bất đồng bộ tách biệt:
 ///   1) Luồng Chụp &amp; Gửi ảnh JPEG nén (0x02 SCREEN_FRAME) qua LatestFrameSlot (chống trễ tích tụ).
 ///   2) Luồng Nhận &amp; Thực thi lệnh điều khiển (0x03 LOCK, 0x04 SHUTDOWN, 0x05 ALERT, 0x06 STREAM_CONFIG, 0x08 PING).
-/// - Tự động kết nối lại (Auto-Reconnect) và tự mở khóa Fail-safe nếu mất kết nối Server quá 30 giây.
+/// - Mỗi phiên TCP có socket/stream/write lock riêng. Khi một vòng kết thúc, phiên bị huỷ và đóng
+///   socket, cả hai vòng được await trước khi kết nối lại; ACK của lệnh phiên cũ chỉ đi qua phiên cũ.
+/// - Tự động kết nối lại (Auto-Reconnect, backoff cố định) và tự mở khóa Fail-safe nếu mất kết nối
+///   Server quá 30 giây.
 /// </summary>
 public sealed class TcpClientAgent
 {
@@ -23,20 +26,37 @@ public sealed class TcpClientAgent
     private readonly string _osDescription;
     private readonly string _ipAddress;
     private readonly bool _isSimulated;
+    private readonly int _sendTimeoutMs;
     private readonly ScreenCaptureService _captureService;
     private readonly RemoteControlExecutor _controlExecutor;
     private readonly LatestFrameSlot _frameSlot = new();
+
+    // Callback ACK của executor không mang tham số phiên. AsyncLocal giữ đúng phiên đã phát lệnh;
+    // task nền (alert/shutdown) capture giá trị này nên ACK đến muộn không rơi sang stream mới.
+    private readonly AsyncLocal<TcpConnection?> _ackConnection = new();
 
     private StreamConfigPayload _streamConfig = StreamConfigPayload.CreateGridDefault();
     private string _targetServerIp = "127.0.0.1";
     private int _targetTcpPort = ProtocolConstants.DefaultTcpControlPort;
     private volatile bool _isConnected;
-    private NetworkStream? _activeStream;
-    private readonly SemaphoreSlim _writeLock = new(1, 1);
     private DateTimeOffset? _disconnectedSinceUtc;
+
+    private TcpConnection? _activeConnection;
+    private int _connectionAttempts;
+    private int _liveSessionTasks;
+    private int _captureLoopRunning;
 
     public bool IsConnected => _isConnected;
     public RemoteControlExecutor ControlExecutor => _controlExecutor;
+
+    /// <summary>Seam test: thay bước ghi đang giữ write lock của phiên để kiểm chứng deadline/ghi dở.</summary>
+    internal Func<Stream, PacketType, ReadOnlyMemory<byte>, CancellationToken, Task>? WriteOverride { get; set; }
+
+    internal int ConnectionAttemptsForTest => Volatile.Read(ref _connectionAttempts);
+    internal int LiveSessionTaskCountForTest => Volatile.Read(ref _liveSessionTasks);
+    internal bool HasActiveConnectionForTest => Volatile.Read(ref _activeConnection) is not null;
+    internal bool CaptureLoopRunningForTest => Volatile.Read(ref _captureLoopRunning) != 0;
+    internal SemaphoreSlim? ActiveWriteLockForTest => Volatile.Read(ref _activeConnection)?.WriteLock;
 
     public TcpClientAgent(
         string clientId,
@@ -44,13 +64,20 @@ public sealed class TcpClientAgent
         string osDescription,
         string ipAddress,
         bool isSimulated,
-        int themeSeed = 0)
+        int themeSeed = 0,
+        int sendTimeoutMs = ProtocolConstants.TcpSendTimeoutMs)
     {
+        if (sendTimeoutMs < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(sendTimeoutMs), sendTimeoutMs, "Hạn gửi phải lớn hơn 0 ms.");
+        }
+
         _clientId = clientId;
         _hostname = hostname;
         _osDescription = osDescription;
         _ipAddress = ipAddress;
         _isSimulated = isSimulated;
+        _sendTimeoutMs = sendTimeoutMs;
         _captureService = new ScreenCaptureService(hostname, ipAddress, isSimulated, themeSeed);
         _controlExecutor = new RemoteControlExecutor(clientId, hostname, isSimulated, SendAckAsync);
     }
@@ -63,82 +90,71 @@ public sealed class TcpClientAgent
 
     public async Task RunAsync(CancellationToken ct)
     {
-        Task captureLoop = CaptureProducerLoopAsync(ct);
-        Task connectionLoop = ConnectionLifecycleLoopAsync(ct);
-        await Task.WhenAll(captureLoop, connectionLoop).ConfigureAwait(false);
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task captureLoop = CaptureProducerLoopAsync(runCts.Token);
+        Task connectionLoop = ConnectionLifecycleLoopAsync(runCts.Token);
+
+        try
+        {
+            await Task.WhenAny(captureLoop, connectionLoop).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Một vòng dừng (Stop hoặc lỗi bất ngờ) phải dừng và await cả vòng còn lại.
+            runCts.Cancel();
+            try
+            {
+                await Task.WhenAll(captureLoop, connectionLoop).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch
+            {
+                // Đã quan sát lỗi của cả hai vòng; không bỏ mặc task nền.
+            }
+        }
     }
 
     private async Task ConnectionLifecycleLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
-            using var tcpClient = new System.Net.Sockets.TcpClient
-            {
-                NoDelay = true
-            };
+            Interlocked.Increment(ref _connectionAttempts);
+            TcpConnection? connection = null;
 
             try
             {
-                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                connectCts.CancelAfter(TimeSpan.FromSeconds(4));
-
-                await tcpClient.ConnectAsync(_targetServerIp, _targetTcpPort, connectCts.Token).ConfigureAwait(false);
-                using NetworkStream stream = tcpClient.GetStream();
-                _activeStream = stream;
-                _isConnected = true;
-                _disconnectedSinceUtc = null;
-                _streamConfig = StreamConfigPayload.CreateGridDefault();
-
-                // 1. Gửi gói 0x01 HANDSHAKE ngay khi kết nối thành công
-                long hsTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                var cfgSec = NegaRuntimeConfig.Current;
-                string displayUser = cfgSec.MaskHostIdentity ? "Lab-Student" : Environment.UserName;
-                var handshake = PacketEnvelope.FromJson(PacketType.Handshake, new HandshakePayload
+                var tcpClient = new System.Net.Sockets.TcpClient { NoDelay = true };
+                try
                 {
-                    ClientId = _clientId,
-                    Hostname = _hostname,
-                    OsDescription = _osDescription,
-                    Username = displayUser,
-                    IpAddress = _ipAddress,
-                    ScreenWidth = 1920,
-                    ScreenHeight = 1080,
-                    IsSimulated = _isSimulated,
-                    TimestampUnixMs = hsTs,
-                    AuthTag = PacketAuthHelper.ComputeTag(cfgSec.ClusterKey, _clientId, _hostname, hsTs.ToString())
-                });
-                await PacketFramer.WritePacketAsync(stream, handshake.Type, handshake.Payload, _writeLock, ct).ConfigureAwait(false);
-                Console.WriteLine($"[TCP Connected] {_hostname} ({_ipAddress}) đã kết nối tới Server {_targetServerIp}:{_targetTcpPort}");
+                    using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    connectCts.CancelAfter(TimeSpan.FromSeconds(4));
+                    await tcpClient.ConnectAsync(_targetServerIp, _targetTcpPort, connectCts.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    tcpClient.Dispose();
+                    throw;
+                }
 
-                // Gửi ngay frame JPEG đầu tiên để Server hiển thị tức thì không phải đợi chu kỳ kế tiếp
-                byte[] initialJpeg = await _captureService.CaptureJpegFrameAsync(
-                    _streamConfig,
-                    _controlExecutor.IsLocked,
-                    _controlExecutor.ActiveAlertTitle,
-                    _controlExecutor.ActiveAlertMessage,
-                    _controlExecutor.ShutdownRemainingSeconds,
-                    ct).ConfigureAwait(false);
-                await PacketFramer.WritePacketAsync(stream, PacketType.ScreenFrame, initialJpeg, _writeLock, ct).ConfigureAwait(false);
-
-                // 2. Chạy song song luồng Gửi JPEG Frame và luồng Nhận Lệnh Điều khiển
-                using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                Task senderTask = FrameSenderLoopAsync(stream, sessionCts.Token);
-                Task receiverTask = CommandReceiverLoopAsync(stream, sessionCts.Token);
-
-                await Task.WhenAny(senderTask, receiverTask).ConfigureAwait(false);
-                sessionCts.Cancel();
+                connection = new TcpConnection(tcpClient);
+                Volatile.Write(ref _activeConnection, connection);
+                await RunConnectionAsync(connection, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                break;
+                // Stop: finally dọn phiên rồi thoát khỏi vòng.
             }
             catch
             {
-                // Kết nối thất bại hoặc bị ngắt -> chuyển sang chế độ chờ kết nối lại
+                // Kết nối thất bại hoặc bị ngắt -> chuyển sang chờ kết nối lại.
             }
             finally
             {
                 _isConnected = false;
-                _activeStream = null;
+                Volatile.Write(ref _activeConnection, null);
+                connection?.Abort();
                 _disconnectedSinceUtc ??= DateTimeOffset.UtcNow;
 
                 // Kiểm tra Fail-safe Auto-Unlock nếu mất kết nối quá 30 giây trong lúc đang khóa
@@ -147,6 +163,11 @@ public sealed class TcpClientAgent
                 {
                     _controlExecutor.TriggerFailSafeUnlockIfDisconnected();
                 }
+            }
+
+            if (ct.IsCancellationRequested)
+            {
+                break;
             }
 
             try
@@ -160,136 +181,316 @@ public sealed class TcpClientAgent
         }
     }
 
-    private async Task CaptureProducerLoopAsync(CancellationToken ct)
+    private async Task RunConnectionAsync(TcpConnection connection, CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
+        using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task? senderTask = null;
+        Task? receiverTask = null;
+
+        try
         {
-            try
-            {
-                if (_isConnected)
-                {
-                    StreamConfigPayload cfg = _streamConfig;
-                    byte[] jpeg = await _captureService.CaptureJpegFrameAsync(
-                        cfg,
-                        _controlExecutor.IsLocked,
-                        _controlExecutor.ActiveAlertTitle,
-                        _controlExecutor.ActiveAlertMessage,
-                        _controlExecutor.ShutdownRemainingSeconds,
-                        ct).ConfigureAwait(false);
+            _streamConfig = StreamConfigPayload.CreateGridDefault();
 
-                    // Đẩy vào Single-Slot Conflation Queue (ghi đè frame cũ nếu mạng chưa kịp gửi)
-                    _frameSlot.PublishFrame(jpeg);
+            // 1. Gửi gói 0x01 HANDSHAKE ngay khi kết nối thành công
+            long hsTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var cfgSec = NegaRuntimeConfig.Current;
+            string displayUser = cfgSec.MaskHostIdentity ? "Lab-Student" : Environment.UserName;
+            var handshake = PacketEnvelope.FromJson(PacketType.Handshake, new HandshakePayload
+            {
+                ClientId = _clientId,
+                Hostname = _hostname,
+                OsDescription = _osDescription,
+                Username = displayUser,
+                IpAddress = _ipAddress,
+                ScreenWidth = 1920,
+                ScreenHeight = 1080,
+                IsSimulated = _isSimulated,
+                TimestampUnixMs = hsTs,
+                AuthTag = PacketAuthHelper.ComputeTag(cfgSec.ClusterKey, _clientId, _hostname, hsTs.ToString())
+            });
 
-                    int fps = Math.Clamp(cfg.Fps, 1, 20);
-                    await Task.Delay(1000 / fps, ct).ConfigureAwait(false);
-                }
-                else
-                {
-                    await Task.Delay(500, ct).ConfigureAwait(false);
-                }
-            }
-            catch (OperationCanceledException)
+            if (!await TryWriteAsync(connection, PacketType.Handshake, handshake.Payload, sessionCts.Token).ConfigureAwait(false))
             {
-                break;
+                return;
             }
-            catch
+
+            Console.WriteLine($"[TCP Connected] {_hostname} ({_ipAddress}) đã kết nối tới Server {_targetServerIp}:{_targetTcpPort}");
+
+            // Gửi ngay frame JPEG đầu tiên để Server hiển thị tức thì không phải đợi chu kỳ kế tiếp
+            byte[] initialJpeg = await _captureService.CaptureJpegFrameAsync(
+                _streamConfig,
+                _controlExecutor.IsLocked,
+                _controlExecutor.ActiveAlertTitle,
+                _controlExecutor.ActiveAlertMessage,
+                _controlExecutor.ShutdownRemainingSeconds,
+                sessionCts.Token).ConfigureAwait(false);
+
+            if (!await TryWriteAsync(connection, PacketType.ScreenFrame, initialJpeg, sessionCts.Token).ConfigureAwait(false))
             {
-                await Task.Delay(500, ct).ConfigureAwait(false);
+                return;
+            }
+
+            // Frame còn trong slot thuộc phiên trước; capture chỉ chạy khi _isConnected nên frame
+            // publish sau đây thuộc phiên mới.
+            _frameSlot.Clear();
+            _isConnected = true;
+            _disconnectedSinceUtc = null;
+
+            // 2. Chạy song song luồng Gửi JPEG Frame và luồng Nhận Lệnh Điều khiển
+            Interlocked.Increment(ref _liveSessionTasks);
+            senderTask = FrameSenderLoopAsync(connection, sessionCts.Token);
+            Interlocked.Increment(ref _liveSessionTasks);
+            receiverTask = CommandReceiverLoopAsync(connection, sessionCts.Token);
+
+            await Task.WhenAny(senderTask, receiverTask).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Một vòng đã thoát: huỷ token phiên, đóng socket để bỏ chặn I/O, rồi await/quan sát
+            // cả hai vòng trước khi caller được phép kết nối lại.
+            sessionCts.Cancel();
+            connection.Abort();
+
+            if (senderTask is not null)
+            {
+                await ObserveCompletionAsync(senderTask).ConfigureAwait(false);
+                Interlocked.Decrement(ref _liveSessionTasks);
+            }
+
+            if (receiverTask is not null)
+            {
+                await ObserveCompletionAsync(receiverTask).ConfigureAwait(false);
+                Interlocked.Decrement(ref _liveSessionTasks);
             }
         }
     }
 
-    private async Task FrameSenderLoopAsync(NetworkStream stream, CancellationToken ct)
+    /// <summary>
+    /// Ghi một frame dưới write lock riêng của phiên, với một hạn duy nhất cho cả chờ lock lẫn ghi.
+    /// Chờ lock hết hạn thì chưa ghi byte nào, chỉ trả false. Đã vào vùng ghi mà lỗi/hết hạn thì khung
+    /// có thể dở dang nên đóng đúng phiên này; new session dùng socket/stream mới.
+    /// </summary>
+    private async Task<bool> TryWriteAsync(
+        TcpConnection connection,
+        PacketType type,
+        ReadOnlyMemory<byte> payload,
+        CancellationToken ct)
+    {
+        if (connection.IsClosed)
+        {
+            return false;
+        }
+
+        using var sendCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        sendCts.CancelAfter(_sendTimeoutMs);
+
+        try
+        {
+            await connection.WriteLock.WaitAsync(sendCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (connection.IsClosed)
+            {
+                return false;
+            }
+
+            if (WriteOverride is not null)
+            {
+                await WriteOverride(connection.Stream, type, payload, sendCts.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                await PacketFramer.WriteFrameAsync(connection.Stream, type, payload, sendCts.Token).ConfigureAwait(false);
+            }
+
+            return true;
+        }
+        catch
+        {
+            // Đã vào vùng ghi: không được tái sử dụng framing của phiên này.
+            connection.Abort();
+            return false;
+        }
+        finally
+        {
+            connection.WriteLock.Release();
+        }
+    }
+
+    private static async Task ObserveCompletionAsync(Task task)
+    {
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
+            // Lỗi của một vòng phiên không được làm rò task; reconnect do lifecycle quyết định.
+        }
+    }
+
+    private async Task CaptureProducerLoopAsync(CancellationToken ct)
+    {
+        Interlocked.Exchange(ref _captureLoopRunning, 1);
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    if (_isConnected)
+                    {
+                        StreamConfigPayload cfg = _streamConfig;
+                        byte[] jpeg = await _captureService.CaptureJpegFrameAsync(
+                            cfg,
+                            _controlExecutor.IsLocked,
+                            _controlExecutor.ActiveAlertTitle,
+                            _controlExecutor.ActiveAlertMessage,
+                            _controlExecutor.ShutdownRemainingSeconds,
+                            ct).ConfigureAwait(false);
+
+                        // Đẩy vào Single-Slot Conflation Queue (ghi đè frame cũ nếu mạng chưa kịp gửi)
+                        _frameSlot.PublishFrame(jpeg);
+
+                        int fps = Math.Clamp(cfg.Fps, 1, 20);
+                        await Task.Delay(1000 / fps, ct).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await Task.Delay(500, ct).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch
+                {
+                    await Task.Delay(500, ct).ConfigureAwait(false);
+                }
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _captureLoopRunning, 0);
+        }
+    }
+
+    private async Task FrameSenderLoopAsync(TcpConnection connection, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
             byte[]? jpegBytes = await _frameSlot.WaitAndTakeFrameAsync(ct).ConfigureAwait(false);
             if (jpegBytes is { Length: > 0 })
             {
-                await PacketFramer.WritePacketAsync(
-                    stream,
-                    PacketType.ScreenFrame,
-                    jpegBytes,
-                    _writeLock,
-                    ct).ConfigureAwait(false);
+                if (!await TryWriteAsync(connection, PacketType.ScreenFrame, jpegBytes, ct).ConfigureAwait(false))
+                {
+                    return; // deadline/ghi dở đã đóng đúng phiên
+                }
             }
         }
     }
 
-    private async Task CommandReceiverLoopAsync(NetworkStream stream, CancellationToken ct)
+    private async Task CommandReceiverLoopAsync(TcpConnection connection, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
-            PacketEnvelope? packet = await PacketFramer.ReadPacketAsync(stream, ct).ConfigureAwait(false);
+            PacketEnvelope? packet = await PacketFramer.ReadPacketAsync(connection.Stream, ct).ConfigureAwait(false);
             if (packet is null)
             {
                 break; // Server đóng kết nối
             }
 
-            switch (packet.Type)
+            // Mọi ACK phát sinh từ gói này (kể cả task nền alert/shutdown) gắn với phiên nguồn.
+            TcpConnection? previousAckConnection = _ackConnection.Value;
+            _ackConnection.Value = connection;
+            try
             {
-                case PacketType.CmdLockInput:
+                switch (packet.Type)
                 {
-                    var cmd = packet.DeserializeJson<LockInputPayload>();
-                    if (cmd is not null)
+                    case PacketType.CmdLockInput:
                     {
-                        await _controlExecutor.ExecuteLockCommandAsync(cmd).ConfigureAwait(false);
-                    }
-                    break;
-                }
-
-                case PacketType.CmdAlert:
-                {
-                    var alert = packet.DeserializeJson<EmergencyAlertPayload>();
-                    if (alert is not null)
-                    {
-                        _controlExecutor.ExecuteEmergencyAlert(alert);
-                    }
-                    break;
-                }
-
-                case PacketType.CmdShutdown:
-                {
-                    var shutdown = packet.DeserializeJson<ShutdownCommandPayload>();
-                    if (shutdown is not null)
-                    {
-                        await _controlExecutor.ExecuteShutdownCommandAsync(shutdown).ConfigureAwait(false);
-                    }
-                    break;
-                }
-
-                case PacketType.CmdStreamConfig:
-                {
-                    var cfg = packet.DeserializeJson<StreamConfigPayload>();
-                    if (cfg is not null)
-                    {
-                        _streamConfig = cfg;
-                    }
-                    break;
-                }
-
-                case PacketType.PingPong:
-                {
-                    var ping = packet.DeserializeJson<PingPongPayload>();
-                    if (ping is { IsPong: false })
-                    {
-                        var pong = PacketEnvelope.FromJson(PacketType.PingPong, new PingPongPayload
+                        var cmd = packet.DeserializeJson<LockInputPayload>();
+                        if (cmd is not null)
                         {
-                            IsPong = true,
-                            SentAtUnixMs = ping.SentAtUnixMs
-                        });
-                        await PacketFramer.WritePacketAsync(stream, pong.Type, pong.Payload, _writeLock, ct).ConfigureAwait(false);
+                            await _controlExecutor.ExecuteLockCommandAsync(cmd).ConfigureAwait(false);
+                        }
+                        break;
                     }
-                    break;
+
+                    case PacketType.CmdAlert:
+                    {
+                        var alert = packet.DeserializeJson<EmergencyAlertPayload>();
+                        if (alert is not null)
+                        {
+                            _controlExecutor.ExecuteEmergencyAlert(alert);
+                        }
+                        break;
+                    }
+
+                    case PacketType.CmdShutdown:
+                    {
+                        var shutdown = packet.DeserializeJson<ShutdownCommandPayload>();
+                        if (shutdown is not null)
+                        {
+                            await _controlExecutor.ExecuteShutdownCommandAsync(shutdown).ConfigureAwait(false);
+                        }
+                        break;
+                    }
+
+                    case PacketType.CmdStreamConfig:
+                    {
+                        var cfg = packet.DeserializeJson<StreamConfigPayload>();
+                        if (cfg is not null)
+                        {
+                            _streamConfig = cfg;
+                        }
+                        break;
+                    }
+
+                    case PacketType.PingPong:
+                    {
+                        var ping = packet.DeserializeJson<PingPongPayload>();
+                        if (ping is { IsPong: false })
+                        {
+                            var pong = PacketEnvelope.FromJson(PacketType.PingPong, new PingPongPayload
+                            {
+                                IsPong = true,
+                                SentAtUnixMs = ping.SentAtUnixMs
+                            });
+                            if (!await TryWriteAsync(connection, pong.Type, pong.Payload, ct).ConfigureAwait(false))
+                            {
+                                return;
+                            }
+                        }
+                        break;
+                    }
                 }
+            }
+            finally
+            {
+                _ackConnection.Value = previousAckConnection;
             }
         }
     }
 
     private async Task SendAckAsync(AckResponsePayload ack)
     {
-        NetworkStream? stream = _activeStream;
-        if (stream is null || !_isConnected)
+        TcpConnection? connection = _ackConnection.Value;
+        if (connection is null || connection.IsClosed)
         {
             return;
         }
@@ -297,11 +498,47 @@ public sealed class TcpClientAgent
         try
         {
             var packet = PacketEnvelope.FromJson(PacketType.Ack, ack);
-            await PacketFramer.WritePacketAsync(stream, packet.Type, packet.Payload, _writeLock).ConfigureAwait(false);
+            await TryWriteAsync(connection, packet.Type, packet.Payload, CancellationToken.None).ConfigureAwait(false);
         }
         catch
         {
-            // Ignore if socket dropped during ACK
+            // ACK chỉ là báo cáo; lỗi ghi đã được TryWriteAsync xử lý đúng phiên.
+        }
+    }
+
+    /// <summary>
+    /// Ownership của một phiên TCP: stream, write lock và trạng thái đóng. Không tái sử dụng sau lỗi.
+    /// </summary>
+    private sealed class TcpConnection
+    {
+        private readonly System.Net.Sockets.TcpClient _client;
+        private int _closed;
+
+        public TcpConnection(System.Net.Sockets.TcpClient client)
+        {
+            _client = client;
+            Stream = client.GetStream();
+        }
+
+        public NetworkStream Stream { get; }
+        public SemaphoreSlim WriteLock { get; } = new(1, 1);
+        public bool IsClosed => Volatile.Read(ref _closed) != 0;
+
+        /// <summary>Đóng socket; idempotent. Không dispose write lock vì task ACK nền có thể còn chạm.</summary>
+        public void Abort()
+        {
+            if (Interlocked.Exchange(ref _closed, 1) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                _client.Close();
+            }
+            catch
+            {
+            }
         }
     }
 }
