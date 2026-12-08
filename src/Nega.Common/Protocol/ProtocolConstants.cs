@@ -24,6 +24,13 @@ public static class ProtocolConstants
     // chưa đo tải; chỉ một probe đang chờ tại một thời điểm.
     public const int TcpPongTimeoutMs = 5000;
     public const int FailSafeAutoUnlockSeconds = 30;
+    public const int MinFailSafeAutoUnlockSeconds = 1;
+    public const int MaxFailSafeAutoUnlockSeconds = 300;
+
+    // Watchdog liveness phía Agent (OC-05): nếu không nhận gói inbound hợp lệ từ Server quá hạn này,
+    // Agent abort đúng phiên để reconnect. Mặc định tương thích heartbeat Server (5s interval + 2s send
+    // budget + 5s pong timeout) + dư địa scheduler; chưa đo LAN thực.
+    public const int TcpInboundLivenessTimeoutMs = 15_000;
 
     // Giới hạn tài nguyên phía Server (P1c). Đây là tham số thiết kế cho phòng ~30 máy, không phải số đo.
     public const int TcpHandshakeTimeoutMs = 5000;

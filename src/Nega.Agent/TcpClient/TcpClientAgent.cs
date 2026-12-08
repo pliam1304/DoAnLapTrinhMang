@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Sockets;
 using Nega.Agent.Capture;
 using Nega.Agent.Control;
@@ -27,6 +28,7 @@ public sealed class TcpClientAgent
     private readonly string _ipAddress;
     private readonly bool _isSimulated;
     private readonly int _sendTimeoutMs;
+    private readonly int _inboundLivenessTimeoutMs;
     private readonly ScreenCaptureService _captureService;
     private readonly RemoteControlExecutor _controlExecutor;
     private readonly LatestFrameSlot _frameSlot = new();
@@ -39,12 +41,17 @@ public sealed class TcpClientAgent
     private string _targetServerIp = "127.0.0.1";
     private int _targetTcpPort = ProtocolConstants.DefaultTcpControlPort;
     private volatile bool _isConnected;
-    private DateTimeOffset? _disconnectedSinceUtc;
 
     private TcpConnection? _activeConnection;
     private int _connectionAttempts;
     private int _liveSessionTasks;
     private int _captureLoopRunning;
+
+    // OC-05: liveness đo bằng đồng hồ đơn điệu từ inbound hợp lệ cuối cùng.
+    // Không reset khi TCP connect/handshake/ghi JPEG thành công.
+    private long _lastInboundTicks = Stopwatch.GetTimestamp();
+    private int _failSafeUnlockSeconds = ProtocolConstants.FailSafeAutoUnlockSeconds;
+    private int _watchdogLoopRunning;
 
     public bool IsConnected => _isConnected;
     public RemoteControlExecutor ControlExecutor => _controlExecutor;
@@ -56,7 +63,9 @@ public sealed class TcpClientAgent
     internal int LiveSessionTaskCountForTest => Volatile.Read(ref _liveSessionTasks);
     internal bool HasActiveConnectionForTest => Volatile.Read(ref _activeConnection) is not null;
     internal bool CaptureLoopRunningForTest => Volatile.Read(ref _captureLoopRunning) != 0;
+    internal bool WatchdogLoopRunningForTest => Volatile.Read(ref _watchdogLoopRunning) != 0;
     internal SemaphoreSlim? ActiveWriteLockForTest => Volatile.Read(ref _activeConnection)?.WriteLock;
+    internal int EffectiveFailSafeUnlockSecondsForTest => Volatile.Read(ref _failSafeUnlockSeconds);
 
     public TcpClientAgent(
         string clientId,
@@ -65,11 +74,17 @@ public sealed class TcpClientAgent
         string ipAddress,
         bool isSimulated,
         int themeSeed = 0,
-        int sendTimeoutMs = ProtocolConstants.TcpSendTimeoutMs)
+        int sendTimeoutMs = ProtocolConstants.TcpSendTimeoutMs,
+        int inboundLivenessTimeoutMs = ProtocolConstants.TcpInboundLivenessTimeoutMs)
     {
         if (sendTimeoutMs < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(sendTimeoutMs), sendTimeoutMs, "Hạn gửi phải lớn hơn 0 ms.");
+        }
+
+        if (inboundLivenessTimeoutMs < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(inboundLivenessTimeoutMs), inboundLivenessTimeoutMs, "Hạn liveness inbound phải lớn hơn 0 ms.");
         }
 
         _clientId = clientId;
@@ -78,6 +93,7 @@ public sealed class TcpClientAgent
         _ipAddress = ipAddress;
         _isSimulated = isSimulated;
         _sendTimeoutMs = sendTimeoutMs;
+        _inboundLivenessTimeoutMs = inboundLivenessTimeoutMs;
         _captureService = new ScreenCaptureService(hostname, ipAddress, isSimulated, themeSeed);
         _controlExecutor = new RemoteControlExecutor(clientId, hostname, isSimulated, SendAckAsync);
     }
@@ -93,10 +109,11 @@ public sealed class TcpClientAgent
         using var runCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Task captureLoop = CaptureProducerLoopAsync(runCts.Token);
         Task connectionLoop = ConnectionLifecycleLoopAsync(runCts.Token);
+        Task watchdogLoop = LivenessWatchdogLoopAsync(runCts.Token);
 
         try
         {
-            await Task.WhenAny(captureLoop, connectionLoop).ConfigureAwait(false);
+            await Task.WhenAny(captureLoop, connectionLoop, watchdogLoop).ConfigureAwait(false);
         }
         finally
         {
@@ -104,14 +121,20 @@ public sealed class TcpClientAgent
             runCts.Cancel();
             try
             {
-                await Task.WhenAll(captureLoop, connectionLoop).ConfigureAwait(false);
+                await Task.WhenAll(captureLoop, connectionLoop, watchdogLoop).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
             }
             catch
             {
-                // Đã quan sát lỗi của cả hai vòng; không bỏ mặc task nền.
+                // Đã quan sát lỗi của cả vòng; không bỏ mặc task nền.
+            }
+
+            // Stop chủ động: không để khóa mô phỏng bị kẹt chỉ vì watchdog/connection đã dừng.
+            if (ct.IsCancellationRequested)
+            {
+                _controlExecutor.TriggerFailSafeUnlockIfDisconnected();
             }
         }
     }
@@ -153,16 +176,12 @@ public sealed class TcpClientAgent
             finally
             {
                 _isConnected = false;
-                Volatile.Write(ref _activeConnection, null);
-                connection?.Abort();
-                _disconnectedSinceUtc ??= DateTimeOffset.UtcNow;
-
-                // Kiểm tra Fail-safe Auto-Unlock nếu mất kết nối quá 30 giây trong lúc đang khóa
-                if (_controlExecutor.IsLocked &&
-                    (DateTimeOffset.UtcNow - _disconnectedSinceUtc.Value).TotalSeconds >= ProtocolConstants.FailSafeAutoUnlockSeconds)
+                if (ReferenceEquals(Volatile.Read(ref _activeConnection), connection))
                 {
-                    _controlExecutor.TriggerFailSafeUnlockIfDisconnected();
+                    Volatile.Write(ref _activeConnection, null);
                 }
+                connection?.Abort();
+                // Không reset mốc liveness tại đây: connect/reconnect fail không phải bằng chứng Server sống.
             }
 
             if (ct.IsCancellationRequested)
@@ -234,7 +253,8 @@ public sealed class TcpClientAgent
             // publish sau đây thuộc phiên mới.
             _frameSlot.Clear();
             _isConnected = true;
-            _disconnectedSinceUtc = null;
+            // Không đánh dấu liveness ở đây: connect/handshake/ghi frame thành công không phải
+            // bằng chứng Server còn đáp ứng inbound. Chỉ gói inbound hợp lệ mới gia hạn.
 
             // 2. Chạy song song luồng Gửi JPEG Frame và luồng Nhận Lệnh Điều khiển
             Interlocked.Increment(ref _liveSessionTasks);
@@ -428,6 +448,7 @@ public sealed class TcpClientAgent
                 break; // Server đóng kết nối
             }
 
+            bool validInbound = false;
             // Mọi ACK phát sinh từ gói này (kể cả task nền alert/shutdown) gắn với phiên nguồn.
             TcpConnection? previousAckConnection = _ackConnection.Value;
             _ackConnection.Value = connection;
@@ -440,6 +461,9 @@ public sealed class TcpClientAgent
                         var cmd = packet.DeserializeJson<LockInputPayload>();
                         if (cmd is not null)
                         {
+                            validInbound = true;
+                            MarkInboundLiveness(connection);
+                            ApplyLockPolicy(cmd.FailSafeUnlockSeconds);
                             await _controlExecutor.ExecuteLockCommandAsync(cmd).ConfigureAwait(false);
                         }
                         break;
@@ -450,6 +474,8 @@ public sealed class TcpClientAgent
                         var alert = packet.DeserializeJson<EmergencyAlertPayload>();
                         if (alert is not null)
                         {
+                            validInbound = true;
+                            MarkInboundLiveness(connection);
                             _controlExecutor.ExecuteEmergencyAlert(alert);
                         }
                         break;
@@ -460,6 +486,8 @@ public sealed class TcpClientAgent
                         var shutdown = packet.DeserializeJson<ShutdownCommandPayload>();
                         if (shutdown is not null)
                         {
+                            validInbound = true;
+                            MarkInboundLiveness(connection);
                             await _controlExecutor.ExecuteShutdownCommandAsync(shutdown).ConfigureAwait(false);
                         }
                         break;
@@ -470,6 +498,8 @@ public sealed class TcpClientAgent
                         var cfg = packet.DeserializeJson<StreamConfigPayload>();
                         if (cfg is not null)
                         {
+                            validInbound = true;
+                            MarkInboundLiveness(connection);
                             _streamConfig = cfg;
                         }
                         break;
@@ -480,6 +510,8 @@ public sealed class TcpClientAgent
                         var ping = packet.DeserializeJson<PingPongPayload>();
                         if (ping is { IsPong: false })
                         {
+                            validInbound = true;
+                            MarkInboundLiveness(connection);
                             var pong = PacketEnvelope.FromJson(PacketType.PingPong, new PingPongPayload
                             {
                                 IsPong = true,
@@ -498,6 +530,9 @@ public sealed class TcpClientAgent
             {
                 _ackConnection.Value = previousAckConnection;
             }
+
+            // validInbound đã mark ở nhánh xử lý; giữ biến để nhấn mạnh chỉ inbound hợp lệ mới gia hạn.
+            _ = validInbound;
         }
     }
 
@@ -517,6 +552,74 @@ public sealed class TcpClientAgent
         catch
         {
             // ACK chỉ là báo cáo; lỗi ghi đã được TryWriteAsync xử lý đúng phiên.
+        }
+    }
+
+    private void MarkInboundLiveness(TcpConnection connection)
+    {
+        // Chỉ phiên đang active mới được gia hạn. Callback/packet cũ không được "cứu" phiên mới.
+        if (!ReferenceEquals(Volatile.Read(ref _activeConnection), connection) || connection.IsClosed)
+        {
+            return;
+        }
+
+        Volatile.Write(ref _lastInboundTicks, Stopwatch.GetTimestamp());
+    }
+
+    private void ApplyLockPolicy(int requestedSeconds)
+    {
+        int clamped = Math.Clamp(
+            requestedSeconds,
+            ProtocolConstants.MinFailSafeAutoUnlockSeconds,
+            ProtocolConstants.MaxFailSafeAutoUnlockSeconds);
+        Volatile.Write(ref _failSafeUnlockSeconds, clamped);
+    }
+
+    private async Task LivenessWatchdogLoopAsync(CancellationToken ct)
+    {
+        Interlocked.Exchange(ref _watchdogLoopRunning, 1);
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(250));
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                TcpConnection? connection = Volatile.Read(ref _activeConnection);
+                if (connection is null || connection.IsClosed)
+                {
+                    // Không có phiên active: vẫn có thể cần fail-safe unlock nếu đang locked.
+                }
+
+                long last = Volatile.Read(ref _lastInboundTicks);
+                double noInboundSeconds = Stopwatch.GetElapsedTime(last).TotalSeconds;
+                int failSafeSeconds = Volatile.Read(ref _failSafeUnlockSeconds);
+
+                if (_controlExecutor.IsLocked && noInboundSeconds >= failSafeSeconds)
+                {
+                    // Fail-safe độc lập reconnect/connect/handshake: dù đang connect hay đã connect
+                    // nhưng im inbound, quá hạn vẫn phải mở khóa mô phỏng.
+                    _controlExecutor.TriggerFailSafeUnlockIfDisconnected();
+                }
+
+                // Liveness abort chỉ khi có phiên active; mốc tính từ inbound hợp lệ cuối.
+                // Không reset mốc khi connect/reconnect.
+                if (connection is not null && !connection.IsClosed && noInboundSeconds * 1000 >= _inboundLivenessTimeoutMs)
+                {
+                    // Server im inbound quá hạn liveness: abort đúng phiên active để sender/receiver
+                    // thoát và vòng reconnect dọn phiên rồi thử lại. Không tác động phiên đã thay.
+                    TcpConnection? current = Volatile.Read(ref _activeConnection);
+                    if (current is not null && ReferenceEquals(current, connection) && !current.IsClosed)
+                    {
+                        current.Abort();
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _watchdogLoopRunning, 0);
         }
     }
 
