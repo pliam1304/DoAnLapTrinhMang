@@ -342,3 +342,26 @@ Giới hạn: chưa watchdog fail-safe khi còn kết nối nhưng im, chưa bac
 - Fail-safe unlock chạy độc lập reconnect: khi locked và quá `FailSafeUnlockSeconds` thì `TriggerFailSafeUnlockIfDisconnected()` ngay cả khi đang reconnect hoặc session im nhưng chưa bị abort. `FailSafeUnlockSeconds` lấy từ LOCK payload, clamp 1..300s.
 - Stop chủ động unlock mô phỏng để không kẹt lock. Sau fail-safe, LOCK mới (ID mới) có hiệu lực; duplicate LOCK cũ vẫn bị chặn bởi sổ chống lặp.
 - Giới hạn: không retry/backoff/ACK replay/TLS/UI/OS thật/benchmark. Nếu fail-safe < liveness timeout, unlock đúng hạn nhưng abort session im có thể trễ hơn tới liveness timeout.
+
+### OC-05R — hai đồng hồ, disposition trước khi đổi policy (08/12/2026)
+
+Review Codex `9d2e789` tìm ra hai lỗi thật trong OC-05. Xem `04-kiem-thu/2026-12-08-oc-05r.md` để có số liệu đầy đủ.
+
+**Lỗi 1 — policy đổi sau lệnh bị từ chối.** `CommandReceiverLoopAsync` parse LOCK, dispatch, rồi áp `ApplyLockPolicy(cmd.FailSafeUnlockSeconds)` bất kể executor có thực thi hay không. LOCK `CommandId` rỗng bị từ chối vẫn đẩy policy 1 s → 300 s. Sửa: executor trả `CommandDisposition { Applied, Duplicate, Rejected }` (thêm cho cả `ExecuteShutdownCommandAsync`, `ExecuteEmergencyAlert`); policy **chỉ** đổi khi `Applied`; `MarkInboundLiveness` return sớm khi `Rejected`.
+
+Phân biệt quan trọng: `Duplicate` **là** inbound hợp lệ (Server thật sự đang phục vụ, gói đến đúng phiên) nên vẫn gia hạn liveness — chỉ `Rejected` mới không. Nếu gộp duplicate vào rejected, Server gửi lại cùng một lệnh nhiều lần sẽ khiến Agent tự abort phiên khỏe mạnh.
+
+**Lỗi 2 — một đồng hồ phục vụ hai mục đích.** `_lastInboundTicks` vừa là mốc fail-safe (toàn Agent) vừa là mốc abort liveness. Sau lần timeout đầu nó đã quá hạn, nên phiên reconnect bị abort ngay tick 250 ms — trước PING đầu. Hai khái niệm khác nhau **phải** có hai đồng hồ:
+
+- Fail-safe: mốc inbound hợp lệ cuối của **toàn Agent**, không bao giờ reset khi connect/reconnect. Đây là điều OC-05 hứa.
+- Liveness: mốc của **phiên đang hoạt động**. Phiên mới lấy `_activeSessionActivatedTicks` làm base và được **grace riêng** (`2 × liveness`, chừa biên độ PING 5 s + send 2 s + pong 5 s < 30 s ở mặc định). Có inbound hợp lệ rồi thì quay về `lastInbound` + `liveness`.
+
+Ai sửa watchdog sau này: đừng "hợp nhất cho gọn" hai đồng hồ. Gộp lại là tái tạo đúng lỗi finding #2, và `StaleAgentClock_NewSessionStillGetsItsOwnInboundGrace` sẽ đỏ.
+
+**Bẫy test đáng nhớ.** Case reconnect ban đầu pass ở cả code đúng lẫn mutation, vì cửa sổ abort của hai phiên trùng nhau: mutation giết phiên mới sớm nhưng fail-safe vẫn bắn unlock tại cùng thời điểm. Cách pin tất định là dựng **một** phiên với mốc khởi tạo đã cũ — tạo Agent trước `RunAsync` vài giây, không cần seam production nào. Bài học: khi mutation xanh, kiểm tra lại *kịch bản* có thật sự quan sát được khác biệt không, trước khi kết luận code đúng.
+
+`dotnet test` không rebuild khi chỉ đổi nội dung file giữa hai lần chạy; sau khi sửa code phải build lại (hoặc `touch` nguồn) rồi mới tin kết quả. Đã có lần suite đỏ y hệt mutation dù source đã sạch.
+
+### Bàn giao OpenCode → WorkBuddy (08/12/2026)
+
+OC-05 do **OpenCode** triển khai (`1e7b362`), **Codex** review (`9d2e789`). OpenCode hết quota khi đang sửa OC-05R; worktree còn diff dở **không build được** (`TcpClientAgent` gọi `ExecuteEmergencyAlertWithDisposition` không tồn tại, `RemoteControlExecutor` có đuôi rác lặp của `TryRunOsCommand`). WorkBuddy tiếp nhận: đọc diff, cắt đuôi rác, thay lời gọi không tồn tại bằng cách cho `ExecuteEmergencyAlert` trả disposition, hoàn thiện watchdog + test, rồi nghiệm chứng bằng mutation. Bài học quy trình: WIP chưa build là bình thường khi bàn giao giữa đường — đọc `git diff` trước, **không** reset, **không** làm lại từ đầu; nhưng cũng **không** tin WIP là đã kiểm chứng.

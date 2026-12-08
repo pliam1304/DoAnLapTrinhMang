@@ -12,7 +12,7 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
 | P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b hoàn thành sau review độc lập 53/53 pass (`84d7ec6`). P1c hoàn thành sau review độc lập tại `3344735` (67/67 pass, loopback macOS) |
-| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1/P2c2 hoàn thành; Codex 133/133 tại `d24f86e`. Giao OC-05 watchdog Agent; retry/ACK replay/backoff còn lại |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1/P2c2 hoàn thành; Codex 133/133 tại `d24f86e`. OC-05 watchdog sửa tiếp ở OC-05R: 149/149 pass, **CHỜ REVIEW**. Retry/ACK replay/backoff còn lại |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
 | P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
@@ -266,7 +266,7 @@ Giới hạn giữ nguyên: không watchdog/backoff/retry ACK/TLS/UI/OS thật/W
 
 129/129 test cũ pass độc lập tại `9d7f263`. Regression Stop khi ACK đang ghi fail: SendAckAsync dùng CancellationToken.None, không liên kết token phiên. P2c2 chưa nghiệm thu. OC-04R theo `nguyen-log/04-kiem-thu/2026-12-08-review-oc-04.md`; chưa chuyển watchdog.
 
-## OC-05 / P2c3 — Watchdog Agent và fail-safe độc lập reconnect (đã triển khai, CHỜ REVIEW)
+## OC-05 / P2c3 — Watchdog Agent và fail-safe độc lập reconnect (đã sửa OC-05R, CHỜ REVIEW)
 
 P2c2 nghiệm thu tại `d24f86e`, độc lập 133/133 pass. OC-05 thêm watchdog liveness (PeriodicTimer 250ms, lifetime thuộc `RunAsync`, await khi stop) và fail-safe unlock độc lập reconnect.
 
@@ -281,3 +281,19 @@ Giới hạn: không retry ACK/lệnh/replay/backoff/TLS/UI/OS thật/Windows/LA
 ## Codex review OC-05 / giao OC-05R (08/12/2026)
 
 143/143 test cũ pass độc lập tại `a8deb56`. Regression mới cho thấy LOCK ID rỗng vẫn đổi policy fail-safe 1 → 300 giây dù bị từ chối. Đọc code còn thấy timestamp global có thể abort phiên reconnect trước PING đầu. **P2c3 chưa nghiệm thu**; sửa theo `nguyen-log/04-kiem-thu/2026-12-08-review-oc-05.md`, giữ regression đang dirty. Không chuyển phase trước review.
+
+## OC-05R — Sửa fail-safe/liveness theo disposition (đã sửa, CHỜ REVIEW)
+
+Hai lỗi review được sửa, không mở rộng phase. Chi tiết: `nguyen-log/04-kiem-thu/2026-12-08-oc-05r.md`.
+
+- **Policy chỉ đổi khi `Applied`.** Executor (`ExecuteLockCommandAsync`, `ExecuteShutdownCommandAsync`, `ExecuteEmergencyAlert`) trả `CommandDisposition { Applied, Duplicate, Rejected }`; `CommandReceiverLoopAsync` chỉ gọi `ApplyLockPolicy` khi `Applied`, và `MarkInboundLiveness` bỏ qua `Rejected`. `Duplicate` vẫn là inbound hợp lệ nên vẫn gia hạn liveness (Server gửi lại cùng lệnh không làm Agent tự abort phiên khỏe).
+- **Hai đồng hồ tách hẳn.** `_lastInboundTicks` chỉ dùng cho fail-safe toàn Agent, không reset khi reconnect. Liveness của phiên mới dùng `_activeSessionActivatedTicks` + grace riêng `2 × liveness` (mặc định 30 s, chừa biên độ PING 5 + send 2 + pong 5 s). Hết grace mới có inbound thì mới quay về `lastInbound` + `liveness`.
+- Giữ nguyên ownership/cleanup phiên và `ReferenceEquals` chống packet phiên cũ của OC-04R.
+
+Test: `TcpClientAgentWatchdogTests` **16/16 pass** (3 lần liên tiếp), full suite **149/149 pass** (2 lần liên tiếp). Giữ nguyên regression Codex `InvalidLockId_DoesNotChangeFailSafePolicy`. Thêm 5 case: rejected không trì hoãn unlock thật, conflict cùng ID không áp payload bị từ chối, duplicate sau unlock không relock/không đổi policy, `StaleAgentClock_NewSessionStillGetsItsOwnInboundGrace` (pin finding #2), `RejectedInbound_DoesNotCountAsSessionInbound`.
+
+Mutation: **M1** (áp policy bất kể disposition + mark mọi inbound) đỏ **5** case gồm regression Codex; **M2** (liveness dùng đồng hồ global) và **M2b** (đúng base nhưng không cộng grace) mỗi cái đỏ đúng `StaleAgentClock_...` — cả hai vế của finding #2 đều được pin.
+
+Giới hạn: chưa integration thật Agent ↔ `TcpControlServer` (hai case thật đã thử, không tất định nên loại bỏ chứ không làm yếu); grace 30 s là suy ra từ thiết kế, chưa đo trên LAN; không retry/backoff/ACK replay/TLS/UI/OS thật/Windows/30 máy/benchmark.
+
+Bàn giao: OC-05 do OpenCode (`1e7b362`), review Codex (`9d2e789`), OC-05R do WorkBuddy sau khi OpenCode hết quota giữa đường. **Chờ Codex review, không push/merge.**
