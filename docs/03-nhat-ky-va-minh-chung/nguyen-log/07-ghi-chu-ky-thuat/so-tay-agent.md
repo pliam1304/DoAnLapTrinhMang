@@ -319,7 +319,7 @@ Mỗi kết nối Agent có `TcpConnection` riêng (socket, stream, write lock, 
 
 ### Deadline mọi đường ghi
 
-Handshake, frame đầu, frame thường, ACK, PONG đều đi qua một hàm ghi có hạn duy nhất cho cả chờ lock lẫn write (`TcpSendTimeoutMs`, mặc định 2 s). Chờ lock quá hạn: chưa ghi byte nào, chỉ kết thúc phiên. Vào vùng ghi rồi lỗi/hết hạn: đóng đúng phiên vì framing có thể dở. Frame đầu chỉ gửi sau handshake; `_isConnected` chỉ bật sau frame đầu và `LatestFrameSlot.Clear()` để không gửi frame phiên cũ.
+Handshake, frame đầu, frame thường, ACK, PONG đều đi qua một hàm ghi có hạn duy nhất cho cả chờ lock lẫn write (`TcpSendTimeoutMs`, mặc định 2 s). CTS gửi liên kết token caller + token vòng đời phiên, nên Stop/EOF/Abort huỷ được cả ACK nền đang chờ lock hoặc đang ghi (không chỉ chờ hết deadline). Chờ lock quá hạn: chưa ghi byte nào, chỉ kết thúc phiên. Vào vùng ghi rồi lỗi/hết hạn: đóng đúng phiên vì framing có thể dở. Frame đầu chỉ gửi sau handshake; `_isConnected` chỉ bật sau frame đầu và `LatestFrameSlot.Clear()` để không gửi frame phiên cũ.
 
 ### ACK phải gắn phiên nguồn
 
@@ -327,6 +327,6 @@ Callback ACK của executor không có tham số phiên và có thể chạy n�
 
 ### Mutation/giới hạn
 
-M1 bỏ await cleanup đỏ `Eof_OneLoopEnds` (reconnect khi sender cũ còn chạy). M2 gắn ACK vào active connection đỏ `ShutdownAckFromOldSession` (ACK cũ lọt stream mới). M3 bỏ `CancelAfter` đỏ `SlowHandshakeWrite`.
+M1 bỏ await cleanup đỏ `Eof_OneLoopEnds` (reconnect khi sender cũ còn chạy). M2 gắn ACK vào active connection đỏ `ShutdownAckFromOldSession` (ACK cũ lọt stream mới). M3 bỏ `CancelAfter` đỏ `SlowHandshakeWrite`. OC-04R R1 (bỏ liên kết token phiên trong CTS gửi) đỏ 3/4 test ACK-pending (Stop đang ghi, EOF khi ACK nền đang ghi, Stop khi ACK chờ lock); test "ACK nền chờ lock rồi EOF/reconnect" vẫn xanh vì receiver bị block bởi ACK chờ lock nên không đọc EOF trong kịch bản đó — giới hạn của mutation/test, không phải bằng chứng đường này đúng nếu không có session token.
 
-Giới hạn: chưa watchdog fail-safe khi còn kết nối nhưng im, chưa backoff/jitter, chưa retry ACK/lệnh, chưa integration thật Agent↔TcpControlServer cho ACK reconnect, không OS thật/Windows/LAN/30 máy/TLS/benchmark. `SemaphoreSlim` phiên không dispose để tránh race với ACK nền; socket đóng và phiên không tái sử dụng (leak handle nhỏ theo số phiên). Correction OC-03: bound heartbeat là `interval + send budget + pong timeout + scheduler delay`; 10 s chỉ khi gửi nhanh.
+Giới hạn: chưa watchdog fail-safe khi còn kết nối nhưng im, chưa backoff/jitter, chưa retry ACK/lệnh, chưa integration thật Agent↔TcpControlServer cho ACK reconnect, không OS thật/Windows/LAN/30 máy/TLS/benchmark. CTS/`SemaphoreSlim` phiên không dispose để tránh race với callback nền còn giữ reference; socket đóng và phiên không tái sử dụng. Không khẳng định leak OS handle ở cấu hình hiện tại (`SemaphoreSlim` chỉ cấp wait handle khi contended). Correction OC-03: bound heartbeat là `interval + send budget + pong timeout + scheduler delay`; 10 s chỉ khi gửi nhanh.

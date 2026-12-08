@@ -12,7 +12,7 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
 | P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b hoàn thành sau review độc lập 53/53 pass (`84d7ec6`). P1c hoàn thành sau review độc lập tại `3344735` (67/67 pass, loopback macOS) |
-| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1 hoàn thành; Codex 120/120 tại `274b820`. OC-04/P2c2 vòng đời Agent đã triển khai, 129/129 pass, **CHỜ REVIEW**; watchdog/retry/ACK replay còn lại |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1 hoàn thành; Codex 120/120 tại `274b820`. OC-04R sửa cancellation ACK theo token phiên (review 08/12), 133/133 pass, **CHỜ REVIEW**; watchdog/retry/ACK replay còn lại |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
 | P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
@@ -252,7 +252,15 @@ ACK callback nền gắn với phiên nguồn bằng `AsyncLocal<TcpConnection?>
 
 Test: **129/129 pass** (120 cũ + 9 lifecycle Agent), build 0 warning/0 error; lặp `TcpClientAgentLifecycleTests` 3 lần đều 9/9. Mutation M1 (bỏ await cleanup) đỏ EOF/reconnect; M2 (ACK theo active connection) đỏ leak ACK cũ; M3 (bỏ deadline) đỏ slow handshake. Chi tiết trong `nguyen-log/04-kiem-thu/2026-12-07-oc-04.md`.
 
-Trạng thái: **CHỜ REVIEW**, chưa chuyển phase. Giới hạn: chưa watchdog fail-safe khi kết nối còn sống nhưng im, chưa reconnect backoff/jitter, chưa retry ACK/lệnh/ACK replay, chưa integration thật Agent↔TcpControlServer cho ACK reconnect, không TLS/UI/OS thật/Windows/30 máy/benchmark. `SemaphoreSlim` phiên không dispose để tránh race với ACK nền; socket đã đóng và phiên không tái sử dụng. Correction OC-03: bound heartbeat là `interval + send budget + pong timeout + scheduler delay`; 10 s chỉ khi gửi nhanh.
+Trạng thái: **CHỜ REVIEW**, chưa chuyển phase. Giới hạn: chưa watchdog fail-safe khi kết nối còn sống nhưng im, chưa reconnect backoff/jitter, chưa retry ACK/lệnh/ACK replay, chưa integration thật Agent↔TcpControlServer cho ACK reconnect, không TLS/UI/OS thật/Windows/30 máy/benchmark. CTS/`SemaphoreSlim` phiên không dispose để tránh race với ACK nền còn giữ reference; socket đã đóng và phiên không tái sử dụng (không có bằng chứng leak OS handle ở cấu hình hiện tại). Correction OC-03: bound heartbeat là `interval + send budget + pong timeout + scheduler delay`; 10 s chỉ khi gửi nhanh.
+
+## OC-04R đã xử lý — CHỜ REVIEW (08/12/2026)
+
+Commit code/test `ff88939`; docs commit riêng. Sửa finding review `7a31673`: `TcpConnection` có `CancellationTokenSource Lifetime`; `Abort()` huỷ token phiên rồi đóng socket; `TryWriteAsync` liên kết CTS gửi với token caller + token phiên + deadline 2s. Giữ `AsyncLocal` ownership.
+
+Test: **133/133 pass** full, **13/13** lifecycle Agent. Giữ regression Codex `Stop_WhileAckWritePending_CancelsBeforeSendDeadline` và thêm 2 case: ACK nền đang ghi khi EOF (`Eof_WhileBackgroundAckWritePending_CancelsOldSessionAndNewSessionStaysAlive`) và ACK nền chờ lock khi EOF (`Eof_WhileBackgroundAckWaitingForWriteLock_CancelsOldSessionAndNewSessionStaysAlive`). Mutation R1 (bỏ liên kết token phiên) đỏ 3/4 case; 1 case pass do giới hạn kịch bản (receiver bị block bởi ACK đếm ngược nên không đọc EOF) — ghi rõ trong `04-kiem-thu/2026-12-08-oc-04r.md`.
+
+Giới hạn giữ nguyên: không watchdog/backoff/retry ACK/TLS/UI/OS thật/Windows/LAN/30 máy/benchmark; không integration thật Agent↔TcpControlServer.
 
 ## Codex review OC-04 / giao OC-04R (08/12/2026)
 
