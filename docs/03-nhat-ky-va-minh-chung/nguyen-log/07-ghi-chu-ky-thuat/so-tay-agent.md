@@ -334,3 +334,11 @@ Giới hạn: chưa watchdog fail-safe khi còn kết nối nhưng im, chưa bac
 ### Codex nghiệm thu OC-04R / OC-05
 
 133/133 pass độc lập tại `d24f86e`, P2c2 chấp nhận. Test EOF background ACK chờ lock không chứng minh token cancellation khi mutation còn xanh; đọc review để hiệu chỉnh diễn giải. OC-05 watchdog/fail-safe phải độc lập vòng reconnect và không reset chỉ vì TCP connect/ghi frame thành công.
+
+### OC-05 / P2c3 (đã triển khai, CHỜ REVIEW)
+
+- Liveness Agent đo bằng mốc đơn điệu (`Stopwatch`) từ inbound hợp lệ đã parse/dispatch trên connection active (`PingPong` không phải pong, `CmdLockInput/Alert/Shutdown/StreamConfig` parse được). Không reset mốc khi TCP connect/handshake/ghi JPEG.
+- Watchdog (`PeriodicTimer` 250ms) thuộc `RunAsync`, được await khi stop. Quá `TcpInboundLivenessTimeoutMs` (mặc định 15s, thiết kế tương thích heartbeat server 5+2+5s, chưa đo LAN) thì abort đúng connection active để reconnect. Callback/phiên cũ không được mark/abort phiên mới (`ReferenceEquals`).
+- Fail-safe unlock chạy độc lập reconnect: khi locked và quá `FailSafeUnlockSeconds` thì `TriggerFailSafeUnlockIfDisconnected()` ngay cả khi đang reconnect hoặc session im nhưng chưa bị abort. `FailSafeUnlockSeconds` lấy từ LOCK payload, clamp 1..300s.
+- Stop chủ động unlock mô phỏng để không kẹt lock. Sau fail-safe, LOCK mới (ID mới) có hiệu lực; duplicate LOCK cũ vẫn bị chặn bởi sổ chống lặp.
+- Giới hạn: không retry/backoff/ACK replay/TLS/UI/OS thật/benchmark. Nếu fail-safe < liveness timeout, unlock đúng hạn nhưng abort session im có thể trễ hơn tới liveness timeout.
