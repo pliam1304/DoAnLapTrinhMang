@@ -29,7 +29,8 @@ internal static class TcpTestHarness
         TimeSpan? pendingTtl = null,
         Func<DateTimeOffset>? ledgerClock = null,
         int pingIntervalMs = 60_000,
-        int pongTimeoutMs = 60_000)
+        int pongTimeoutMs = 60_000,
+        int port = 0)
     {
         // Cổng 0: server giữ cổng OS cấp suốt thời gian test, không có khoảng trống như probe-rồi-đóng.
         // pendingTtl chỉ dùng ở test cần hạn ngắn; sản phẩm dùng DefaultTtl khi không truyền.
@@ -39,7 +40,7 @@ internal static class TcpTestHarness
         var server = new TcpControlServer(
             registry,
             telemetry,
-            0,
+            port,
             IPAddress.Loopback,
             maxConnections,
             handshakeTimeoutMs,

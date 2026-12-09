@@ -17,8 +17,8 @@ namespace Nega.Agent.TcpClient;
 ///   2) Luồng Nhận &amp; Thực thi lệnh điều khiển (0x03 LOCK, 0x04 SHUTDOWN, 0x05 ALERT, 0x06 STREAM_CONFIG, 0x08 PING).
 /// - Mỗi phiên TCP có socket/stream/write lock riêng. Khi một vòng kết thúc, phiên bị huỷ và đóng
 ///   socket, cả hai vòng được await trước khi kết nối lại; ACK của lệnh phiên cũ chỉ đi qua phiên cũ.
-/// - Tự động kết nối lại (Auto-Reconnect, backoff cố định) và tự mở khóa Fail-safe nếu mất kết nối
-///   Server quá 30 giây.
+/// - Tự động kết nối lại (Auto-Reconnect, exponential backoff có trần + jitter) và tự mở khóa
+///   Fail-safe nếu mất kết nối Server quá 30 giây.
 /// </summary>
 public sealed class TcpClientAgent
 {
@@ -39,8 +39,9 @@ public sealed class TcpClientAgent
     private readonly AsyncLocal<TcpConnection?> _ackConnection = new();
 
     private StreamConfigPayload _streamConfig = StreamConfigPayload.CreateGridDefault();
-    private string _targetServerIp = "127.0.0.1";
-    private int _targetTcpPort = ProtocolConstants.DefaultTcpControlPort;
+    // Endpoint là MỘT reference bất biến: discovery đổi IP/port luôn publish cặp mới cùng lúc,
+    // lần thử kế tiếp đọc đúng một cặp, không thể ghép IP mới với port cũ.
+    private ServerEndpoint _targetEndpoint = new("127.0.0.1", ProtocolConstants.DefaultTcpControlPort);
     private volatile bool _isConnected;
 
     private TcpConnection? _activeConnection;
@@ -70,6 +71,28 @@ public sealed class TcpClientAgent
 
     /// <summary>Seam test: thay bước ghi đang giữ write lock của phiên để kiểm chứng deadline/ghi dở.</summary>
     internal Func<Stream, PacketType, ReadOnlyMemory<byte>, CancellationToken, Task>? WriteOverride { get; set; }
+
+    // Chính sách reconnect mặc định cho phòng ~30 Agent: cơ số 1 s, trần 30 s, jitter giảm 0–25%.
+    // Đây là quyết định thiết kế, chưa đo LAN. Test được phép thay các giá trị này trước RunAsync.
+    internal TimeSpan ReconnectBaseDelay { get; set; } = TimeSpan.FromSeconds(1);
+    internal TimeSpan ReconnectMaxDelay { get; set; } = TimeSpan.FromSeconds(30);
+    internal double ReconnectJitterFraction { get; set; } = 0.25;
+
+    // Phiên chỉ được coi là khỏe khi đã có inbound hợp lệ và duy trì được 10 s kể từ inbound đầu
+    // (hai chu kỳ PING mặc định 5 s). Connect/handshake/ghi JPEG/accept-rồi-đóng không đủ điều kiện.
+    internal TimeSpan HealthySessionMinDuration { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Seam test: nguồn random jitter trong [0,1); production dùng <see cref="Random.Shared"/>.</summary>
+    internal Func<double>? ReconnectJitterForTest { get; set; }
+
+    /// <summary>Seam test: thay <see cref="Task.Delay(TimeSpan, CancellationToken)"/> để quan sát/điều khiển backoff.</summary>
+    internal Func<TimeSpan, CancellationToken, Task>? ReconnectDelayForTest { get; set; }
+
+    /// <summary>Seam test: đo tuổi phiên bằng đồng hồ đơn điệu giả; null dùng <see cref="Stopwatch.GetElapsedTime(long)"/>.</summary>
+    internal Func<long, TimeSpan>? SessionElapsedForTest { get; set; }
+
+    internal TimeSpan ComputeReconnectDelayForTest(int consecutiveFailures) =>
+        ComputeReconnectDelay(consecutiveFailures);
 
     internal int ConnectionAttemptsForTest => Volatile.Read(ref _connectionAttempts);
     internal int LiveSessionTaskCountForTest => Volatile.Read(ref _liveSessionTasks);
@@ -161,8 +184,9 @@ public sealed class TcpClientAgent
 
     public void UpdateDiscoveredServer(string serverIp, int tcpPort)
     {
-        _targetServerIp = serverIp;
-        _targetTcpPort = tcpPort;
+        // Chỉ đổi endpoint. Lặp discovery cùng endpoint (hoặc endpoint mới) không reset chuỗi lỗi:
+        // backoff thuộc về Agent, không thuộc về một địa chỉ cụ thể.
+        Volatile.Write(ref _targetEndpoint, new ServerEndpoint(serverIp, tcpPort));
     }
 
     public async Task RunAsync(CancellationToken ct)
@@ -206,19 +230,26 @@ public sealed class TcpClientAgent
 
     private async Task ConnectionLifecycleLoopAsync(CancellationToken ct)
     {
+        int consecutiveFailures = 0;
+
         while (!ct.IsCancellationRequested)
         {
             Interlocked.Increment(ref _connectionAttempts);
             TcpConnection? connection = null;
+            bool sessionHealthy = false;
 
             try
             {
+                // Đọc MỘT reference endpoint: lần thử này dùng đúng cặp IP/port đã publish,
+                // kể cả khi discovery đổi endpoint trong lúc connect/handshake.
+                ServerEndpoint endpoint = Volatile.Read(ref _targetEndpoint);
+
                 var tcpClient = new System.Net.Sockets.TcpClient { NoDelay = true };
                 try
                 {
                     using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     connectCts.CancelAfter(TimeSpan.FromSeconds(4));
-                    await tcpClient.ConnectAsync(_targetServerIp, _targetTcpPort, connectCts.Token).ConfigureAwait(false);
+                    await tcpClient.ConnectAsync(endpoint.Ip, endpoint.Port, connectCts.Token).ConfigureAwait(false);
                 }
                 catch
                 {
@@ -226,7 +257,7 @@ public sealed class TcpClientAgent
                     throw;
                 }
 
-                connection = new TcpConnection(tcpClient);
+                connection = new TcpConnection(tcpClient, endpoint);
                 // Khởi tạo trạng thái phiên TRƯỚC khi publish: watchdog có thể chạy bất kỳ lúc nào
                 // sau Volatile.Write, kể cả khi handshake/frame đầu chưa xong. Dùng mốc của phiên cũ
                 // ở đây sẽ abort phiên mới ngay sau một lần idle/reconnect.
@@ -247,13 +278,31 @@ public sealed class TcpClientAgent
             }
             finally
             {
+                // Chỉ phiên có inbound hợp lệ VÀ sống đủ lâu mới phá chuỗi lỗi. TCP connect/handshake/
+                // ghi JPEG thành công hoặc server accept-rồi-đóng đều không đủ; thời gian đo bằng
+                // đồng hồ đơn điệu kể từ inbound đầu tiên của chính phiên này.
+                sessionHealthy = connection is not null
+                    && connection.HasValidInbound
+                    && GetSessionElapsed(connection.FirstValidInboundTicks) >= HealthySessionMinDuration;
+
                 _isConnected = false;
                 if (ReferenceEquals(Volatile.Read(ref _activeConnection), connection))
                 {
                     Volatile.Write(ref _activeConnection, null);
                 }
                 connection?.Abort();
-                // Không reset mốc liveness tại đây: connect/reconnect fail không phải bằng chứng Server sống.
+                // Không reset mốc liveness/fail-safe tại đây: connect/reconnect fail không phải bằng
+                // chứng Server sống, và backoff không được gia hạn đồng hồ của watchdog.
+            }
+
+            if (sessionHealthy)
+            {
+                consecutiveFailures = 0;
+            }
+            else
+            {
+                // Bão hòa để không overflow sau rất nhiều lỗi; ComputeReconnectDelay cũng chặn số mũ.
+                consecutiveFailures = Math.Min(consecutiveFailures + 1, 64);
             }
 
             if (ct.IsCancellationRequested)
@@ -261,9 +310,17 @@ public sealed class TcpClientAgent
                 break;
             }
 
+            TimeSpan delay = ComputeReconnectDelay(consecutiveFailures);
             try
             {
-                await Task.Delay(1500, ct).ConfigureAwait(false);
+                if (ReconnectDelayForTest is { } testDelay)
+                {
+                    await testDelay(delay, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await Task.Delay(delay, ct).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -271,6 +328,40 @@ public sealed class TcpClientAgent
             }
         }
     }
+
+    /// <summary>
+    /// Exponential backoff có trần, jitter giảm trong [1 - fraction, 1] để delay luôn dương và
+    /// không vượt trần. Số mũ bị chặn trước khi lũy thừa nên lỗi kéo dài không overflow.
+    /// </summary>
+    private TimeSpan ComputeReconnectDelay(int consecutiveFailures)
+    {
+        double baseMs = Math.Max(1.0, ReconnectBaseDelay.TotalMilliseconds);
+        double capMs = Math.Max(baseMs, ReconnectMaxDelay.TotalMilliseconds);
+        int exponent = Math.Clamp(consecutiveFailures - 1, 0, 30);
+
+        double rawMs = baseMs * Math.Pow(2.0, exponent);
+        if (double.IsNaN(rawMs) || double.IsInfinity(rawMs) || rawMs > capMs)
+        {
+            rawMs = capMs;
+        }
+
+        double jitter = ReconnectJitterForTest?.Invoke() ?? Random.Shared.NextDouble();
+        if (double.IsNaN(jitter))
+        {
+            jitter = 0.0;
+        }
+
+        jitter = Math.Clamp(jitter, 0.0, 1.0);
+        double fraction = double.IsNaN(ReconnectJitterFraction)
+            ? 0.0
+            : Math.Clamp(ReconnectJitterFraction, 0.0, 1.0);
+        double delayMs = Math.Clamp(rawMs * (1.0 - fraction * jitter), 1.0, capMs);
+
+        return TimeSpan.FromMilliseconds(delayMs);
+    }
+
+    private TimeSpan GetSessionElapsed(long sinceTicks) =>
+        SessionElapsedForTest?.Invoke(sinceTicks) ?? Stopwatch.GetElapsedTime(sinceTicks);
 
     private async Task RunConnectionAsync(TcpConnection connection, CancellationToken ct)
     {
@@ -305,7 +396,7 @@ public sealed class TcpClientAgent
                 return;
             }
 
-            Console.WriteLine($"[TCP Connected] {_hostname} ({_ipAddress}) đã kết nối tới Server {_targetServerIp}:{_targetTcpPort}");
+            Console.WriteLine($"[TCP Connected] {_hostname} ({_ipAddress}) đã kết nối tới Server {connection.Endpoint.Ip}:{connection.Endpoint.Port}");
 
             // Gửi ngay frame JPEG đầu tiên để Server hiển thị tức thì không phải đợi chu kỳ kế tiếp
             byte[] initialJpeg = await _captureService.CaptureJpegFrameAsync(
@@ -647,6 +738,7 @@ public sealed class TcpClientAgent
         }
 
         long now = Stopwatch.GetTimestamp();
+        connection.MarkValidInbound(now);
         lock (_failSafeGate)
         {
             _failSafeState = _failSafeState with { LastInboundTicks = now };
@@ -686,6 +778,7 @@ public sealed class TcpClientAgent
 
         if (sourceIsActive)
         {
+            source!.MarkValidInbound(now);
             Volatile.Write(ref _activeSessionLastInboundTicks, now);
             Volatile.Write(ref _activeSessionHasInbound, 1);
         }
@@ -775,6 +868,9 @@ public sealed class TcpClientAgent
     /// </summary>
     private sealed record FailSafeState(bool Locked, int FailSafeSeconds, long LastInboundTicks);
 
+    /// <summary>Cặp IP/port bất biến để discovery đổi endpoint nguyên khối.</summary>
+    private sealed record ServerEndpoint(string Ip, int Port);
+
     /// <summary>
     /// Ownership của một phiên TCP: socket, stream, write lock và token vòng đời. Không tái sử dụng sau lỗi.
     /// </summary>
@@ -782,18 +878,35 @@ public sealed class TcpClientAgent
     {
         private readonly System.Net.Sockets.TcpClient _client;
         private int _closed;
+        private int _validInbound;
+        private long _firstValidInboundTicks;
 
-        public TcpConnection(System.Net.Sockets.TcpClient client)
+        public TcpConnection(System.Net.Sockets.TcpClient client, ServerEndpoint endpoint)
         {
             _client = client;
+            Endpoint = endpoint;
             Stream = client.GetStream();
             Lifetime = new CancellationTokenSource();
         }
 
+        public ServerEndpoint Endpoint { get; }
         public NetworkStream Stream { get; }
         public SemaphoreSlim WriteLock { get; } = new(1, 1);
         public CancellationTokenSource Lifetime { get; }
         public bool IsClosed => Volatile.Read(ref _closed) != 0;
+        public bool HasValidInbound => Volatile.Read(ref _validInbound) != 0;
+        public long FirstValidInboundTicks => Volatile.Read(ref _firstValidInboundTicks);
+
+        /// <summary>Ghi nhận inbound đã được chấp nhận; giữ mốc đầu tiên để đo thời gian ổn định.</summary>
+        public void MarkValidInbound(long nowTicks)
+        {
+            if (Volatile.Read(ref _firstValidInboundTicks) == 0)
+            {
+                Interlocked.CompareExchange(ref _firstValidInboundTicks, nowTicks, 0);
+            }
+
+            Volatile.Write(ref _validInbound, 1);
+        }
 
         /// <summary>Huỷ token phiên rồi đóng socket; idempotent. Không dispose CTS/lock vì callback nền có thể còn giữ reference.</summary>
         public void Abort()

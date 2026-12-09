@@ -670,6 +670,277 @@ public sealed class TcpClientAgentLifecycleTests
         }
     }
 
+    [Fact]
+    public void ReconnectDelay_SequenceReachesCap_JitterBounded_NoOverflow()
+    {
+        TcpClientAgent agent = CreateAgent(GetUnusedLoopbackPort());
+        agent.ReconnectBaseDelay = TimeSpan.FromMilliseconds(100);
+        agent.ReconnectMaxDelay = TimeSpan.FromMilliseconds(400);
+        agent.ReconnectJitterFraction = 0.25;
+
+        agent.ReconnectJitterForTest = () => 0.0;
+        Assert.Equal(TimeSpan.FromMilliseconds(100), agent.ComputeReconnectDelayForTest(1));
+        Assert.Equal(TimeSpan.FromMilliseconds(200), agent.ComputeReconnectDelayForTest(2));
+        Assert.Equal(TimeSpan.FromMilliseconds(400), agent.ComputeReconnectDelayForTest(3));
+        Assert.Equal(TimeSpan.FromMilliseconds(400), agent.ComputeReconnectDelayForTest(4));
+        Assert.Equal(TimeSpan.FromMilliseconds(400), agent.ComputeReconnectDelayForTest(int.MaxValue));
+
+        agent.ReconnectJitterForTest = () => 1.0;
+        Assert.Equal(TimeSpan.FromMilliseconds(75), agent.ComputeReconnectDelayForTest(1));
+        Assert.Equal(TimeSpan.FromMilliseconds(150), agent.ComputeReconnectDelayForTest(2));
+        Assert.Equal(TimeSpan.FromMilliseconds(300), agent.ComputeReconnectDelayForTest(3));
+        Assert.Equal(TimeSpan.FromMilliseconds(300), agent.ComputeReconnectDelayForTest(int.MaxValue));
+
+        // Random biên/NaN vẫn cho delay dương, hữu hạn, không vượt trần.
+        agent.ReconnectJitterForTest = () => double.NaN;
+        Assert.Equal(TimeSpan.FromMilliseconds(100), agent.ComputeReconnectDelayForTest(1));
+        for (int failures = 0; failures <= 1_000; failures++)
+        {
+            TimeSpan delay = agent.ComputeReconnectDelayForTest(failures);
+            Assert.True(delay > TimeSpan.Zero, $"delay không dương ở lỗi {failures}: {delay}");
+            Assert.True(delay <= agent.ReconnectMaxDelay, $"delay vượt trần ở lỗi {failures}: {delay}");
+        }
+
+        // Chính sách production: cơ số 1 s, trần 30 s, jitter 25% (quyết định thiết kế, chưa đo LAN).
+        TcpClientAgent production = CreateAgent(GetUnusedLoopbackPort());
+        Assert.Equal(TimeSpan.FromSeconds(1), production.ReconnectBaseDelay);
+        Assert.Equal(TimeSpan.FromSeconds(30), production.ReconnectMaxDelay);
+        Assert.Equal(0.25, production.ReconnectJitterFraction);
+        Assert.InRange(
+            production.ComputeReconnectDelayForTest(int.MaxValue).TotalSeconds,
+            22.5,
+            30.0);
+    }
+
+    [Fact]
+    public async Task Backoff_FirstAttemptNoWait_ShortIdleSessionsDoNotReset_HealthySessionResets()
+    {
+        await using var server = new FakeServer();
+        using var stopCts = new CancellationTokenSource();
+        TcpClientAgent agent = CreateAgent(server.Port);
+        agent.ReconnectBaseDelay = TimeSpan.FromMilliseconds(100);
+        agent.ReconnectMaxDelay = TimeSpan.FromMilliseconds(400);
+        agent.ReconnectJitterFraction = 0.0;
+        agent.HealthySessionMinDuration = TimeSpan.FromSeconds(10);
+
+        long fakeSessionSeconds = 1;
+        agent.SessionElapsedForTest = _ => TimeSpan.FromSeconds(Volatile.Read(ref fakeSessionSeconds));
+
+        var delays = new List<TimeSpan>();
+        var delayGate = new object();
+        agent.ReconnectDelayForTest = (delay, _) =>
+        {
+            lock (delayGate)
+            {
+                delays.Add(delay);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        Task runTask = agent.RunAsync(stopCts.Token);
+        try
+        {
+            ServerPeer first = await server.AcceptAsync(AgentWait, "kết nối đầu");
+            Assert.Empty(DelaySnapshot(delays, delayGate)); // lần kết nối đầu không chờ backoff
+            await ReadHandshakeAndInitialFrameAsync(first, "agent-lifecycle");
+
+            // Phiên ngắn có inbound hợp lệ nhưng chưa đủ 10 s: không reset chuỗi lỗi.
+            await first.SendJsonAsync(
+                PacketType.PingPong,
+                new PingPongPayload { IsPong = false, SentAtUnixMs = 1 },
+                AgentWait);
+            await ReadUntilAsync(
+                first,
+                p => p.Type == PacketType.PingPong && p.DeserializeJson<PingPongPayload>()?.IsPong == true,
+                "PONG phiên ngắn",
+                AgentWait);
+            first.Close();
+
+            // Server accept rồi đóng, không inbound: cũng không reset.
+            ServerPeer second = await server.AcceptAsync(AgentWait, "kết nối sau phiên ngắn");
+            await ReadHandshakeAndInitialFrameAsync(second, "agent-lifecycle");
+            second.Close();
+
+            // Lặp discovery cùng endpoint không được reset backoff.
+            agent.UpdateDiscoveredServer("127.0.0.1", server.Port);
+            ServerPeer third = await server.AcceptAsync(AgentWait, "kết nối sau phiên im");
+            await ReadHandshakeAndInitialFrameAsync(third, "agent-lifecycle");
+            await third.SendJsonAsync(
+                PacketType.PingPong,
+                new PingPongPayload { IsPong = false, SentAtUnixMs = 2 },
+                AgentWait);
+            await ReadUntilAsync(
+                third,
+                p => p.Type == PacketType.PingPong && p.DeserializeJson<PingPongPayload>()?.IsPong == true,
+                "PONG phiên thứ ba",
+                AgentWait);
+            third.Close();
+
+            // Phiên khỏe: inbound hợp lệ + đủ thời gian ổn định theo đồng hồ giả -> reset về cơ số.
+            ServerPeer fourth = await server.AcceptAsync(AgentWait, "kết nối sau phiên thứ ba");
+            await ReadHandshakeAndInitialFrameAsync(fourth, "agent-lifecycle");
+            await fourth.SendJsonAsync(
+                PacketType.PingPong,
+                new PingPongPayload { IsPong = false, SentAtUnixMs = 3 },
+                AgentWait);
+            await ReadUntilAsync(
+                fourth,
+                p => p.Type == PacketType.PingPong && p.DeserializeJson<PingPongPayload>()?.IsPong == true,
+                "PONG phiên khỏe",
+                AgentWait);
+            Volatile.Write(ref fakeSessionSeconds, 10);
+            fourth.Close();
+
+            ServerPeer fifth = await server.AcceptAsync(AgentWait, "kết nối sau phiên khỏe");
+            await ReadHandshakeAndInitialFrameAsync(fifth, "agent-lifecycle");
+
+            Assert.Equal(
+                new[]
+                {
+                    TimeSpan.FromMilliseconds(100),
+                    TimeSpan.FromMilliseconds(200),
+                    TimeSpan.FromMilliseconds(400),
+                    TimeSpan.FromMilliseconds(100)
+                },
+                DelaySnapshot(delays, delayGate));
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stopCts, runTask);
+        }
+    }
+
+    [Fact]
+    public async Task Stop_WhileWaitingBackoff_DoesNotRetry()
+    {
+        int unusedPort = GetUnusedLoopbackPort();
+        using var stopCts = new CancellationTokenSource();
+        TcpClientAgent agent = CreateAgent(unusedPort);
+        agent.ReconnectBaseDelay = TimeSpan.FromMilliseconds(50);
+        agent.ReconnectMaxDelay = TimeSpan.FromMilliseconds(50);
+        agent.ReconnectJitterFraction = 0.0;
+
+        var delayEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int delayCalls = 0;
+        agent.ReconnectDelayForTest = async (_, ct) =>
+        {
+            Interlocked.Increment(ref delayCalls);
+            delayEntered.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+        };
+
+        Task runTask = agent.RunAsync(stopCts.Token);
+        await delayEntered.Task.WaitAsync(AgentWait);
+        Assert.Equal(1, agent.ConnectionAttemptsForTest);
+
+        stopCts.Cancel();
+        await runTask.WaitAsync(AgentWait);
+
+        Assert.Equal(1, delayCalls);
+        Assert.Equal(1, agent.ConnectionAttemptsForTest); // Stop khi đang chờ: không thử lại
+        Assert.False(agent.HasActiveConnectionForTest);
+        Assert.Equal(0, agent.LiveSessionTaskCountForTest);
+    }
+
+    [Fact]
+    public async Task FailSafeUnlock_StillRunsDuringBackoff()
+    {
+        await using var server = new FakeServer();
+        using var stopCts = new CancellationTokenSource();
+        TcpClientAgent agent = CreateAgent(server.Port);
+
+        var delayEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        agent.ReconnectDelayForTest = async (_, ct) =>
+        {
+            delayEntered.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+        };
+
+        Task runTask = agent.RunAsync(stopCts.Token);
+        try
+        {
+            ServerPeer peer = await server.AcceptAsync(AgentWait, "kết nối đầu");
+            await ReadHandshakeAndInitialFrameAsync(peer, "agent-lifecycle");
+            await peer.SendJsonAsync(PacketType.CmdLockInput, new LockInputPayload
+            {
+                CommandId = "backoff-lock",
+                Locked = true,
+                FailSafeUnlockSeconds = 1
+            }, AgentWait);
+            await ReadUntilAsync(
+                peer,
+                p => p.Type == PacketType.Ack
+                    && string.Equals(p.DeserializeJson<AckResponsePayload>()?.CommandId, "backoff-lock", StringComparison.Ordinal),
+                "ACK LOCK",
+                AgentWait);
+            Assert.True(agent.ControlExecutor.IsLocked);
+
+            peer.Close();
+            await delayEntered.Task.WaitAsync(AgentWait);
+            Assert.Equal(1, agent.ConnectionAttemptsForTest);
+
+            // Watchdog vẫn chạy độc lập trong lúc lifecycle đang chờ backoff.
+            await WaitUntilAsync(
+                () => !agent.ControlExecutor.IsLocked,
+                "fail-safe không unlock trong backoff",
+                TimeSpan.FromSeconds(3));
+            Assert.Equal(1, agent.ConnectionAttemptsForTest);
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stopCts, runTask);
+        }
+    }
+
+    [Fact]
+    public async Task EndpointChangedDuringBackoff_NextAttemptUsesNewPair()
+    {
+        await using var firstServer = new FakeServer();
+        await using var secondServer = new FakeServer();
+        using var stopCts = new CancellationTokenSource();
+        TcpClientAgent agent = CreateAgent(firstServer.Port);
+
+        var delayEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseDelay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        agent.ReconnectDelayForTest = async (_, ct) =>
+        {
+            delayEntered.TrySetResult();
+            await releaseDelay.Task.WaitAsync(ct);
+        };
+
+        Task runTask = agent.RunAsync(stopCts.Token);
+        try
+        {
+            ServerPeer first = await firstServer.AcceptAsync(AgentWait, "kết nối server cũ");
+            await ReadHandshakeAndInitialFrameAsync(first, "agent-lifecycle");
+            first.Close();
+            await delayEntered.Task.WaitAsync(AgentWait);
+
+            agent.UpdateDiscoveredServer("127.0.0.1", secondServer.Port);
+            releaseDelay.TrySetResult();
+
+            // Nếu Agent còn dùng endpoint cũ, secondServer sẽ không nhận được kết nối.
+            ServerPeer second = await secondServer.AcceptAsync(AgentWait, "kết nối server mới");
+            await ReadHandshakeAndInitialFrameAsync(second, "agent-lifecycle");
+            Assert.Equal(2, agent.ConnectionAttemptsForTest);
+            Assert.Null(await firstServer.TryAcceptAsync(TimeSpan.FromMilliseconds(250)));
+        }
+        finally
+        {
+            releaseDelay.TrySetResult();
+            await StopAgentAsync(agent, stopCts, runTask);
+        }
+    }
+
+    private static List<TimeSpan> DelaySnapshot(List<TimeSpan> delays, object gate)
+    {
+        lock (gate)
+        {
+            return delays.ToList();
+        }
+    }
+
     private static TcpClientAgent CreateAgent(int port, int sendTimeoutMs = ProtocolConstants.TcpSendTimeoutMs)
     {
         var agent = new TcpClientAgent(

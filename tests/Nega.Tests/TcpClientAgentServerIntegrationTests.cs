@@ -128,6 +128,84 @@ public sealed class TcpClientAgentServerIntegrationTests
     }
 
     /// <summary>
+    /// Server thật dừng hẳn rồi trở lại trên cùng cổng. Agent phải đi qua backoff, kết nối lại, nhận
+    /// PING thật (PONG tăng) và thực thi lệnh LOCK mới có ACK thật — không chỉ "connect được".
+    /// </summary>
+    [Fact]
+    public async Task ServerRestart_AgentRecoversAndServesHeartbeatAndCommand()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer firstServer, int port) = await TcpTestHarness.StartServerAsync(
+            registry,
+            telemetry,
+            maxConnections: 4,
+            pingIntervalMs: 400,
+            pongTimeoutMs: 2_000);
+
+        TcpClientAgent agent = CreateAgent(port, inboundLivenessTimeoutMs: 2_500, sendTimeoutMs: 2_000);
+        using var stop = new CancellationTokenSource();
+        Task run = agent.RunAsync(stop.Token);
+        bool firstServerStopped = false;
+        TcpControlServer? secondServer = null;
+        try
+        {
+            await TcpTestHarness.WaitUntilAsync(
+                () => registry.GetById(ClientId)?.IsTcpConnected == true, "Agent chưa đăng ký ban đầu", Wait);
+
+            await TcpTestHarness.StopServerAsync(firstServer);
+            firstServerStopped = true;
+            int attemptsAfterStop = agent.ConnectionAttemptsForTest;
+            await TcpTestHarness.WaitUntilAsync(
+                () => agent.ConnectionAttemptsForTest > attemptsAfterStop,
+                "Agent không thử lại sau khi Server dừng",
+                TimeSpan.FromSeconds(10));
+
+            (secondServer, int restartedPort) = await TcpTestHarness.StartServerAsync(
+                registry,
+                telemetry,
+                maxConnections: 4,
+                pingIntervalMs: 400,
+                pongTimeoutMs: 2_000,
+                port: port);
+            Assert.Equal(port, restartedPort);
+
+            int pongsBefore = agent.PongCountForTest;
+            await TcpTestHarness.WaitUntilAsync(
+                () => registry.GetById(ClientId)?.IsTcpConnected == true,
+                "Agent chưa phục hồi sau khi Server trở lại",
+                Wait);
+            await TcpTestHarness.WaitUntilAsync(
+                () => agent.PongCountForTest > pongsBefore,
+                "Agent không trao đổi heartbeat sau khi phục hồi",
+                Wait);
+
+            Assert.Equal(1, await secondServer.SendLockInputCommandAsync(ClientId, locked: true));
+            await TcpTestHarness.WaitUntilAsync(
+                () => agent.ControlExecutor.IsLocked,
+                "Agent không nhận lệnh LOCK sau khi phục hồi",
+                Wait);
+            await TcpTestHarness.WaitUntilAsync(
+                () => registry.GetById(ClientId)?.LastAckDetail.Contains("Đã khóa", StringComparison.Ordinal) == true,
+                "Server không nhận ACK LOCK sau khi phục hồi",
+                Wait);
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stop, run);
+            if (secondServer is not null)
+            {
+                await TcpTestHarness.StopServerAsync(secondServer);
+            }
+
+            if (!firstServerStopped)
+            {
+                await TcpTestHarness.StopServerAsync(firstServer);
+            }
+        }
+    }
+
+    /// <summary>
     /// Reconnect im lặng: phiên mới không có inbound nào, nhưng fail-safe vẫn unlock đúng hạn tính từ
     /// inbound cuối của <b>toàn Agent</b> — reconnect không được reset đồng hồ đó.
     /// Transport là loopback thật của Agent; đầu bên kia là listener im (không handshake, không PING).
