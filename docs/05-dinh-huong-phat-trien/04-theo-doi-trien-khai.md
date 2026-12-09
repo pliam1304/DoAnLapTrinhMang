@@ -12,7 +12,7 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
 | P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b hoàn thành sau review độc lập 53/53 pass (`84d7ec6`). P1c hoàn thành sau review độc lập tại `3344735` (67/67 pass, loopback macOS) |
-| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1/P2c2 hoàn thành; Codex 133/133 tại `d24f86e`. OC-05 → OC-05R → OC-05R2: **153/153 pass** (gồm integration Agent↔TcpControlServer thật), **CHỜ REVIEW**. Retry/ACK replay/backoff còn lại |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1/P2c2 hoàn thành; Codex 133/133 tại `d24f86e`. OC-05 → OC-05R → OC-05R2 → OC-05R3: **156/156 pass** (gồm integration Agent↔TcpControlServer thật), **CHỜ REVIEW**. Retry/ACK replay/backoff còn lại |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
 | P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
@@ -308,10 +308,23 @@ Base `9043a25`. Codex chạy độc lập **149/149 pass (32 s)** nhưng **chưa
 
 **Integration thật (bù cho giới hạn của OC-05R).** File mới `TcpClientAgentServerIntegrationTests`: Agent thật + `TcpControlServer` thật trên loopback, capture simulated — (1) sống qua nhiều heartbeat với 3 PONG **thật**, không reconnect; (2) LOCK/UNLOCK có ACK thật qua `LastAckDetail`, `SessionForTest(id).Close()` → Agent tự reconnect → lệnh trên phiên mới vẫn ACK; (3) silent reconnect vẫn unlock đúng hạn (`InRange(1.8, 4.0)` s). Thêm hook `PongCountForTest` vì không có nó test buộc phải tự bịa PONG.
 
-Test: watchdog **17/17** (3 lần), integration **3/3** (3 lần), full suite **153/153** (2 lần, 32 s/lần) = 149 baseline + 1 regression + 3 integration. Build 0 warning/0 error. Mutation **R1** (hoãn commit xuống sau ACK) đỏ đúng 1 case — pin đúng finding; **R2** (bỏ làm mới mốc trong callback) **xanh** vì là equivalent mutant (receiver vẫn mark sau await) — ghi trung thực, không coi là bằng chứng.
+Test: watchdog **17/17** (3 lần), integration **3/3** (3 lần), full suite **153/153** (2 lần, 32 s/lần) = 149 baseline + 1 regression + 3 integration. Build 0 warning/0 error. Mutation **R1** (hoãn commit xuống sau ACK) đỏ đúng 1 case — pin đúng finding; **R2** (bỏ làm mới mốc trong callback) **xanh** trong kịch bản cũ, nhưng **không phải equivalent mutant**: tham số cũ (policy nền 2 s, chờ 2.1 s, policy mới 5 s) không quan sát được khác biệt, và receiver chỉ mark sau `await`. OC-05R3 đã sửa kịch bản (mốc cũ 2.2 s > policy mới 2 s, giữ ACK qua watchdog) và mutation này **đỏ** — xem mục OC-05R3.
 
 **Hiệu chỉnh docs.** Nhận định ở OC-05R "`dotnet test` không rebuild khi đổi nội dung file" là **sai**; đã kiểm chứng bằng `#error` + mtime bằng đúng mtime DLL → MSBuild vẫn biên dịch lại. Sự cố gốc chỉ còn mô tả đúng như quan sát, **nguyên nhân chưa xác định**. Đã sửa cả sổ tay và log OC-05R.
 
 **graphify.** Skill có thật ở `Foundation-Project/.agents/skills/graphify/SKILL.md` nhưng thuộc dự án khác; binary chưa cài, repo này không có `graphify-out/` ⇒ không cài mới, **rà caller thủ công** và ghi rõ.
 
 Giới hạn: `applied=true` chưa có test pin được (phòng thủ bổ sung); integration chỉ loopback máy đơn; grace 2 × liveness chưa đo LAN; không retry/backoff/TLS/UI/OS thật/benchmark. **Chờ Codex review, không push/merge.**
+
+## OC-05R3 — Snapshot fail-safe nhất quán, publish phiên trước watchdog, callback theo connection nguồn (09/12/2026)
+
+Base `876dcc0` (docs) / code `4371f42`; baseline **153/153 pass**. Code/test `d251442`; docs commit riêng. Chi tiết + mutation: `nguyen-log/04-kiem-thu/2026-12-09-oc-05r3.md`. P2c3 vẫn **CHỜ REVIEW**, chưa nghiệm thu.
+
+- **Một snapshot bất biến.** `FailSafeState(Locked, FailSafeSeconds, LastInboundTicks)` được thay nguyên khối dưới `_failSafeGate`; watchdog đọc một reference, quyết định trên đó, rồi recheck `ReferenceEquals` trước khi hạ khóa. Gate không giữ qua `await`. Xóa `_isApplied`/`MarkApplied()`/`Snapshot()` vì chỉ đặt một chiều, không bảo đảm thế hệ trạng thái.
+- **Callback trước ACK, theo nguồn.** `OnLockAppliedByExecutor` dùng `_ackConnection.Value` (connection nguồn), không dùng `_activeConnection`; chỉ mark liveness phiên nếu nguồn vẫn active. Executor gọi callback **trước** khi gán `_isLocked`. Lệnh phiên cũ không kéo dài phiên mới.
+- **Publish phiên sau khi khởi tạo mốc.** `_activeSessionActivatedTicks`, `_activeSessionLastInboundTicks`, `_activeSessionHasInbound = 0` được ghi **trước** `Volatile.Write(ref _activeConnection, ...)`; bỏ reset sau frame đầu. Sau idle/reconnect, watchdog không còn dùng mốc phiên cũ để abort phiên mới trong lúc handshake/frame đầu.
+- **Hiệu chỉnh R2.** R2 cũ **không phải equivalent mutant**: kịch bản cũ (mốc 2.1 s < policy mới 5 s) không quan sát được; nếu ACK bị chặn, dòng mark sau `await` chưa chạy. Test mới dùng mốc cũ 2.2 s > policy mới 2 s và giữ ACK qua ≥2 tick watchdog; mutation bỏ làm mới mốc **đỏ** đúng assertion.
+
+Test: watchdog **20/20**, integration thật **3/3** (giữ nguyên 3 case R2), 3 regression mới lặp **3/3 ba lần**, full suite **156/156** (36 s) = 153 baseline + 3 test mới; build **0 warning/0 error**. Mutation: M1 callback sau ACK đỏ; M2 bỏ làm mới mốc đỏ (R2 không tương đương); M3 đọc ticks/policy cũ đỏ; M4 publish trước khởi tạo phiên đỏ; M5 callback dùng `activeConnection` đỏ. Sau phục hồi: grep marker = 0.
+
+**graphify:** không dùng được (skill ở dự án khác, binary chưa cài, không có `graphify-out/`) → rà caller thủ công, không nhận đã dùng. Giới hạn: test dùng seam nội bộ + delay/`PeriodicTimer`, loopback máy đơn; không LAN/Windows/TLS/UI/OS thật/benchmark; chưa chứng minh mọi interleaving. **Chờ Codex review, không push/merge.**

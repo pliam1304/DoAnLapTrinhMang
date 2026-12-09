@@ -372,7 +372,7 @@ OC-05 do **OpenCode** triển khai (`1e7b362`), **Codex** review (`9d2e789`). Op
 
 Chi tiết + số liệu: `04-kiem-thu/2026-12-08-oc-05r2.md`.
 
-**Lỗi thứ tự.** `ExecuteLockCommandAsync` đặt `_isLocked` rồi `await SendAckSafeAsync`, còn Agent chỉ `ApplyLockPolicy` **sau** await đó. ACK nghẽn ⇒ máy đã khóa nhưng policy/mốc vẫn là bộ cũ ⇒ watchdog mở khóa ngay. Sửa: executor nhận callback `onLockApplied` (tham số tuỳ chọn cuối, không phá caller cũ) chạy **đồng bộ trước khi ghi ACK**; Agent đặt policy + mốc trong callback ấy. Thêm `MarkApplied()` + `Snapshot()` để watchdog đọc `(locked, applied)` **một lần** thay vì đọc `IsLocked` rồi đọc policy ở hai thời điểm.
+**Lỗi thứ tự.** `ExecuteLockCommandAsync` đặt `_isLocked` rồi `await SendAckSafeAsync`, còn Agent chỉ `ApplyLockPolicy` **sau** await đó. ACK nghẽn ⇒ máy đã khóa nhưng policy/mốc vẫn là bộ cũ ⇒ watchdog mở khóa ngay. Sửa: executor nhận callback `onLockApplied` (tham số tuỳ chọn cuối, không phá caller cũ) chạy **đồng bộ trước khi ghi ACK**; Agent đặt policy + mốc trong callback ấy. Thêm `MarkApplied()` + `Snapshot()` để watchdog đọc `(locked, applied)` **một lần** thay vì đọc `IsLocked` rồi đọc policy ở hai thời điểm. **OC-05R3 đã bỏ `MarkApplied()`/`Snapshot()`**: chúng chỉ đặt một chiều và không đại diện cho một thế hệ trạng thái; xem mục OC-05R3 bên dưới.
 
 Ai sửa chỗ này sau: commit **phải** trước ACK. Đảo lại là tái tạo đúng lỗi, và `SlowAck_AfterNewLockAccepted_...` sẽ đỏ (đã kiểm chứng bằng mutation R1).
 
@@ -383,3 +383,21 @@ Ai sửa chỗ này sau: commit **phải** trước ACK. Đảo lại là tái t
 **Integration thật.** `TcpClientAgentServerIntegrationTests` chạy Agent thật ↔ `TcpControlServer` thật trên loopback (3 case): sống qua nhiều heartbeat, LOCK/UNLOCK có ACK thật rồi reconnect và phục vụ lại, silent reconnect vẫn unlock đúng hạn. Để quan sát PONG **thật** cần hook `PongCountForTest` (tăng sau khi ghi PONG thành công) — không có hook thì test buộc phải tự bịa PONG.
 
 **graphify.** Skill thật nằm ở `/Users/caotiendattx/Developer/Foundation-Project/.agents/skills/graphify/SKILL.md` (dự án khác); máy **chưa cài** binary (`which graphify` → not found) và dự án này **không** có `graphify-out/`. Không cài mới (ngoài phạm vi) ⇒ rà caller **thủ công**. Lần sau nếu cần: cài graphify rồi `graphify query "..."` trên repo này mới có giá trị; đừng nhắc tên skill mà không chạy.
+
+### OC-05R3 — một snapshot fail-safe, thứ tự publish phiên, callback theo nguồn (09/12/2026)
+
+Chi tiết + số liệu: `04-kiem-thu/2026-12-09-oc-05r3.md`. Base `876dcc0`/`4371f42`, code/test `d251442`.
+
+**Đừng đọc rời trạng thái fail-safe.** Ba đại lượng `locked`, `FailSafeSeconds`, mốc inbound phải đến từ **cùng một** instance bất biến (`FailSafeState`), cập nhật dưới `_failSafeGate`. Watchdog đọc một reference, quyết định trên reference đó, rồi trước khi hạ khóa phải recheck `ReferenceEquals(_failSafeState, state)` dưới gate. Nếu LOCK/UNLOCK mới chen vào, bỏ tick đó. Gate chỉ bọc vài phép bộ nhớ, **không** giữ qua `await`.
+
+**Đừng thêm lại `_isApplied` kiểu một chiều.** Cờ chỉ chuyển `false → true` không đại diện cho thế hệ trạng thái: nó không reset khi LOCK/UNLOCK mới, nên không chứng minh snapshot hiện tại đã nhất quán. OC-05R3 đã xóa `_isApplied`, `MarkApplied()`, `Snapshot()`; `_isLocked` chỉ còn là cờ volatile cho executor/hiển thị. Nếu cần biết "lệnh đã commit chưa", dùng chính snapshot fail-safe có thế hệ, không dùng cờ phụ.
+
+**Thứ tự publish phiên.** `_activeConnection` chỉ được publish **sau khi** đã ghi `_activeSessionActivatedTicks`, `_activeSessionLastInboundTicks`, `_activeSessionHasInbound = 0`. Nếu publish trước, watchdog có thể thấy connection mới + mốc phiên cũ và abort phiên mới trong lúc handshake/frame đầu. Không reset mốc sau frame đầu (sẽ nới grace). Fail-safe toàn Agent vẫn **không** reset khi reconnect; chỉ liveness phiên mới reset.
+
+**Callback liveness phải theo connection nguồn.** `OnLockAppliedByExecutor` dùng `_ackConnection.Value`, không dùng `_activeConnection`; chỉ mark liveness nếu nguồn vẫn active. Lệnh của phiên cũ/gọi executor trực tiếp không được "cứu" phiên mới. Executor gọi callback **trước** khi gán `_isLocked`, để không có khoảng executor đã khóa nhưng snapshot Agent chưa commit.
+
+**Bài học mutation R2 (quan trọng).** Mutation "chỉ áp policy, bỏ làm mới mốc" từng xanh trong OC-05R2 và bị ghi sai là **equivalent mutant**. Thực tế kịch bản cũ không quan sát được: mốc cũ 2.1 s < policy mới 5 s, và receiver chỉ mark **sau** `await`; nếu ACK bị chặn thì dòng mark đó chưa chạy. Test đúng phải để mốc cũ **vượt policy mới** và giữ ACK qua vài tick watchdog; khi đó bỏ làm mới mốc sẽ mở khóa sớm và test đỏ. Khi mutation xanh, kiểm tra kịch bản có thật sự phân biệt được hai code path trước khi kết luận tương đương.
+
+**Hiệu chỉnh nhận định `activeConnection` của OC-05R2.** Log cũ nói publish trước khi khởi tạo mốc là "chủ ý, không nới grace". Đó **không** phải hành vi an toàn: nó tạo cửa sổ abort phiên mới bằng mốc phiên cũ. OC-05R3 sửa bằng thứ tự publish đúng và test `DelayedInitialFrame_AfterIdleReconnect_...`.
+
+**Bằng chứng.** Watchdog 20/20, integration thật 3/3, 3 regression mới lặp 3/3 ba lần, full **156/156** (36 s), build 0 warning/0 error. Mutation M1 (callback sau ACK), M2 (bỏ làm mới mốc), M3 (đọc ticks/policy cũ), M4 (publish trước khởi tạo phiên), M5 (dùng `activeConnection`) đều đỏ đúng case. Giới hạn: seam nội bộ + delay/250 ms tick, loopback máy đơn; không LAN/Windows/TLS/UI/OS thật/benchmark.
