@@ -41,10 +41,9 @@ public sealed class RemoteControlExecutor
     private readonly object _dedupGate = new();
     private readonly Dictionary<CommandKey, CommandRecord> _dedup = new();
 
-    // Watchdog của Agent đọc _isLocked trên thread khác với thread nhận lệnh, nên phải có biên đồng bộ:
-    // ghi trạng thái khóa xong mới ghi "đã áp dụng", và watchdog đọc snapshot một lần qua IsApplied.
+    // Watchdog của Agent đọc trạng thái khóa trên thread khác với thread nhận lệnh; ghi volatile
+    // đủ cho cờ hiển thị. Quyết định fail-safe dùng snapshot bất biến bên Agent, không dùng cờ này.
     private volatile bool _isLocked;
-    private volatile bool _isApplied;
     private string? _activeAlertId;
     private string? _activeAlertTitle;
     private string? _activeAlertMessage;
@@ -55,26 +54,6 @@ public sealed class RemoteControlExecutor
 
     public bool IsLocked => _isLocked;
 
-    /// <summary>
-    /// Snapshot <b>một lần</b> cho watchdog: trạng thái khóa + việc lệnh đã được áp dụng trọn vẹn
-    /// (kể cả policy fail-safe phía Agent) chưa. Không dùng "đang không khóa" làm dấu hiệu "chưa áp dụng",
-    /// vì UNLOCK hợp lệ cũng hợp lệ. <c>_isApplied</c> được ghi SAU <c>_isLocked</c> nên thấy true
-    /// thì mọi trạng thái đi kèm đã nhất quán.
-    /// </summary>
-    public (bool Locked, bool Applied) Snapshot()
-    {
-        bool applied = _isApplied;
-        return (_isLocked, applied);
-    }
-
-    /// <summary>
-    /// Xác nhận lệnh LOCK/UNLOCK đã áp dụng trọn vẹn phía Agent (policy + mốc an toàn đã được đặt).
-    /// Gọi ngay trước khi ACK được gửi đi.
-    /// </summary>
-    public void MarkApplied()
-    {
-        _isApplied = true;
-    }
     public string? ActiveAlertTitle => _activeAlertTitle;
     public string? ActiveAlertMessage => _activeAlertMessage;
 
@@ -94,8 +73,8 @@ public sealed class RemoteControlExecutor
     /// <summary>
     /// Các tham số sau <paramref name="sendAckCallback"/> là seam cho test (đồng hồ, scheduler, trần,
     /// cửa sổ lưu). Production dùng mặc định, nên caller cũ không phải sửa.
-    /// <paramref name="onLockApplied"/> chạy ĐỒNG BỘ ngay sau khi trạng thái khóa được áp và TRƯỚC khi
-    /// ACK đi — nơi Agent đặt policy fail-safe + mốc an toàn để watchdog không đọc snapshot cũ.
+    /// <paramref name="onLockApplied"/> chạy ĐỒNG BỘ khi lệnh LOCK/UNLOCK được chấp nhận và TRƯỚC khi
+    /// ACK đi — nơi Agent commit policy fail-safe + mốc an toàn + trạng thái khóa trong một snapshot.
     /// </summary>
     public RemoteControlExecutor(
         string clientId,
@@ -210,20 +189,18 @@ public sealed class RemoteControlExecutor
             case DedupDecision.Execute:
                 try
                 {
-                    _isLocked = cmd.Locked;
-
-                    // Policy fail-safe + mốc an toàn của Agent phải nhất quán với trạng thái khóa TRƯỚC
-                    // khi ACK được ghi. Nếu đợi sau await I/O, watchdog có thể đọc snapshot cũ (policy cũ
-                    // + mốc đã quá hạn) và mở khóa ngay trong khi LOCK mới đã có hiệu lực.
+                    // Callback chạy TRƯỚC khi gán _isLocked: Agent commit snapshot fail-safe
+                    // (locked + policy + mốc) dưới gate của nó. Nếu watchdog quyết định unlock cũ
+                    // trong lúc này, nó thấy _isLocked cũ/chưa đổi; sau callback executor mới gán
+                    // trạng thái mới, nên LOCK mới không bị hạ cờ bởi quyết định cũ.
                     _onLockApplied?.Invoke(cmd);
+                    _isLocked = cmd.Locked;
                 }
                 finally
                 {
                     Complete(key, record!);
                 }
 
-                // Chỉ tới đây mới "áp dụng trọn vẹn": watchdog được phép coi snapshot là nhất quán.
-                MarkApplied();
                 await SendAckSafeAsync(BuildLockAck(cmd, actionName)).ConfigureAwait(false);
                 return CommandDisposition.Applied;
 

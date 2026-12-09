@@ -48,15 +48,21 @@ public sealed class TcpClientAgent
     private int _liveSessionTasks;
     private int _captureLoopRunning;
 
-    // OC-05R: hai đồng hồ tách biệt.
-    // - _lastInboundTicks: mốc inbound hợp lệ cuối của toàn Agent -> chỉ dùng cho fail-safe, không reset reconnect.
-    // - _activeSessionActivatedTicks/_activeSessionHasInbound: trạng thái của phiên active -> dùng cho grace
-    //   inbound đầu và liveness-abort. Phiên mới luôn bắt đầu lại từ mốc kích hoạt của chính nó.
-    private long _lastInboundTicks = Stopwatch.GetTimestamp();
+    // OC-05R3: trạng thái fail-safe là MỘT snapshot bất biến (locked + policy + mốc inbound toàn Agent).
+    // Watchdog đọc một reference duy nhất, không đọc rời timestamp/policy/locked ở ba thời điểm.
+    // _failSafeGate chỉ bảo vệ vài phép đọc/ghi bộ nhớ, không bao giờ giữ qua await.
+    private readonly object _failSafeGate = new();
+    private FailSafeState _failSafeState = new(
+        false,
+        ProtocolConstants.FailSafeAutoUnlockSeconds,
+        Stopwatch.GetTimestamp());
+
+    // Trạng thái liveness của riêng phiên active. Được khởi tạo TRƯỚC khi publish _activeConnection
+    // để watchdog không đọc mốc của phiên cũ trong lúc handshake/frame đầu của phiên mới còn chạy.
     private long _activeSessionActivatedTicks = Stopwatch.GetTimestamp();
+    private long _activeSessionLastInboundTicks = Stopwatch.GetTimestamp();
     private int _activeSessionHasInbound;
     private int _pongCount;
-    private int _failSafeUnlockSeconds = ProtocolConstants.FailSafeAutoUnlockSeconds;
     private int _watchdogLoopRunning;
 
     public bool IsConnected => _isConnected;
@@ -71,13 +77,29 @@ public sealed class TcpClientAgent
     internal bool CaptureLoopRunningForTest => Volatile.Read(ref _captureLoopRunning) != 0;
     internal bool WatchdogLoopRunningForTest => Volatile.Read(ref _watchdogLoopRunning) != 0;
     internal SemaphoreSlim? ActiveWriteLockForTest => Volatile.Read(ref _activeConnection)?.WriteLock;
-    internal int EffectiveFailSafeUnlockSecondsForTest => Volatile.Read(ref _failSafeUnlockSeconds);
+    internal int EffectiveFailSafeUnlockSecondsForTest
+    {
+        get
+        {
+            lock (_failSafeGate)
+            {
+                return _failSafeState.FailSafeSeconds;
+            }
+        }
+    }
 
     /// <summary>
     /// Đếm PONG đã ghi thành công. Dùng cho integration với Server thật: chứng minh Agent trả lời
     /// PING thật nhiều lần trên cùng phiên, thay vì test tự bịa PONG.
     /// </summary>
     internal int PongCountForTest => Volatile.Read(ref _pongCount);
+
+    /// <summary>
+    /// Seam test: điểm dừng sau khi watchdog đọc trạng thái fail-safe và trước khi ra quyết định.
+    /// Cho phép dựng interleaving tất định "LOCK mới commit giữa lúc watchdog đã đọc bộ cũ".
+    /// Null trong production nên không thêm nhánh chờ.
+    /// </summary>
+    internal Func<CancellationToken, Task>? WatchdogBeforeDecisionForTest { get; set; }
 
     public TcpClientAgent(
         string clientId,
@@ -153,7 +175,11 @@ public sealed class TcpClientAgent
             // Stop chủ động: không để khóa mô phỏng bị kẹt chỉ vì watchdog/connection đã dừng.
             if (ct.IsCancellationRequested)
             {
-                _controlExecutor.TriggerFailSafeUnlockIfDisconnected();
+                lock (_failSafeGate)
+                {
+                    _failSafeState = _failSafeState with { Locked = false };
+                    _controlExecutor.TriggerFailSafeUnlockIfDisconnected();
+                }
             }
         }
     }
@@ -181,6 +207,13 @@ public sealed class TcpClientAgent
                 }
 
                 connection = new TcpConnection(tcpClient);
+                // Khởi tạo trạng thái phiên TRƯỚC khi publish: watchdog có thể chạy bất kỳ lúc nào
+                // sau Volatile.Write, kể cả khi handshake/frame đầu chưa xong. Dùng mốc của phiên cũ
+                // ở đây sẽ abort phiên mới ngay sau một lần idle/reconnect.
+                long sessionActivatedTicks = Stopwatch.GetTimestamp();
+                Volatile.Write(ref _activeSessionActivatedTicks, sessionActivatedTicks);
+                Volatile.Write(ref _activeSessionLastInboundTicks, sessionActivatedTicks);
+                Volatile.Write(ref _activeSessionHasInbound, 0);
                 Volatile.Write(ref _activeConnection, connection);
                 await RunConnectionAsync(connection, ct).ConfigureAwait(false);
             }
@@ -269,10 +302,9 @@ public sealed class TcpClientAgent
             }
 
             // Frame còn trong slot thuộc phiên trước; capture chỉ chạy khi _isConnected nên frame
-            // publish sau đây thuộc phiên mới.
+            // publish sau đây thuộc phiên mới. Mốc activation/liveness đã được khởi tạo trước khi
+            // publish _activeConnection, không reset lại ở đây (tránh nới grace sau frame đầu).
             _frameSlot.Clear();
-            Volatile.Write(ref _activeSessionActivatedTicks, Stopwatch.GetTimestamp());
-            Volatile.Write(ref _activeSessionHasInbound, 0);
             _isConnected = true;
             // Không đánh dấu liveness/fail-safe ở đây: connect/handshake/ghi frame thành công không phải
             // bằng chứng Server còn đáp ứng inbound. Chỉ gói inbound hợp lệ mới gia hạn fail-safe.
@@ -594,30 +626,47 @@ public sealed class TcpClientAgent
             return;
         }
 
-        Volatile.Write(ref _lastInboundTicks, Stopwatch.GetTimestamp());
+        long now = Stopwatch.GetTimestamp();
+        lock (_failSafeGate)
+        {
+            _failSafeState = _failSafeState with { LastInboundTicks = now };
+        }
+
+        // Mốc liveness của riêng phiên: callback/lệnh của phiên cũ không được kéo dài phiên mới.
+        Volatile.Write(ref _activeSessionLastInboundTicks, now);
         Volatile.Write(ref _activeSessionHasInbound, 1);
     }
 
     /// <summary>
-    /// Chạy ĐỒNG BỘ bởi executor ngay sau khi trạng thái khóa được áp và TRƯỚC khi ACK được ghi.
-    /// Mục đích: policy fail-safe và mốc an toàn phải nhất quán với trạng thái khóa tại cùng thời điểm,
-    /// để watchdog không đọc snapshot cũ (policy cũ + mốc đã quá hạn) trong lúc ACK bị nghẽn.
-    /// Chỉ được gọi cho lệnh đã qua validation ở executor (không có đường rejected tới đây) và luôn ngay
-    /// sau await I/O gần nhất, nên đây là đoạn thuần bộ nhớ, không giữ lock đồng bộ xuyên await.
+    /// Chạy ĐỒNG BỘ bởi executor ngay sau khi lệnh LOCK/UNLOCK được chấp nhận và TRƯỚC khi ACK được ghi.
+    /// Mục đích: trạng thái khóa, policy fail-safe và mốc an toàn phải được commit trong MỘT lần ghi
+    /// (một snapshot bất biến), để watchdog không đọc được LOCK mới đi kèm policy/mốc cũ.
+    /// Liveness của phiên dùng đúng connection nguồn của lệnh (<see cref="_ackConnection"/>), không dùng
+    /// <see cref="_activeConnection"/>: lệnh của phiên cũ không được gia hạn phiên mới.
     /// </summary>
     private void OnLockAppliedByExecutor(LockInputPayload cmd)
     {
-        ApplyLockPolicy(cmd.FailSafeUnlockSeconds);
-        MarkInboundLiveness(Volatile.Read(ref _activeConnection), RemoteControlExecutor.CommandDisposition.Applied);
-    }
+        TcpConnection? source = _ackConnection.Value;
+        bool sourceIsActive = source is not null
+            && ReferenceEquals(Volatile.Read(ref _activeConnection), source)
+            && !source.IsClosed;
 
-    private void ApplyLockPolicy(int requestedSeconds)
-    {
+        long now = Stopwatch.GetTimestamp();
         int clamped = Math.Clamp(
-            requestedSeconds,
+            cmd.FailSafeUnlockSeconds,
             ProtocolConstants.MinFailSafeAutoUnlockSeconds,
             ProtocolConstants.MaxFailSafeAutoUnlockSeconds);
-        Volatile.Write(ref _failSafeUnlockSeconds, clamped);
+
+        lock (_failSafeGate)
+        {
+            _failSafeState = new FailSafeState(cmd.Locked, clamped, now);
+        }
+
+        if (sourceIsActive)
+        {
+            Volatile.Write(ref _activeSessionLastInboundTicks, now);
+            Volatile.Write(ref _activeSessionHasInbound, 1);
+        }
     }
 
     private async Task LivenessWatchdogLoopAsync(CancellationToken ct)
@@ -630,22 +679,33 @@ public sealed class TcpClientAgent
             {
                 TcpConnection? connection = Volatile.Read(ref _activeConnection);
 
-                long lastInbound = Volatile.Read(ref _lastInboundTicks);
-                double noInboundSeconds = Stopwatch.GetElapsedTime(lastInbound).TotalSeconds;
-                int failSafeSeconds = Volatile.Read(ref _failSafeUnlockSeconds);
-
-                // Snapshot MỘT LẦN thay vì đọc IsLocked rồi đọc policy ở hai thời điểm khác nhau: nếu đọc
-                // rời, một LOCK mới vừa áp (policy mới + mốc mới) có thể bị đánh giá bằng policy cũ.
-                // Applied=false nghĩa là lệnh đang trong lúc áp (ACK chưa gửi) -> không đủ căn cứ để unlock.
-                (bool locked, bool applied) = _controlExecutor.Snapshot();
-
-                if (locked && applied && noInboundSeconds >= failSafeSeconds)
+                FailSafeState state;
+                lock (_failSafeGate)
                 {
-                    // Fail-safe độc lập reconnect/connect/handshake: chỉ dùng mốc inbound hợp lệ cuối
-                    // của toàn Agent, không bao giờ reset ở connect/reconnect/phiên mới. Vì vậy lệnh bị
-                    // từ chối không trì hoãn unlock thật, và một phiên reconnect không có inbound cũng
-                    // không làm fail-safe chạy lại từ đầu.
-                    _controlExecutor.TriggerFailSafeUnlockIfDisconnected();
+                    state = _failSafeState;
+                }
+
+                if (WatchdogBeforeDecisionForTest is { } pauseBeforeDecision)
+                {
+                    await pauseBeforeDecision(ct).ConfigureAwait(false);
+                }
+
+                // Quyết định trên MỘT snapshot bất biến: locked, policy và mốc inbound đến từ cùng
+                // một lần ghi. Nếu LOCK mới commit trong lúc chờ seam, reference đã đổi -> không được
+                // dùng snapshot cũ để mở khóa; bỏ qua tick này và để tick sau đánh giá state mới.
+                if (state.Locked
+                    && Stopwatch.GetElapsedTime(state.LastInboundTicks).TotalSeconds >= state.FailSafeSeconds)
+                {
+                    lock (_failSafeGate)
+                    {
+                        if (ReferenceEquals(_failSafeState, state))
+                        {
+                            _failSafeState = state with { Locked = false };
+                            // Gọi trong cùng gate: LOCK mới (publish state dưới gate này) không thể
+                            // chen giữa quyết định và việc hạ cờ khóa của executor.
+                            _controlExecutor.TriggerFailSafeUnlockIfDisconnected();
+                        }
+                    }
                 }
 
                 if (connection is null || connection.IsClosed)
@@ -653,15 +713,15 @@ public sealed class TcpClientAgent
                     continue;
                 }
 
-                // Grace inbound đầu cho từng phiên: mốc kích hoạt phiên + hạn riêng của phiên.
-                // Đồng hồ fail-safe xuyên reconnect (_lastInboundTicks) không được dùng để abort phiên mới,
-                // vì sau một lần timeout nó đã quá hạn và phiên reconnect sẽ bị đóng trước PING đầu.
-                // Sau khi đã có inbound hợp lệ trên phiên này, quay về mốc inbound cuối.
-                long livenessBaseTicks = Volatile.Read(ref _activeSessionHasInbound) == 1
-                    ? lastInbound
+                // Liveness của phiên active dùng mốc RIÊNG của phiên, không dùng mốc fail-safe toàn Agent:
+                // callback/lệnh của phiên cũ không được gia hạn phiên mới. Mốc activation đã được khởi tạo
+                // trước khi publish _activeConnection nên không còn khoảng hở handshake/frame đầu.
+                bool hasInbound = Volatile.Read(ref _activeSessionHasInbound) == 1;
+                long livenessBaseTicks = hasInbound
+                    ? Volatile.Read(ref _activeSessionLastInboundTicks)
                     : Volatile.Read(ref _activeSessionActivatedTicks);
                 double noSessionInboundMs = Stopwatch.GetElapsedTime(livenessBaseTicks).TotalMilliseconds;
-                double sessionGraceMs = Volatile.Read(ref _activeSessionHasInbound) == 1
+                double sessionGraceMs = hasInbound
                     ? _inboundLivenessTimeoutMs
                     : _sessionInboundGraceMs;
 
@@ -685,6 +745,13 @@ public sealed class TcpClientAgent
             Interlocked.Exchange(ref _watchdogLoopRunning, 0);
         }
     }
+
+    /// <summary>
+    /// Snapshot fail-safe bất biến: trạng thái khóa, policy và mốc inbound toàn Agent. Mọi cập nhật
+    /// tạo một instance mới dưới <see cref="_failSafeGate"/>; watchdog đọc một reference nên không thể
+    /// thấy policy/mốc/locked lai giữa hai lần cập nhật.
+    /// </summary>
+    private sealed record FailSafeState(bool Locked, int FailSafeSeconds, long LastInboundTicks);
 
     /// <summary>
     /// Ownership của một phiên TCP: socket, stream, write lock và token vòng đời. Không tái sử dụng sau lỗi.

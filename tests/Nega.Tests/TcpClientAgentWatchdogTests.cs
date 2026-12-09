@@ -204,14 +204,14 @@ public sealed class TcpClientAgentWatchdogTests
     /// <summary>
     /// OC-05R2 finding: executor đặt <c>_isLocked</c> rồi mới <c>await SendAckSafeAsync</c>, trong khi
     /// Agent chỉ gọi <c>ApplyLockPolicy</c>/<c>MarkInboundLiveness</c> SAU await đó. Giữ ACK bằng write lock
-    /// của phiên, để mốc inbound cũ gần/vượt hạn fail-safe 2 s, rồi gửi một LOCK hợp lệ mới (policy 5 s).
+    /// của phiên, để mốc inbound cũ vượt hạn của policy MỚI, rồi gửi một LOCK hợp lệ mới.
     ///
     /// Kỳ vọng: trạng thái khóa, policy fail-safe và mốc an toàn phải nhất quán NGAY khi lệnh được chấp nhận,
-    /// không phải sau ACK. Nếu không, watchdog đọc snapshot cũ (policy 2 s + mốc đã 2.1 s) và mở khóa ngay
-    /// trong khi LOCK mới đã có hiệu lực — fail-safe mở khóa sớm đúng lúc Agent vừa khóa máy.
+    /// không phải sau ACK. Tham số được chọn để mutation "chỉ áp policy, bỏ làm mới mốc" bị bắt:
+    /// mốc cũ 2.2 s &gt; policy mới 2 s, nếu mốc không được làm mới trước ACK thì watchdog mở khóa ngay.
     /// </summary>
     [Fact]
-    public async Task SlowAck_AfterNewLockAccepted_WatchdogDoesNotUnlockWithStalePolicy()
+    public async Task SlowAck_AfterNewLockAccepted_WatchdogDoesNotUnlockWithStalePolicyOrTimestamp()
     {
         await using var server = new FakeServer();
         using var stop = new CancellationTokenSource();
@@ -224,17 +224,18 @@ public sealed class TcpClientAgentWatchdogTests
             ServerPeer peer = await server.AcceptAsync(Wait, "kết nối");
             await ReadHandshakeAndInitialFrameAsync(peer, "agent-watchdog");
 
-            // Chính sách nền 2 s; mốc inbound được làm mới bởi chính LOCK này.
+            // Chính sách nền 3 s; mốc inbound được làm mới bởi chính LOCK này.
             await peer.SendJsonAsync(PacketType.CmdLockInput,
-                new LockInputPayload { CommandId = "slow-ack-base", Locked = true, FailSafeUnlockSeconds = 2 }, Wait);
+                new LockInputPayload { CommandId = "slow-ack-base", Locked = true, FailSafeUnlockSeconds = 3 }, Wait);
             await ReadUntilAsync(peer, p => IsAck(p, "slow-ack-base", "LOCK"), "ACK LOCK nền", Wait);
             Assert.True(agent.ControlExecutor.IsLocked);
-            Assert.Equal(2, agent.EffectiveFailSafeUnlockSecondsForTest);
+            Assert.Equal(3, agent.EffectiveFailSafeUnlockSecondsForTest);
 
-            // Để mốc an toàn cũ vượt hạn 2 s (biên 100 ms cho jitter) — trạng thái "chuẩn bị fail-safe".
-            await Task.Delay(2_100);
+            // Mốc cũ vượt hạn policy MỚI (2 s) nhưng chưa vượt policy nền 3 s — đúng điều kiện
+            // để bắt mutation bỏ làm mới mốc trước ACK.
+            await Task.Delay(2_200);
 
-            // Giữ ACK qua write lock của đúng phiên: ACK của LOCK mới không thể ghi trong ~2 s.
+            // Giữ ACK qua write lock của đúng phiên: ACK của LOCK mới không thể ghi trong ~0.6 s.
             SemaphoreSlim? writeLock = agent.ActiveWriteLockForTest;
             Assert.NotNull(writeLock);
             await writeLock!.WaitAsync(Wait);
@@ -243,17 +244,21 @@ public sealed class TcpClientAgentWatchdogTests
             try
             {
                 await peer.SendJsonAsync(PacketType.CmdLockInput,
-                    new LockInputPayload { CommandId = "slow-ack-new", Locked = true, FailSafeUnlockSeconds = 5 }, Wait);
+                    new LockInputPayload { CommandId = "slow-ack-new", Locked = true, FailSafeUnlockSeconds = 2 }, Wait);
 
                 // Executor đã nhận lệnh và đang chờ callback ACK. Phải chờ POLICY chứ không thể chờ
                 // IsLocked: LOCK nền đã khóa từ trước nên IsLocked đúng ngay cả khi lệnh mới chưa tới.
-                await WaitUntilAsync(() => agent.EffectiveFailSafeUnlockSecondsForTest == 5,
+                await WaitUntilAsync(() => agent.EffectiveFailSafeUnlockSecondsForTest == 2,
                     "executor áp policy của LOCK mới", TimeSpan.FromSeconds(2));
 
-                // Snapshot ngay TRONG lúc ACK còn bị chặn.
-                policyAppliedWhileAckBlocked = agent.EffectiveFailSafeUnlockSecondsForTest == 5;
+                // ACK vẫn bị giữ qua ít nhất 2 tick watchdog (250 ms/tick = 500 ms). Nếu mốc cũ
+                // 2.2 s không được làm mới cùng policy 2 s, watchdog sẽ mở khóa ngay trong cửa sổ này.
+                await Task.Delay(600);
+
+                policyAppliedWhileAckBlocked = agent.EffectiveFailSafeUnlockSecondsForTest == 2;
                 lockedWhileAckBlocked = agent.ControlExecutor.IsLocked;
-                Assert.True(lockedWhileAckBlocked, "LOCK mới phải đã có hiệu lực trước khi ACK ghi xong.");
+                Assert.True(lockedWhileAckBlocked,
+                    "Watchdog đã mở khóa bằng mốc cũ trong khi LOCK mới (2 s) đang hiệu lực.");
             }
             finally
             {
@@ -264,15 +269,190 @@ public sealed class TcpClientAgentWatchdogTests
                 peer, p => IsAck(p, "slow-ack-new", "LOCK"), "ACK LOCK mới", Wait);
             Assert.True(ackAfterRelease.DeserializeJson<AckResponsePayload>()?.Success);
 
-            // Lõi của finding: cùng một thời điểm, khóa đã áp dụng nhưng policy vẫn là 2 s.
             Assert.True(policyAppliedWhileAckBlocked,
                 "Policy fail-safe phải được áp cùng lúc với trạng thái khóa, không phải sau khi ACK ghi xong.");
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stop, run);
+        }
+    }
 
-            // Hệ quả quan sát được: watchdog đã có snapshot cũ (2 s) trong khi mốc đã quá hạn -> máy bị mở khóa
-            // ngay sau LOCK mới. Phải còn khóa tới hạn THẬT của policy mới (5 s tính từ lúc chấp nhận lệnh).
-            await WaitUntilAsync(() => true, "nhường một nhịp watchdog", TimeSpan.FromMilliseconds(400));
+    /// <summary>
+    /// OC-05R3 interleaving có signal: watchdog đọc bộ fail-safe cũ (đang MỞ khóa, policy 1 s, mốc đã
+    /// 1.2 s) rồi dừng trước quyết định. Trong lúc dừng, một LOCK mới policy 300 s commit (ACK bình
+    /// thường). Nếu watchdog dùng mốc/policy cũ đọc trước đó để quyết định, nó sẽ mở khóa LOCK mới ngay;
+    /// đúng ra quyết định phải dựa trên một snapshot nhất quán hoặc thấy state đã đổi thì bỏ qua.
+    /// </summary>
+    [Fact]
+    public async Task Watchdog_StaleReadAcrossNewLock_DoesNotUnlockCommittedLock()
+    {
+        await using var server = new FakeServer();
+        using var stop = new CancellationTokenSource();
+        var agent = CreateAgent(server.Port, inboundLivenessTimeoutMs: 30_000, failSafeUnlockSeconds: 30);
+
+        Task run = agent.RunAsync(stop.Token);
+        try
+        {
+            ServerPeer peer = await server.AcceptAsync(Wait, "kết nối");
+            await ReadHandshakeAndInitialFrameAsync(peer, "agent-watchdog");
+
+            // Trạng thái nền: policy 1 s, đang MỞ khóa, mốc inbound đã cũ hơn 1 s.
+            await peer.SendJsonAsync(PacketType.CmdLockInput,
+                new LockInputPayload { CommandId = "stale-lock", Locked = true, FailSafeUnlockSeconds = 1 }, Wait);
+            await ReadUntilAsync(peer, p => IsAck(p, "stale-lock", "LOCK"), "ACK LOCK", Wait);
+            await peer.SendJsonAsync(PacketType.CmdLockInput,
+                new LockInputPayload { CommandId = "stale-unlock", Locked = false, FailSafeUnlockSeconds = 1 }, Wait);
+            await ReadUntilAsync(peer, p => IsAck(p, "stale-unlock", "UNLOCK"), "ACK UNLOCK", Wait);
+            Assert.False(agent.ControlExecutor.IsLocked);
+
+            await Task.Delay(1_200); // mốc cũ > policy 1 s, nhưng đang mở khóa nên watchdog không unlock
+
+            var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int pauseOnce = 0;
+            agent.WatchdogBeforeDecisionForTest = async ct =>
+            {
+                if (Interlocked.Exchange(ref pauseOnce, 1) == 0)
+                {
+                    paused.TrySetResult();
+                    await resume.Task.WaitAsync(ct);
+                }
+            };
+
+            await paused.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+            // LOCK mới commit trong lúc watchdog đã đọc bộ cũ (locked=false, policy 1, mốc 1.2 s).
+            await peer.SendJsonAsync(PacketType.CmdLockInput,
+                new LockInputPayload { CommandId = "stale-new-lock", Locked = true, FailSafeUnlockSeconds = 300 }, Wait);
+            await ReadUntilAsync(peer, p => IsAck(p, "stale-new-lock", "LOCK"), "ACK LOCK mới", Wait);
+            Assert.True(agent.ControlExecutor.IsLocked);
+            Assert.Equal(300, agent.EffectiveFailSafeUnlockSecondsForTest);
+
+            resume.TrySetResult();
+
+            // Qua vài tick watchdog: quyết định phải dùng snapshot đã đọc (chưa khóa) hoặc thấy state
+            // đổi và bỏ qua; tuyệt đối không dùng mốc/policy cũ để mở LOCK mới.
+            await Task.Delay(700);
             Assert.True(agent.ControlExecutor.IsLocked,
-                "Watchdog đã mở khóa bằng policy/mốc cũ trong khi LOCK mới (5 s) đang có hiệu lực.");
+                "Watchdog đã mở LOCK mới bằng policy/mốc cũ đọc trước khi lệnh commit.");
+            Assert.Equal(300, agent.EffectiveFailSafeUnlockSecondsForTest);
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stop, run);
+        }
+    }
+
+    /// <summary>
+    /// OC-05R3 finding: <c>_activeConnection</c> được publish trước khi mốc phiên mới được khởi tạo.
+    /// Sau một lần idle đủ lâu, mốc phiên cũ đã quá liveness; khi reconnect, watchdog có thể abort
+    /// phiên mới ngay trong lúc handshake/frame đầu còn đang chạy. Test giữ frame đầu 700 ms
+    /// (&lt; grace phiên mới 1.2 s nhưng &gt; liveness phiên cũ 0.6 s) và đòi phiên mới sống.
+    /// </summary>
+    [Fact]
+    public async Task DelayedInitialFrame_AfterIdleReconnect_IsNotAbortedByOldSessionState()
+    {
+        await using var server = new FakeServer();
+        using var stop = new CancellationTokenSource();
+        // Liveness 600 ms -> grace phiên mới 1.2 s. Khoảng reconnect 1.5 s đủ làm mốc phiên cũ quá hạn.
+        var agent = CreateAgent(server.Port, inboundLivenessTimeoutMs: 600, failSafeUnlockSeconds: 30);
+
+        Task run = agent.RunAsync(stop.Token);
+        try
+        {
+            ServerPeer first = await server.AcceptAsync(Wait, "kết nối đầu");
+            await ReadHandshakeAndInitialFrameAsync(first, "agent-watchdog");
+            await first.SendJsonAsync(PacketType.PingPong,
+                new PingPongPayload { IsPong = false, SentAtUnixMs = 1 }, Wait);
+            await ReadUntilAsync(first,
+                p => p.Type == PacketType.PingPong && p.DeserializeJson<PingPongPayload>()?.IsPong == true,
+                "PONG phiên đầu", Wait);
+            first.Close();
+
+            // Chờ mốc inbound cũ vượt liveness trong lúc không có phiên active.
+            await Task.Delay(600);
+
+            var initialFrameBlocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseInitialFrame = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int blockNextScreenFrame = 0;
+            agent.WriteOverride = async (stream, type, payload, token) =>
+            {
+                if (type == PacketType.ScreenFrame && Interlocked.Exchange(ref blockNextScreenFrame, 1) == 0)
+                {
+                    initialFrameBlocked.TrySetResult();
+                    await releaseInitialFrame.Task.WaitAsync(token);
+                }
+
+                await PacketFramer.WriteFrameAsync(stream, type, payload, token);
+            };
+
+            ServerPeer second = await server.AcceptAsync(Wait, "reconnect");
+            PacketEnvelope handshake = await ReadUntilAsync(second, p => p.Type == PacketType.Handshake, "HANDSHAKE phiên mới", Wait);
+            Assert.Equal("agent-watchdog", handshake.DeserializeJson<HandshakePayload>()?.ClientId);
+
+            // Frame đầu bị giữ 700 ms: < grace 1.2 s của phiên mới, nhưng > liveness 0.6 s của phiên cũ.
+            await initialFrameBlocked.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            await Task.Delay(700);
+            await WaitNoNewConnectionAsync(server, TimeSpan.FromMilliseconds(300),
+                "phiên mới bị abort bằng mốc phiên cũ");
+
+            releaseInitialFrame.TrySetResult();
+            await ReadUntilAsync(second, p => p.Type == PacketType.ScreenFrame, "frame đầu sau khi release", Wait);
+            await second.SendJsonAsync(PacketType.PingPong,
+                new PingPongPayload { IsPong = false, SentAtUnixMs = 2 }, Wait);
+            await ReadUntilAsync(second,
+                p => p.Type == PacketType.PingPong && p.DeserializeJson<PingPongPayload>()?.IsPong == true,
+                "PONG phiên mới", Wait);
+
+            Assert.True(agent.IsConnected);
+            Assert.True(agent.ConnectionAttemptsForTest >= 2);
+        }
+        finally
+        {
+            agent.WriteOverride = null;
+            await StopAgentAsync(agent, stop, run);
+        }
+    }
+
+    /// <summary>
+    /// OC-05R3: callback <c>OnLockApplied</c> phải dùng connection NGUỒN của lệnh, không dùng
+    /// <c>_activeConnection</c>. Gọi executor trực tiếp (không có phiên TCP nguồn) phải áp khóa nhưng
+    /// KHÔNG được gia hạn liveness của phiên đang active — nếu không, một lệnh ngoài luồng/phiên cũ
+    /// có thể "cứu" phiên mới khỏi watchdog.
+    /// </summary>
+    [Fact]
+    public async Task LockAppliedWithoutSessionSource_DoesNotExtendActiveSessionLiveness()
+    {
+        await using var server = new FakeServer();
+        using var stop = new CancellationTokenSource();
+        var agent = CreateAgent(server.Port, inboundLivenessTimeoutMs: 600, failSafeUnlockSeconds: 30);
+
+        Task run = agent.RunAsync(stop.Token);
+        try
+        {
+            ServerPeer first = await server.AcceptAsync(Wait, "kết nối đầu");
+            await ReadHandshakeAndInitialFrameAsync(first, "agent-watchdog");
+            await first.SendJsonAsync(PacketType.PingPong,
+                new PingPongPayload { IsPong = false, SentAtUnixMs = 1 }, Wait);
+            await ReadUntilAsync(first,
+                p => p.Type == PacketType.PingPong && p.DeserializeJson<PingPongPayload>()?.IsPong == true,
+                "PONG", Wait);
+
+            // Gần hết cửa sổ liveness 600 ms nhưng chưa quá hạn.
+            await Task.Delay(450);
+
+            // Lệnh không có connection nguồn (gọi trực tiếp executor): được áp khóa, nhưng không
+            // được làm mới mốc inbound của phiên TCP active.
+            await agent.ControlExecutor.ExecuteLockCommandAsync(
+                new LockInputPayload { CommandId = "no-source-lock", Locked = true, FailSafeUnlockSeconds = 30 });
+            Assert.True(agent.ControlExecutor.IsLocked);
+
+            // Đúng: watchdog abort phiên ở mốc 600 ms tính từ PING (còn ~150 ms sau lệnh).
+            // Nếu callback dùng activeConnection, phiên sống thêm 600 ms và test hết giờ.
+            await WaitUntilAsync(() => !agent.IsConnected,
+                "phiên phải bị abort theo mốc liveness cũ, không được lệnh ngoài nguồn gia hạn",
+                TimeSpan.FromMilliseconds(350));
         }
         finally
         {
