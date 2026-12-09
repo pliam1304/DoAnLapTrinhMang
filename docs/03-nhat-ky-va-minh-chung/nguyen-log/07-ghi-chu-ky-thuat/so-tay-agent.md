@@ -13,6 +13,12 @@ title: Sổ tay bàn giao và kinh nghiệm cho agent
 3. Không đụng thay đổi người khác; stage rõ file/hunk. Build/test và kiểm diff trước commit. Giữ Git identity máy local.
 4. Ghi task, lý do, file/symbol, test thực chạy, commit và việc còn lại. Khi bất đồng với tài liệu cũ, ghi hiệu chỉnh có căn cứ, không nhận định quá mức.
 
+### Điều phối agent ↔ Codex (09/12/2026)
+
+- Executor chỉ làm **task hữu hạn** được giao: sửa, test, log, commit rồi **dừng chờ review**; không tự mở phase kế tiếp.
+- Khi người dùng báo agent đã xong, Codex review độc lập rồi **tự giao gói tiếp hoặc gói sửa lỗi**; không cần người dùng nhắc chuyển tiếp.
+- Executor nhận gói mới, bám đúng phạm vi, hoàn tất và dừng chờ review; không tự chạy các phase sau.
+
 ## Kiến thức đã kiểm chứng ngày 06/12/2026
 
 - `TcpClientAgent.UpdateDiscoveredServer` chỉ đổi đích lần kết nối sau, không ngắt phiên hiện tại.
@@ -420,7 +426,9 @@ Chi tiết + số liệu: `04-kiem-thu/2026-12-09-oc-05r4.md`. Base `937fc0c`/`d
 
 Chi tiết + số liệu: `04-kiem-thu/2026-12-09-oc-06.md`. Base `ba79f7a`, code/test `8d53198`.
 
-**Đừng reset backoff vì TCP connect/handshake/ghi JPEG.** Những thành công đó chỉ chứng minh socket mở được, không chứng minh Server đang phục vụ. Chuỗi lỗi chỉ được xóa khi phiên có **inbound hợp lệ** (đã qua disposition + reference check) **và** sống đủ **10 s kể từ inbound đầu tiên** của chính phiên, đo bằng `Stopwatch` đơn điệu. Server accept-rồi-đóng, phiên ngắn hoặc im đều phải tiếp tục tăng backoff.
+**Đừng reset backoff vì TCP connect/handshake/ghi JPEG.** Những thành công đó chỉ chứng minh socket mở được, không chứng minh Server đang phục vụ. Chuỗi lỗi chỉ được xóa khi phiên có **traffic inbound hợp lệ thực sự trải qua 10 s**: mốc inbound **cuối** trừ mốc inbound **đầu** ≥ 10 s, đo bằng `Stopwatch` đơn điệu. Tuổi phiên từ packet đầu không đủ: một PING rồi im tới watchdog có span 0 và **không** reset. Server accept-rồi-đóng, phiên ngắn hoặc im đều phải tiếp tục tăng backoff.
+
+**Chính sách phiên từng khỏe rồi mất mạng (OC-06R).** Nếu phiên đã tích lũy đủ traffic trải qua ngưỡng, nó được tính khỏe kể cả khi sau đó im và bị watchdog abort; lần mất mạng đó được xem là **lỗi mới** sau khi reset, nên delay kế tiếp về cơ số. Không tính tuổi bằng tổng thời gian cleanup: chỉ mốc inbound đầu/cuối của chính phiên mới có ý nghĩa.
 
 **Policy production:** cơ số 1 s, trần 30 s, jitter giảm 0–25% (`[0.75,1] × backoff`), lần kết nối đầu không chờ. Đây là quyết định thiết kế cho ~30 Agent, chưa đo LAN. `ComputeReconnectDelay` chặn số mũ, bão hòa bộ đếm và kẹp `[1 ms, trần]` nên delay luôn dương/hữu hạn, không overflow. Delay luôn dùng token chạy: Stop hủy ngay, không thử lại.
 
@@ -428,6 +436,8 @@ Chi tiết + số liệu: `04-kiem-thu/2026-12-09-oc-06.md`. Base `ba79f7a`, cod
 
 **Watchdog/fail-safe không thuộc backoff.** Chúng là vòng riêng; delay/connect không cập nhật `LastInboundTicks` và không kéo dài liveness. Test phải chặn delay seam rồi chứng minh fail-safe vẫn unlock trong lúc lifecycle đang chờ.
 
-**Bẫy test.** Dùng delay seam trả `Task.CompletedTask` để quan sát dãy backoff nhanh, nhưng phải có một test riêng dùng seam chặn + token để chứng minh Stop hủy. Muốn test reset mà không chờ 10 s, dùng clock seam `SessionElapsedForTest`; đặt đồng hồ giả **trước khi đóng phiên**. Mutation "mọi TCP connect là phiên khỏe" từng làm dãy `100/200/400/100` thành `100/100/100/100` — đỏ đúng chỗ.
+**Bẫy test.** Dùng delay seam trả `Task.CompletedTask` để quan sát dãy backoff nhanh, nhưng phải có một test riêng dùng seam chặn + token để chứng minh Stop hủy. Muốn test reset mà không chờ 10 s, dùng clock seam `SessionSpanForTest`; đặt span giả **trước khi đóng phiên**. Regression OC-06R dùng Agent thật + fake framed server, healthy-duration 50 ms < liveness 400 ms: một PING rồi im phải cho delay `200` (tiếp chuỗi), traffic 100 ms phải reset về `100`. Mutation "mọi inbound hợp lệ là khỏe" và mutation "mọi TCP connect là khỏe" đều đỏ đúng chỗ.
+
+**Bằng chứng OC-06R:** regression đỏ trước sửa (`100/100` thay vì `100/200`), xanh sau sửa 3/3 lần; targeted **65/65** (35 s); full **164/164** (35 s); build 0 warning/0 error. Chi tiết: `04-kiem-thu/2026-12-09-oc-06r.md`.
 
 **Bằng chứng:** 6 test mới **6/6**, lặp **3/3 lần**; targeted Agent/lifecycle/integration/executor **64/64** (35 s); full **163/163** (34 s); build 0 warning/0 error. Giới hạn: loopback máy đơn, server restart cùng cổng, seam nội bộ; chưa LAN/30 máy/Windows/TLS/UI/OS thật/benchmark; chưa retry lệnh/ACK replay. Graphify vẫn chưa dùng được → rà caller thủ công.
