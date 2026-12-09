@@ -89,6 +89,24 @@ public sealed class TcpClientAgent
     }
 
     /// <summary>
+    /// Trạng thái khóa theo nguồn fail-safe duy nhất, dùng cho regression interleaving. Không phải
+    /// nguồn quyết định thứ hai: đọc cùng <c>_failSafeState</c> dưới gate.
+    /// </summary>
+    internal bool FailSafeLockedForTest => GetFailSafeLocked();
+
+    /// <summary>
+    /// Nguồn trạng thái khóa duy nhất cho executor của Agent: đọc cùng snapshot fail-safe dưới gate.
+    /// Không có bản sao <c>_isLocked</c> thứ hai để lệch pha với watchdog.
+    /// </summary>
+    private bool GetFailSafeLocked()
+    {
+        lock (_failSafeGate)
+        {
+            return _failSafeState.Locked;
+        }
+    }
+
+    /// <summary>
     /// Đếm PONG đã ghi thành công. Dùng cho integration với Server thật: chứng minh Agent trả lời
     /// PING thật nhiều lần trên cùng phiên, thay vì test tự bịa PONG.
     /// </summary>
@@ -136,7 +154,9 @@ public sealed class TcpClientAgent
             : inboundLivenessTimeoutMs * 2;
         _captureService = new ScreenCaptureService(hostname, ipAddress, isSimulated, themeSeed);
         _controlExecutor = new RemoteControlExecutor(
-            clientId, hostname, isSimulated, SendAckAsync, onLockApplied: OnLockAppliedByExecutor);
+            clientId, hostname, isSimulated, SendAckAsync,
+            onLockApplied: OnLockAppliedByExecutor,
+            isLockedProvider: GetFailSafeLocked);
     }
 
     public void UpdateDiscoveredServer(string serverIp, int tcpPort)
@@ -641,6 +661,8 @@ public sealed class TcpClientAgent
     /// Chạy ĐỒNG BỘ bởi executor ngay sau khi lệnh LOCK/UNLOCK được chấp nhận và TRƯỚC khi ACK được ghi.
     /// Mục đích: trạng thái khóa, policy fail-safe và mốc an toàn phải được commit trong MỘT lần ghi
     /// (một snapshot bất biến), để watchdog không đọc được LOCK mới đi kèm policy/mốc cũ.
+    /// Executor của Agent đọc chính snapshot này qua <c>isLockedProvider</c>; không còn bản sao cờ khóa
+    /// thứ hai để lệch pha khi thread bị dừng giữa callback và bước gán cũ.
     /// Liveness của phiên dùng đúng connection nguồn của lệnh (<see cref="_ackConnection"/>), không dùng
     /// <see cref="_activeConnection"/>: lệnh của phiên cũ không được gia hạn phiên mới.
     /// </summary>

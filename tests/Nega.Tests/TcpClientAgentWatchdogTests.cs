@@ -345,6 +345,69 @@ public sealed class TcpClientAgentWatchdogTests
     }
 
     /// <summary>
+    /// OC-05R4 finding: callback publish <c>FailSafeState.Locked=true</c> dưới gate rồi rời gate,
+    /// executor mới gán <c>_isLocked</c> ngoài gate. Nếu thread bị dừng ở ranh giới đó quá hạn
+    /// fail-safe, watchdog hạ snapshot xuống <c>Locked=false</c>; khi thread tiếp tục, executor khóa
+    /// lại nhưng snapshot đã mở nên không còn tự mở. Test dùng signal tại đúng ranh giới, không sleep
+    /// ngẫu nhiên, và đòi hai nguồn trạng thái luôn nhất quán sau khi hết hạn.
+    /// </summary>
+    [Fact]
+    public async Task PausedLockCommit_AfterDeadline_DoesNotLeaveExecutorLockedWhileSnapshotUnlocked()
+    {
+        await using var server = new FakeServer();
+        using var stop = new CancellationTokenSource();
+        // Liveness rộng để watchdog chỉ có thể hạ snapshot bằng nhánh fail-safe của LOCK 1 s.
+        var agent = CreateAgent(server.Port, inboundLivenessTimeoutMs: 30_000, failSafeUnlockSeconds: 30);
+        Task run = agent.RunAsync(stop.Token);
+        using var applied = new ManualResetEventSlim();
+        using var resume = new ManualResetEventSlim();
+
+        try
+        {
+            ServerPeer peer = await server.AcceptAsync(Wait, "kết nối");
+            await ReadHandshakeAndInitialFrameAsync(peer, "agent-watchdog");
+
+            // Bắt đúng cửa sổ giữa callback (snapshot Locked=true) và bước gán trạng thái executor.
+            agent.ControlExecutor.AfterOnLockAppliedForTest = () =>
+            {
+                applied.Set();
+                resume.Wait(Wait);
+            };
+
+            await peer.SendJsonAsync(PacketType.CmdLockInput,
+                new LockInputPayload { CommandId = "paused-lock", Locked = true, FailSafeUnlockSeconds = 1 }, Wait);
+
+            Assert.True(applied.Wait(Wait), "executor chưa tới ranh giới callback/áp trạng thái");
+            Assert.True(agent.FailSafeLockedForTest,
+                "callback phải publish snapshot Locked=true trước khi test dừng thread");
+
+            // Chờ watchdog thật sự hết hạn và hạ snapshot, không dựa vào sleep mù.
+            await WaitUntilAsync(() => !agent.FailSafeLockedForTest,
+                "watchdog hết hạn fail-safe và hạ snapshot", TimeSpan.FromSeconds(3));
+
+            // Thread nhận lệnh vẫn đang dừng: không được có executor khóa trong khi watchdog đã mở.
+            Assert.False(agent.ControlExecutor.IsLocked,
+                "Executor báo khóa trong khi snapshot fail-safe đã mở");
+
+            resume.Set();
+            PacketEnvelope ack = await ReadUntilAsync(
+                peer, p => IsAck(p, "paused-lock", "LOCK"), "ACK LOCK sau khi resume", Wait);
+            Assert.True(ack.DeserializeJson<AckResponsePayload>()?.Success);
+
+            // Sau khi thread tiếp tục, executor không được tự khóa lại trong khi snapshot đã mở.
+            Assert.False(agent.FailSafeLockedForTest);
+            Assert.False(agent.ControlExecutor.IsLocked,
+                "Sau khi resume, executor khóa nhưng watchdog đã mở: trạng thái lệch và không còn fail-safe.");
+        }
+        finally
+        {
+            resume.Set();
+            agent.ControlExecutor.AfterOnLockAppliedForTest = null;
+            await StopAgentAsync(agent, stop, run);
+        }
+    }
+
+    /// <summary>
     /// OC-05R3 finding: <c>_activeConnection</c> được publish trước khi mốc phiên mới được khởi tạo.
     /// Sau một lần idle đủ lâu, mốc phiên cũ đã quá liveness; khi reconnect, watchdog có thể abort
     /// phiên mới ngay trong lúc handshake/frame đầu còn đang chạy. Test giữ frame đầu 700 ms

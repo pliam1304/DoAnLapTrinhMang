@@ -37,12 +37,14 @@ public sealed class RemoteControlExecutor
     private readonly int _dedupCapacity;
     private readonly TimeSpan _dedupRetention;
     private readonly Action<LockInputPayload>? _onLockApplied;
+    private readonly Func<bool>? _isLockedProvider;
 
     private readonly object _dedupGate = new();
     private readonly Dictionary<CommandKey, CommandRecord> _dedup = new();
 
-    // Watchdog của Agent đọc trạng thái khóa trên thread khác với thread nhận lệnh; ghi volatile
-    // đủ cho cờ hiển thị. Quyết định fail-safe dùng snapshot bất biến bên Agent, không dùng cờ này.
+    // Executor độc lập (test/không có Agent) dùng _isLocked. Khi Agent cung cấp _isLockedProvider,
+    // IsLocked đọc thẳng FailSafeState.Locked của Agent: chỉ có MỘT nguồn trạng thái khóa, không còn
+    // cửa sổ "snapshot đã khóa nhưng executor chưa khóa" (hoặc ngược lại).
     private volatile bool _isLocked;
     private string? _activeAlertId;
     private string? _activeAlertTitle;
@@ -52,7 +54,14 @@ public sealed class RemoteControlExecutor
     private DateTimeOffset? _shutdownTargetUtc;
     private CancellationTokenSource? _shutdownCts;
 
-    public bool IsLocked => _isLocked;
+    public bool IsLocked => _isLockedProvider?.Invoke() ?? _isLocked;
+
+    /// <summary>
+    /// Seam test: điểm dừng ngay sau khi <c>onLockApplied</c> publish snapshot fail-safe và trước khi
+    /// executor gán trạng thái khóa. Cho phép dựng interleaving tất định với watchdog mà không dựa vào
+    /// sleep ngẫu nhiên. Null trong production.
+    /// </summary>
+    internal Action? AfterOnLockAppliedForTest { get; set; }
 
     public string? ActiveAlertTitle => _activeAlertTitle;
     public string? ActiveAlertMessage => _activeAlertMessage;
@@ -75,6 +84,8 @@ public sealed class RemoteControlExecutor
     /// cửa sổ lưu). Production dùng mặc định, nên caller cũ không phải sửa.
     /// <paramref name="onLockApplied"/> chạy ĐỒNG BỘ khi lệnh LOCK/UNLOCK được chấp nhận và TRƯỚC khi
     /// ACK đi — nơi Agent commit policy fail-safe + mốc an toàn + trạng thái khóa trong một snapshot.
+    /// <paramref name="isLockedProvider"/> (tuỳ chọn) biến <see cref="IsLocked"/> thành view của nguồn
+    /// trạng thái duy nhất do caller sở hữu; khi có provider, executor không giữ bản sao có thẩm quyền.
     /// </summary>
     public RemoteControlExecutor(
         string clientId,
@@ -85,7 +96,8 @@ public sealed class RemoteControlExecutor
         int dedupCapacity = DefaultDedupCapacity,
         TimeSpan? dedupRetention = null,
         Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
-        Action<LockInputPayload>? onLockApplied = null)
+        Action<LockInputPayload>? onLockApplied = null,
+        Func<bool>? isLockedProvider = null)
     {
         if (dedupCapacity < 1)
         {
@@ -107,6 +119,7 @@ public sealed class RemoteControlExecutor
         _dedupRetention = retention;
         _delayAsync = delayAsync ?? ((delay, ct) => Task.Delay(delay, ct));
         _onLockApplied = onLockApplied;
+        _isLockedProvider = isLockedProvider;
     }
 
     private enum CommandFamily
@@ -189,12 +202,15 @@ public sealed class RemoteControlExecutor
             case DedupDecision.Execute:
                 try
                 {
-                    // Callback chạy TRƯỚC khi gán _isLocked: Agent commit snapshot fail-safe
-                    // (locked + policy + mốc) dưới gate của nó. Nếu watchdog quyết định unlock cũ
-                    // trong lúc này, nó thấy _isLocked cũ/chưa đổi; sau callback executor mới gán
-                    // trạng thái mới, nên LOCK mới không bị hạ cờ bởi quyết định cũ.
+                    // Callback commit snapshot fail-safe (locked + policy + mốc) và, khi Agent dùng
+                    // isLockedProvider, chính snapshot đó là nguồn trạng thái khóa duy nhất.
+                    // Không còn bước gán _isLocked riêng sau callback trong production.
                     _onLockApplied?.Invoke(cmd);
-                    _isLocked = cmd.Locked;
+                    AfterOnLockAppliedForTest?.Invoke();
+                    if (_isLockedProvider is null)
+                    {
+                        _isLocked = cmd.Locked;
+                    }
                 }
                 finally
                 {
@@ -224,9 +240,18 @@ public sealed class RemoteControlExecutor
 
     /// <summary>
     /// Cơ chế Fail-safe Auto-Unlock: Tự động mở khóa máy trạm nếu mất kết nối với Server quá 30 giây.
+    /// Khi executor có <c>isLockedProvider</c>, caller sở hữu nguồn trạng thái duy nhất và phải hạ
+    /// snapshot trước khi gọi; method không giữ bản sao khóa thứ hai để tự hạ.
     /// </summary>
     public void TriggerFailSafeUnlockIfDisconnected()
     {
+        if (_isLockedProvider is not null)
+        {
+            // Caller sở hữu nguồn trạng thái duy nhất và đã hạ snapshot trước khi gọi; executor
+            // không được giữ bản sao thứ hai để tự hạ.
+            return;
+        }
+
         if (_isLocked)
         {
             _isLocked = false;
