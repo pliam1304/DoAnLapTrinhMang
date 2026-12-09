@@ -12,7 +12,7 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
 | P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b hoàn thành sau review độc lập 53/53 pass (`84d7ec6`). P1c hoàn thành sau review độc lập tại `3344735` (67/67 pass, loopback macOS) |
-| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1/P2c2 hoàn thành; Codex 133/133 tại `d24f86e`. OC-05 → OC-05R → OC-05R2 → OC-05R3: **156/156 pass** (gồm integration Agent↔TcpControlServer thật), **CHỜ REVIEW**. Retry/ACK replay/backoff còn lại |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1/P2c2 hoàn thành; Codex 133/133 tại `d24f86e`. OC-05 → OC-05R → OC-05R2 → OC-05R3 → OC-05R4: **157/157 pass** (gồm integration Agent↔TcpControlServer thật), **CHỜ REVIEW**. Retry/ACK replay/backoff còn lại |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
 | P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
@@ -328,3 +328,15 @@ Base `876dcc0` (docs) / code `4371f42`; baseline **153/153 pass**. Code/test `d2
 Test: watchdog **20/20**, integration thật **3/3** (giữ nguyên 3 case R2), 3 regression mới lặp **3/3 ba lần**, full suite **156/156** (36 s) = 153 baseline + 3 test mới; build **0 warning/0 error**. Mutation: M1 callback sau ACK đỏ; M2 bỏ làm mới mốc đỏ (R2 không tương đương); M3 đọc ticks/policy cũ đỏ; M4 publish trước khởi tạo phiên đỏ; M5 callback dùng `activeConnection` đỏ. Sau phục hồi: grep marker = 0.
 
 **graphify:** không dùng được (skill ở dự án khác, binary chưa cài, không có `graphify-out/`) → rà caller thủ công, không nhận đã dùng. Giới hạn: test dùng seam nội bộ + delay/`PeriodicTimer`, loopback máy đơn; không LAN/Windows/TLS/UI/OS thật/benchmark; chưa chứng minh mọi interleaving. **Chờ Codex review, không push/merge.**
+
+## OC-05R4 — Một nguồn trạng thái khóa giữa executor và watchdog (09/12/2026)
+
+Base `937fc0c` (docs review OC-05R3), code `d251442`; Codex chạy độc lập **156/156 pass (36 s)** nhưng P2c3 **chưa nghiệm thu**. Code/test `5bbc63e`; docs commit riêng. Chi tiết + mutation: `nguyen-log/04-kiem-thu/2026-12-09-oc-05r4.md`.
+
+- **Race tái hiện được.** Callback publish `FailSafeState.Locked=true` dưới gate rồi rời gate; executor mới gán `_isLocked=true` ngoài gate. Thread dừng ở ranh giới quá hạn ⇒ watchdog hạ snapshot `Locked=false`; thread tiếp tục khóa lại nhưng snapshot đã mở, không còn fail-safe. Regression `PausedLockCommit_AfterDeadline_...` dùng seam signal tại đúng ranh giới, **đỏ trên base** với thông điệp “Sau khi resume, executor khóa nhưng watchdog đã mở”.
+- **Sửa gốc — một nguồn.** `RemoteControlExecutor` nhận `Func<bool>? isLockedProvider`; Agent truyền `GetFailSafeLocked`, nên `IsLocked` đọc thẳng `FailSafeState.Locked` dưới `_failSafeGate`. Khi có provider, executor không gán `_isLocked` sau callback và `TriggerFailSafeUnlockIfDisconnected` không tự hạ bản sao thứ hai. Không đảo thứ tự hai dòng, không giữ gate xuyên `await`.
+- **Rà đường trạng thái.** Fail-safe hạ snapshot dưới gate; Stop hạ snapshot rồi Trigger no-op; UNLOCK publish false; duplicate không đổi khóa/policy; rejected không đổi gì. ACK chậm vẫn commit trước ACK; `IsLocked` đúng ngay.
+- **Test:** regression mới **đỏ trước sửa**, **xanh 3/3 lần** sau sửa; targeted watchdog + integration thật + executor **45/45**; full **157/157** (37 s) = 156 baseline + 1 regression; build 0 warning/0 error. Mutation **M1** bỏ provider → regression **đỏ** đúng assertion. Giữ nguyên ACK chậm, stale snapshot, delayed frame và integration 3 case.
+- **graphify:** vẫn không dùng được (skill dự án khác, binary chưa cài, không có `graphify-out/`) → rà caller thủ công. Giới hạn: seam nội bộ + fail-safe thật 1 s, loopback máy đơn; không LAN/Windows/TLS/UI/OS thật/benchmark; chưa phủ mọi interleaving.
+
+**Chờ Codex review, không push/merge.**
