@@ -55,6 +55,7 @@ public sealed class TcpClientAgent
     private long _lastInboundTicks = Stopwatch.GetTimestamp();
     private long _activeSessionActivatedTicks = Stopwatch.GetTimestamp();
     private int _activeSessionHasInbound;
+    private int _pongCount;
     private int _failSafeUnlockSeconds = ProtocolConstants.FailSafeAutoUnlockSeconds;
     private int _watchdogLoopRunning;
 
@@ -71,6 +72,12 @@ public sealed class TcpClientAgent
     internal bool WatchdogLoopRunningForTest => Volatile.Read(ref _watchdogLoopRunning) != 0;
     internal SemaphoreSlim? ActiveWriteLockForTest => Volatile.Read(ref _activeConnection)?.WriteLock;
     internal int EffectiveFailSafeUnlockSecondsForTest => Volatile.Read(ref _failSafeUnlockSeconds);
+
+    /// <summary>
+    /// Đếm PONG đã ghi thành công. Dùng cho integration với Server thật: chứng minh Agent trả lời
+    /// PING thật nhiều lần trên cùng phiên, thay vì test tự bịa PONG.
+    /// </summary>
+    internal int PongCountForTest => Volatile.Read(ref _pongCount);
 
     public TcpClientAgent(
         string clientId,
@@ -106,7 +113,8 @@ public sealed class TcpClientAgent
             ? int.MaxValue
             : inboundLivenessTimeoutMs * 2;
         _captureService = new ScreenCaptureService(hostname, ipAddress, isSimulated, themeSeed);
-        _controlExecutor = new RemoteControlExecutor(clientId, hostname, isSimulated, SendAckAsync);
+        _controlExecutor = new RemoteControlExecutor(
+            clientId, hostname, isSimulated, SendAckAsync, onLockApplied: OnLockAppliedByExecutor);
     }
 
     public void UpdateDiscoveredServer(string serverIp, int tcpPort)
@@ -473,13 +481,11 @@ public sealed class TcpClientAgent
                         var cmd = packet.DeserializeJson<LockInputPayload>();
                         if (cmd is not null)
                         {
+                            // Policy fail-safe + mốc an toàn đã được đặt ĐỒNG BỘ trong executor, trước khi
+                            // ACK được ghi (OnLockAppliedByExecutor). Ở đây chỉ còn gia hạn liveness, và
+                            // vẫn phải đặt SAU await để watchdog không thấy snapshot cũ trong lúc ACK chậm.
                             RemoteControlExecutor.CommandDisposition disposition =
                                 await _controlExecutor.ExecuteLockCommandAsync(cmd).ConfigureAwait(false);
-                            // Policy fail-safe chỉ đổi khi executor thực sự chấp nhận LOCK mới.
-                            if (disposition == RemoteControlExecutor.CommandDisposition.Applied)
-                            {
-                                ApplyLockPolicy(cmd.FailSafeUnlockSeconds);
-                            }
 
                             // Rejected (ID rỗng/conflict/sổ đầy) không phải bằng chứng Server đang phục vụ.
                             MarkInboundLiveness(connection, disposition);
@@ -538,6 +544,8 @@ public sealed class TcpClientAgent
                             {
                                 return;
                             }
+
+                            Interlocked.Increment(ref _pongCount);
                         }
                         break;
                     }
@@ -574,20 +582,33 @@ public sealed class TcpClientAgent
     /// Lệnh bị từ chối (ID rỗng, cùng ID khác nội dung, sổ chống lặp đầy) không chứng minh Server đang phục vụ,
     /// nên không được kéo dài đồng hồ. Chỉ phiên đang active mới được mark; callback/packet cũ không "cứu" phiên mới.
     /// </summary>
-    private void MarkInboundLiveness(TcpConnection connection, RemoteControlExecutor.CommandDisposition disposition)
+    private void MarkInboundLiveness(TcpConnection? connection, RemoteControlExecutor.CommandDisposition disposition)
     {
         if (disposition == RemoteControlExecutor.CommandDisposition.Rejected)
         {
             return;
         }
 
-        if (!ReferenceEquals(Volatile.Read(ref _activeConnection), connection) || connection.IsClosed)
+        if (connection is null || !ReferenceEquals(Volatile.Read(ref _activeConnection), connection) || connection.IsClosed)
         {
             return;
         }
 
         Volatile.Write(ref _lastInboundTicks, Stopwatch.GetTimestamp());
         Volatile.Write(ref _activeSessionHasInbound, 1);
+    }
+
+    /// <summary>
+    /// Chạy ĐỒNG BỘ bởi executor ngay sau khi trạng thái khóa được áp và TRƯỚC khi ACK được ghi.
+    /// Mục đích: policy fail-safe và mốc an toàn phải nhất quán với trạng thái khóa tại cùng thời điểm,
+    /// để watchdog không đọc snapshot cũ (policy cũ + mốc đã quá hạn) trong lúc ACK bị nghẽn.
+    /// Chỉ được gọi cho lệnh đã qua validation ở executor (không có đường rejected tới đây) và luôn ngay
+    /// sau await I/O gần nhất, nên đây là đoạn thuần bộ nhớ, không giữ lock đồng bộ xuyên await.
+    /// </summary>
+    private void OnLockAppliedByExecutor(LockInputPayload cmd)
+    {
+        ApplyLockPolicy(cmd.FailSafeUnlockSeconds);
+        MarkInboundLiveness(Volatile.Read(ref _activeConnection), RemoteControlExecutor.CommandDisposition.Applied);
     }
 
     private void ApplyLockPolicy(int requestedSeconds)
@@ -613,7 +634,12 @@ public sealed class TcpClientAgent
                 double noInboundSeconds = Stopwatch.GetElapsedTime(lastInbound).TotalSeconds;
                 int failSafeSeconds = Volatile.Read(ref _failSafeUnlockSeconds);
 
-                if (_controlExecutor.IsLocked && noInboundSeconds >= failSafeSeconds)
+                // Snapshot MỘT LẦN thay vì đọc IsLocked rồi đọc policy ở hai thời điểm khác nhau: nếu đọc
+                // rời, một LOCK mới vừa áp (policy mới + mốc mới) có thể bị đánh giá bằng policy cũ.
+                // Applied=false nghĩa là lệnh đang trong lúc áp (ACK chưa gửi) -> không đủ căn cứ để unlock.
+                (bool locked, bool applied) = _controlExecutor.Snapshot();
+
+                if (locked && applied && noInboundSeconds >= failSafeSeconds)
                 {
                     // Fail-safe độc lập reconnect/connect/handshake: chỉ dùng mốc inbound hợp lệ cuối
                     // của toàn Agent, không bao giờ reset ở connect/reconnect/phiên mới. Vì vậy lệnh bị

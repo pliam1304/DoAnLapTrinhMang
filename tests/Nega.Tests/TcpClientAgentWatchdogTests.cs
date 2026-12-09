@@ -201,6 +201,85 @@ public sealed class TcpClientAgentWatchdogTests
         }
     }
 
+    /// <summary>
+    /// OC-05R2 finding: executor đặt <c>_isLocked</c> rồi mới <c>await SendAckSafeAsync</c>, trong khi
+    /// Agent chỉ gọi <c>ApplyLockPolicy</c>/<c>MarkInboundLiveness</c> SAU await đó. Giữ ACK bằng write lock
+    /// của phiên, để mốc inbound cũ gần/vượt hạn fail-safe 2 s, rồi gửi một LOCK hợp lệ mới (policy 5 s).
+    ///
+    /// Kỳ vọng: trạng thái khóa, policy fail-safe và mốc an toàn phải nhất quán NGAY khi lệnh được chấp nhận,
+    /// không phải sau ACK. Nếu không, watchdog đọc snapshot cũ (policy 2 s + mốc đã 2.1 s) và mở khóa ngay
+    /// trong khi LOCK mới đã có hiệu lực — fail-safe mở khóa sớm đúng lúc Agent vừa khóa máy.
+    /// </summary>
+    [Fact]
+    public async Task SlowAck_AfterNewLockAccepted_WatchdogDoesNotUnlockWithStalePolicy()
+    {
+        await using var server = new FakeServer();
+        using var stop = new CancellationTokenSource();
+        // Liveness rộng để watchdog chỉ có thể ra quyết định bằng nhánh fail-safe.
+        var agent = CreateAgent(server.Port, inboundLivenessTimeoutMs: 30_000, failSafeUnlockSeconds: 30);
+
+        Task run = agent.RunAsync(stop.Token);
+        try
+        {
+            ServerPeer peer = await server.AcceptAsync(Wait, "kết nối");
+            await ReadHandshakeAndInitialFrameAsync(peer, "agent-watchdog");
+
+            // Chính sách nền 2 s; mốc inbound được làm mới bởi chính LOCK này.
+            await peer.SendJsonAsync(PacketType.CmdLockInput,
+                new LockInputPayload { CommandId = "slow-ack-base", Locked = true, FailSafeUnlockSeconds = 2 }, Wait);
+            await ReadUntilAsync(peer, p => IsAck(p, "slow-ack-base", "LOCK"), "ACK LOCK nền", Wait);
+            Assert.True(agent.ControlExecutor.IsLocked);
+            Assert.Equal(2, agent.EffectiveFailSafeUnlockSecondsForTest);
+
+            // Để mốc an toàn cũ vượt hạn 2 s (biên 100 ms cho jitter) — trạng thái "chuẩn bị fail-safe".
+            await Task.Delay(2_100);
+
+            // Giữ ACK qua write lock của đúng phiên: ACK của LOCK mới không thể ghi trong ~2 s.
+            SemaphoreSlim? writeLock = agent.ActiveWriteLockForTest;
+            Assert.NotNull(writeLock);
+            await writeLock!.WaitAsync(Wait);
+            bool policyAppliedWhileAckBlocked;
+            bool lockedWhileAckBlocked;
+            try
+            {
+                await peer.SendJsonAsync(PacketType.CmdLockInput,
+                    new LockInputPayload { CommandId = "slow-ack-new", Locked = true, FailSafeUnlockSeconds = 5 }, Wait);
+
+                // Executor đã nhận lệnh và đang chờ callback ACK. Phải chờ POLICY chứ không thể chờ
+                // IsLocked: LOCK nền đã khóa từ trước nên IsLocked đúng ngay cả khi lệnh mới chưa tới.
+                await WaitUntilAsync(() => agent.EffectiveFailSafeUnlockSecondsForTest == 5,
+                    "executor áp policy của LOCK mới", TimeSpan.FromSeconds(2));
+
+                // Snapshot ngay TRONG lúc ACK còn bị chặn.
+                policyAppliedWhileAckBlocked = agent.EffectiveFailSafeUnlockSecondsForTest == 5;
+                lockedWhileAckBlocked = agent.ControlExecutor.IsLocked;
+                Assert.True(lockedWhileAckBlocked, "LOCK mới phải đã có hiệu lực trước khi ACK ghi xong.");
+            }
+            finally
+            {
+                writeLock.Release();
+            }
+
+            PacketEnvelope ackAfterRelease = await ReadUntilAsync(
+                peer, p => IsAck(p, "slow-ack-new", "LOCK"), "ACK LOCK mới", Wait);
+            Assert.True(ackAfterRelease.DeserializeJson<AckResponsePayload>()?.Success);
+
+            // Lõi của finding: cùng một thời điểm, khóa đã áp dụng nhưng policy vẫn là 2 s.
+            Assert.True(policyAppliedWhileAckBlocked,
+                "Policy fail-safe phải được áp cùng lúc với trạng thái khóa, không phải sau khi ACK ghi xong.");
+
+            // Hệ quả quan sát được: watchdog đã có snapshot cũ (2 s) trong khi mốc đã quá hạn -> máy bị mở khóa
+            // ngay sau LOCK mới. Phải còn khóa tới hạn THẬT của policy mới (5 s tính từ lúc chấp nhận lệnh).
+            await WaitUntilAsync(() => true, "nhường một nhịp watchdog", TimeSpan.FromMilliseconds(400));
+            Assert.True(agent.ControlExecutor.IsLocked,
+                "Watchdog đã mở khóa bằng policy/mốc cũ trong khi LOCK mới (5 s) đang có hiệu lực.");
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stop, run);
+        }
+    }
+
     [Fact]
     public async Task ServerAcceptsFramesButSilentInbound_AbortSessionAndFailSafeUnlocks()
     {

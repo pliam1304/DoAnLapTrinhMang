@@ -1,0 +1,315 @@
+using System.Net;
+using System.Net.Sockets;
+using Nega.Agent.TcpClient;
+using Nega.Common.Models;
+using Nega.Common.Protocol;
+using Nega.Server.State;
+using Nega.Server.TcpServer;
+using Xunit;
+
+namespace Nega.Tests;
+
+/// <summary>
+/// OC-05R2 integration: <b>Agent thật</b> (TcpClientAgent, capture mô phỏng) nói chuyện với
+/// <b>TcpControlServer thật</b> trên loopback — không fake server, không tự bịa PONG ở phía test.
+///
+/// Mục đích khác với regression: các case này chứng minh <i>đường ghép nối</i> (connect → grace →
+/// heartbeat → lệnh/ACK → mất kết nối → phục hồi) hoạt động, chứ không nhắm bắt một mutation cụ thể.
+/// Mọi bằng chứng là tín hiệu quan sát được (đếm lần kết nối, đếm PONG thật, LastAckDetail, trạng thái
+/// khóa) và đều có hạn tường minh — không "sleep rồi kiểm IsConnected".
+/// </summary>
+public sealed class TcpClientAgentServerIntegrationTests
+{
+    private const string ClientId = "agent-integration";
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// Phiên khỏe sống qua nhiều heartbeat. Quan hệ tham số phải đúng chiều: liveness của Agent
+    /// (2.5 s) phải RỘNG HƠN chu kỳ PING của Server (400 ms) — nếu liveness ngắn hơn chu kỳ PING thì
+    /// watchdog abort phiên khỏe một cách hợp lý (đó là hành vi đúng, không phải lỗi). Grace phiên mới
+    /// là 5 s, nên PING đầu tới trễ (400 ms) vẫn nằm gọn trong grace.
+    /// </summary>
+    [Fact]
+    public async Task HealthySession_SurvivesMultipleHeartbeats()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await TcpTestHarness.StartServerAsync(
+            registry,
+            telemetry,
+            maxConnections: 4,
+            pingIntervalMs: 400,
+            pongTimeoutMs: 2_000);
+
+        TcpClientAgent agent = CreateAgent(port, inboundLivenessTimeoutMs: 2_500, sendTimeoutMs: 2_000);
+        using var stop = new CancellationTokenSource();
+        Task run = agent.RunAsync(stop.Token);
+        try
+        {
+            await TcpTestHarness.WaitUntilAsync(
+                () => registry.GetById(ClientId)?.IsTcpConnected == true, "Agent chưa đăng ký với Server", Wait);
+            int attemptsAfterConnect = agent.ConnectionAttemptsForTest;
+
+            // Chờ 3 PONG thật của Agent (do PING thật của Server kích hoạt).
+            await TcpTestHarness.WaitUntilAsync(
+                () => agent.PongCountForTest >= 3, "Agent chưa trả đủ 3 PONG cho PING thật", Wait);
+
+            // Không reconnect lần nào: phiên đầu vẫn là phiên đang phục vụ.
+            Assert.Equal(attemptsAfterConnect, agent.ConnectionAttemptsForTest);
+            Assert.True(agent.IsConnected);
+            Assert.True(registry.GetById(ClientId)?.IsTcpConnected);
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stop, run);
+            await TcpTestHarness.StopServerAsync(server);
+        }
+    }
+
+    /// <summary>
+    /// LOCK/UNLOCK qua Server thật: Agent thật áp trạng thái và trả ACK thật; sau khi Server đóng phiên,
+    /// Agent tự reconnect và nhận lệnh mới thành công trên phiên mới.
+    /// </summary>
+    [Fact]
+    public async Task LockAckRoundTrip_OverRealServer_ThenReconnectAndServeAgain()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer server, int port) = await TcpTestHarness.StartServerAsync(
+            registry,
+            telemetry,
+            maxConnections: 4,
+            pingIntervalMs: 1_000,
+            pongTimeoutMs: 2_000);
+
+        TcpClientAgent agent = CreateAgent(port, inboundLivenessTimeoutMs: 5_000, sendTimeoutMs: 2_000);
+        using var stop = new CancellationTokenSource();
+        Task run = agent.RunAsync(stop.Token);
+        try
+        {
+            await TcpTestHarness.WaitUntilAsync(
+                () => registry.GetById(ClientId)?.IsTcpConnected == true, "Agent chưa đăng ký", Wait);
+
+            // LOCK thật: Agent áp trạng thái và Server nhận ACK thật.
+            Assert.Equal(1, await server.SendLockInputCommandAsync(ClientId, locked: true));
+            await TcpTestHarness.WaitUntilAsync(() => agent.ControlExecutor.IsLocked, "Agent chưa khóa", Wait);
+            await TcpTestHarness.WaitUntilAsync(
+                () => registry.GetById(ClientId)?.LastAckDetail.Contains("Đã khóa", StringComparison.Ordinal) == true,
+                "Server chưa nhận ACK LOCK từ Agent", Wait);
+
+            // UNLOCK thật: chiều ngược lại, ACK mang loại UNLOCK.
+            Assert.Equal(1, await server.SendLockInputCommandAsync(ClientId, locked: false));
+            await TcpTestHarness.WaitUntilAsync(() => !agent.ControlExecutor.IsLocked, "Agent chưa mở khóa", Wait);
+            await TcpTestHarness.WaitUntilAsync(
+                () => registry.GetById(ClientId)?.LastAckDetail.Contains("Đã mở khóa", StringComparison.Ordinal) == true,
+                "Server chưa nhận ACK UNLOCK từ Agent", Wait);
+
+            int before = agent.ConnectionAttemptsForTest;
+
+            // Server đóng socket của phiên: Agent phải tự reconnect (không dựa vào sleep).
+            server.SessionForTest(ClientId)?.Close();
+            await TcpTestHarness.WaitUntilAsync(
+                () => agent.ConnectionAttemptsForTest > before, "Agent không reconnect sau khi Server đóng phiên", Wait);
+            await TcpTestHarness.WaitUntilAsync(
+                () => registry.GetById(ClientId)?.IsTcpConnected == true, "Agent chưa đăng ký lại", Wait);
+
+            // Phiên MỚI: lệnh mới vẫn chạy, ACK vẫn về.
+            Assert.Equal(1, await server.SendLockInputCommandAsync(ClientId, locked: true));
+            await TcpTestHarness.WaitUntilAsync(() => agent.ControlExecutor.IsLocked, "Agent không khóa trên phiên mới", Wait);
+            await TcpTestHarness.WaitUntilAsync(
+                () => registry.GetById(ClientId)?.LastAckDetail.Contains("Đã khóa", StringComparison.Ordinal) == true,
+                "Server không nhận ACK trên phiên mới", Wait);
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stop, run);
+            await TcpTestHarness.StopServerAsync(server);
+        }
+    }
+
+    /// <summary>
+    /// Reconnect im lặng: phiên mới không có inbound nào, nhưng fail-safe vẫn unlock đúng hạn tính từ
+    /// inbound cuối của <b>toàn Agent</b> — reconnect không được reset đồng hồ đó.
+    /// Transport là loopback thật của Agent; đầu bên kia là listener im (không handshake, không PING).
+    /// </summary>
+    [Fact]
+    public async Task SilentReconnect_StillUnlocksAtFailSafeDeadline()
+    {
+        using var listener = new SilentListener();
+        TcpClientAgent agent = CreateAgent(listener.Port, inboundLivenessTimeoutMs: 800, sendTimeoutMs: 2_000);
+        using var stop = new CancellationTokenSource();
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        Task run = agent.RunAsync(stop.Token);
+        try
+        {
+            SocketSession first = await listener.AcceptAsync(Wait, "kết nối đầu");
+            await SocketSession.ReadHandshakeAndInitialFrameAsync(first, ClientId, Wait);
+            await first.SendJsonAsync(PacketType.CmdLockInput, new LockInputPayload
+            {
+                CommandId = "integration-silent-lock",
+                Locked = true,
+                FailSafeUnlockSeconds = 2
+            }, Wait);
+            await first.ReadUntilAckAsync("integration-silent-lock", "LOCK", Wait);
+            Assert.True(agent.ControlExecutor.IsLocked);
+
+            // Phiên im -> watchdog abort (~0.9 s) -> Agent reconnect vào listener im này.
+            SocketSession second = await listener.AcceptAsync(TimeSpan.FromSeconds(8), "reconnect sau phiên im");
+            await SocketSession.ReadHandshakeAndInitialFrameAsync(second, ClientId, Wait);
+
+            // Fail-safe 2 s tính từ inbound cuối của toàn Agent (LOCK ở ~0.1 s); reconnect không reset.
+            await TcpTestHarness.WaitUntilAsync(
+                () => !agent.ControlExecutor.IsLocked, "fail-safe không unlock xuyên reconnect", TimeSpan.FromSeconds(6));
+            Assert.InRange(stopwatch.Elapsed.TotalSeconds, 1.8, 4.0);
+            Assert.True(agent.ConnectionAttemptsForTest >= 2, "Kịch bản phải có reconnect thật.");
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stop, run);
+        }
+    }
+
+    private static TcpClientAgent CreateAgent(int port, int inboundLivenessTimeoutMs, int sendTimeoutMs)
+    {
+        var agent = new TcpClientAgent(
+            ClientId, "PC-INTEGRATION", "Windows 11", "127.0.0.1", isSimulated: true, themeSeed: 0,
+            sendTimeoutMs: sendTimeoutMs, inboundLivenessTimeoutMs: inboundLivenessTimeoutMs);
+        agent.UpdateDiscoveredServer("127.0.0.1", port);
+        return agent;
+    }
+
+    private static async Task StopAgentAsync(TcpClientAgent agent, CancellationTokenSource stop, Task run)
+    {
+        stop.Cancel();
+        await run.WaitAsync(Wait);
+        Assert.False(agent.CaptureLoopRunningForTest);
+        Assert.False(agent.WatchdogLoopRunningForTest);
+        Assert.False(agent.HasActiveConnectionForTest);
+        Assert.Equal(0, agent.LiveSessionTaskCountForTest);
+    }
+
+    /// <summary>Listener loopback không handshake, không PING — dùng cho kịch bản "Server im".</summary>
+    private sealed class SilentListener : IDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+
+        public SilentListener()
+        {
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+        }
+
+        public int Port { get; }
+
+        public async Task<SocketSession> AcceptAsync(TimeSpan timeout, string because)
+        {
+            using var cts = new CancellationTokenSource(timeout);
+            try
+            {
+                TcpClient client = await _listener.AcceptTcpClientAsync(cts.Token);
+                client.NoDelay = true;
+                return new SocketSession(client);
+            }
+            catch (OperationCanceledException)
+            {
+                throw new TimeoutException($"Hết giờ chờ {because}");
+            }
+        }
+
+        public void Dispose()
+        {
+            try { _listener.Stop(); } catch { }
+        }
+    }
+
+    private sealed class SocketSession : IDisposable
+    {
+        private readonly TcpClient _client;
+
+        public SocketSession(TcpClient client)
+        {
+            _client = client;
+            Stream = client.GetStream();
+        }
+
+        public NetworkStream Stream { get; }
+
+        public static async Task ReadHandshakeAndInitialFrameAsync(SocketSession session, string clientId, TimeSpan timeout)
+        {
+            using var cts = new CancellationTokenSource(timeout);
+            HandshakePayload? handshake = null;
+            bool sawFrame = false;
+            try
+            {
+                while (!sawFrame)
+                {
+                    PacketEnvelope? packet = await PacketFramer.ReadPacketAsync(session.Stream, cts.Token);
+                    if (packet is null)
+                    {
+                        throw new IOException("EOF trước khi nhận handshake/frame đầu");
+                    }
+
+                    if (packet.Type == PacketType.Handshake)
+                    {
+                        handshake = packet.DeserializeJson<HandshakePayload>();
+                    }
+                    else if (packet.Type == PacketType.ScreenFrame)
+                    {
+                        sawFrame = true;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw new TimeoutException("Hết giờ chờ handshake + frame đầu");
+            }
+
+            Assert.NotNull(handshake);
+            Assert.Equal(clientId, handshake!.ClientId);
+        }
+
+        public async Task SendJsonAsync<T>(PacketType type, T payload, TimeSpan timeout)
+        {
+            using var cts = new CancellationTokenSource(timeout);
+            await PacketFramer.WriteFrameAsync(Stream, type, PacketEnvelope.FromJson(type, payload).Payload, cts.Token);
+        }
+
+        public async Task<PacketEnvelope> ReadUntilAckAsync(string commandId, string commandType, TimeSpan timeout)
+        {
+            using var cts = new CancellationTokenSource(timeout);
+            try
+            {
+                while (true)
+                {
+                    PacketEnvelope? packet = await PacketFramer.ReadPacketAsync(Stream, cts.Token);
+                    if (packet is null)
+                    {
+                        throw new IOException($"EOF trước khi nhận ACK {commandType} {commandId}");
+                    }
+
+                    if (packet.Type != PacketType.Ack)
+                    {
+                        continue;
+                    }
+
+                    AckResponsePayload? ack = packet.DeserializeJson<AckResponsePayload>();
+                    if (ack is not null
+                        && string.Equals(ack.CommandId, commandId, StringComparison.Ordinal)
+                        && string.Equals(ack.CommandType, commandType, StringComparison.Ordinal))
+                    {
+                        return packet;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw new TimeoutException($"Hết giờ chờ ACK {commandType} {commandId}");
+            }
+        }
+
+        public void Dispose()
+        {
+            try { _client.Close(); } catch { }
+        }
+    }
+}
