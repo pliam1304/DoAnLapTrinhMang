@@ -6,6 +6,10 @@ title: Theo dõi các phase triển khai
 
 Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Người phụ trách phần công việc này: Cao Khôi Nguyên; WorkBuddy hỗ trợ đọc và triển khai, Codex giao việc và kiểm chứng. Không tự nhận phần đóng góp của thành viên khác.
 
+## Cập nhật review mới nhất — 09/12/2026
+
+Codex chấp nhận OC-05R4/P2c3 tại `f8299bd` (code `5bbc63e`), full suite độc lập **157/157 pass, 37 s**. Phạm vi nghiệm thu: logic watchdog/fail-safe và integration loopback mô phỏng. Các nhãn CHỜ REVIEW OC-05R4 bên dưới là lịch sử đã được cập nhật bởi kết luận này. P2 còn reconnect backoff/jitter, ACK timeout/replay/retry; chưa nghiệm thu Windows/LAN/30 máy. Chi tiết: `nguyen-log/04-kiem-thu/2026-12-09-review-oc-05r4.md`.
+
 ## Phase và cổng hoàn thành
 
 | Phase | Đầu ra | Cổng hoàn thành | Trạng thái |
