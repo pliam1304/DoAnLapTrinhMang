@@ -723,8 +723,8 @@ public sealed class TcpClientAgentLifecycleTests
         agent.ReconnectJitterFraction = 0.0;
         agent.HealthySessionMinDuration = TimeSpan.FromSeconds(10);
 
-        long fakeSessionSeconds = 1;
-        agent.SessionElapsedForTest = _ => TimeSpan.FromSeconds(Volatile.Read(ref fakeSessionSeconds));
+        long fakeTrafficSpanSeconds = 1;
+        agent.SessionSpanForTest = (_, _) => TimeSpan.FromSeconds(Volatile.Read(ref fakeTrafficSpanSeconds));
 
         var delays = new List<TimeSpan>();
         var delayGate = new object();
@@ -789,7 +789,7 @@ public sealed class TcpClientAgentLifecycleTests
                 p => p.Type == PacketType.PingPong && p.DeserializeJson<PingPongPayload>()?.IsPong == true,
                 "PONG phiên khỏe",
                 AgentWait);
-            Volatile.Write(ref fakeSessionSeconds, 10);
+            Volatile.Write(ref fakeTrafficSpanSeconds, 10);
             fourth.Close();
 
             ServerPeer fifth = await server.AcceptAsync(AgentWait, "kết nối sau phiên khỏe");
@@ -808,6 +808,106 @@ public sealed class TcpClientAgentLifecycleTests
         finally
         {
             await StopAgentAsync(agent, stopCts, runTask);
+        }
+    }
+
+    [Fact]
+    public async Task Backoff_SingleInboundThenSilence_DoesNotReset_StableTrafficResets()
+    {
+        await using var server = new FakeServer();
+        using var stopCts = new CancellationTokenSource();
+        // Quan hệ phải giữ: healthy-duration (50 ms) < liveness timeout (400 ms).
+        // Agent thật + fake framed server; constructor riêng để hạ liveness so với CreateAgent mặc định.
+        TcpClientAgent shortLiveness = new(
+            "agent-lifecycle",
+            "TEST-PC",
+            "macOS-simulated",
+            "10.10.0.42",
+            isSimulated: true,
+            themeSeed: 0,
+            sendTimeoutMs: ProtocolConstants.TcpSendTimeoutMs,
+            inboundLivenessTimeoutMs: 400);
+        shortLiveness.UpdateDiscoveredServer("127.0.0.1", server.Port);
+        shortLiveness.ReconnectBaseDelay = TimeSpan.FromMilliseconds(100);
+        shortLiveness.ReconnectMaxDelay = TimeSpan.FromMilliseconds(400);
+        shortLiveness.ReconnectJitterFraction = 0.0;
+        shortLiveness.HealthySessionMinDuration = TimeSpan.FromMilliseconds(50);
+        var delays = new List<TimeSpan>();
+        var delayGate = new object();
+        shortLiveness.ReconnectDelayForTest = (delay, _) =>
+        {
+            lock (delayGate)
+            {
+                delays.Add(delay);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        Task runTask = shortLiveness.RunAsync(stopCts.Token);
+        try
+        {
+            // Lỗi 1: handshake xong rồi đóng, không có inbound -> delay cơ số.
+            ServerPeer first = await server.AcceptAsync(AgentWait, "kết nối đầu");
+            await ReadHandshakeAndInitialFrameAsync(first, "agent-lifecycle");
+            first.Close();
+
+            // Lỗi 2: đúng MỘT PING rồi im tới watchdog abort. Tuổi phiên vượt 50 ms nhưng
+            // traffic không trải qua 50 ms, nên không được reset chuỗi.
+            ServerPeer second = await server.AcceptAsync(AgentWait, "kết nối thứ hai");
+            await ReadHandshakeAndInitialFrameAsync(second, "agent-lifecycle");
+            await second.SendJsonAsync(
+                PacketType.PingPong,
+                new PingPongPayload { IsPong = false, SentAtUnixMs = 10 },
+                AgentWait);
+            await ReadUntilAsync(
+                second,
+                p => p.Type == PacketType.PingPong && p.DeserializeJson<PingPongPayload>()?.IsPong == true,
+                "PONG duy nhất",
+                AgentWait);
+
+            ServerPeer third = await server.AcceptAsync(AgentWait, "reconnect sau phiên một PING rồi im");
+            await ReadHandshakeAndInitialFrameAsync(third, "agent-lifecycle");
+            Assert.Equal(
+                new[] { TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(200) },
+                DelaySnapshot(delays, delayGate));
+
+            // Lỗi 3: traffic hợp lệ trải qua khoảng ổn định > 50 ms -> reset về cơ số.
+            await third.SendJsonAsync(
+                PacketType.PingPong,
+                new PingPongPayload { IsPong = false, SentAtUnixMs = 20 },
+                AgentWait);
+            await ReadUntilAsync(
+                third,
+                p => p.Type == PacketType.PingPong && p.DeserializeJson<PingPongPayload>()?.IsPong == true,
+                "PONG đầu phiên khỏe",
+                AgentWait);
+            await Task.Delay(100);
+            await third.SendJsonAsync(
+                PacketType.PingPong,
+                new PingPongPayload { IsPong = false, SentAtUnixMs = 21 },
+                AgentWait);
+            await ReadUntilAsync(
+                third,
+                p => p.Type == PacketType.PingPong && p.DeserializeJson<PingPongPayload>()?.IsPong == true,
+                "PONG cuối phiên khỏe",
+                AgentWait);
+            third.Close();
+
+            ServerPeer fourth = await server.AcceptAsync(AgentWait, "reconnect sau phiên khỏe");
+            await ReadHandshakeAndInitialFrameAsync(fourth, "agent-lifecycle");
+            Assert.Equal(
+                new[]
+                {
+                    TimeSpan.FromMilliseconds(100),
+                    TimeSpan.FromMilliseconds(200),
+                    TimeSpan.FromMilliseconds(100)
+                },
+                DelaySnapshot(delays, delayGate));
+        }
+        finally
+        {
+            await StopAgentAsync(shortLiveness, stopCts, runTask);
         }
     }
 

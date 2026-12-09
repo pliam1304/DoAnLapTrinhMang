@@ -78,8 +78,9 @@ public sealed class TcpClientAgent
     internal TimeSpan ReconnectMaxDelay { get; set; } = TimeSpan.FromSeconds(30);
     internal double ReconnectJitterFraction { get; set; } = 0.25;
 
-    // Phiên chỉ được coi là khỏe khi đã có inbound hợp lệ và duy trì được 10 s kể từ inbound đầu
-    // (hai chu kỳ PING mặc định 5 s). Connect/handshake/ghi JPEG/accept-rồi-đóng không đủ điều kiện.
+    // Phiên chỉ được coi là khỏe khi traffic inbound hợp lệ THỰC SỰ TRẢI QUA 10 s: mốc inbound cuối
+    // trừ mốc inbound đầu >= 10 s (hai chu kỳ PING mặc định 5 s). Một packet rồi im tới watchdog
+    // không đủ. Connect/handshake/ghi JPEG/accept-rồi-đóng càng không đủ.
     internal TimeSpan HealthySessionMinDuration { get; set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>Seam test: nguồn random jitter trong [0,1); production dùng <see cref="Random.Shared"/>.</summary>
@@ -88,8 +89,11 @@ public sealed class TcpClientAgent
     /// <summary>Seam test: thay <see cref="Task.Delay(TimeSpan, CancellationToken)"/> để quan sát/điều khiển backoff.</summary>
     internal Func<TimeSpan, CancellationToken, Task>? ReconnectDelayForTest { get; set; }
 
-    /// <summary>Seam test: đo tuổi phiên bằng đồng hồ đơn điệu giả; null dùng <see cref="Stopwatch.GetElapsedTime(long)"/>.</summary>
-    internal Func<long, TimeSpan>? SessionElapsedForTest { get; set; }
+    /// <summary>
+    /// Seam test: đo khoảng traffic giữa inbound đầu/cuối bằng đồng hồ đơn điệu giả;
+    /// null dùng <see cref="Stopwatch.GetElapsedTime(long, long)"/>.
+    /// </summary>
+    internal Func<long, long, TimeSpan>? SessionSpanForTest { get; set; }
 
     internal TimeSpan ComputeReconnectDelayForTest(int consecutiveFailures) =>
         ComputeReconnectDelay(consecutiveFailures);
@@ -278,12 +282,15 @@ public sealed class TcpClientAgent
             }
             finally
             {
-                // Chỉ phiên có inbound hợp lệ VÀ sống đủ lâu mới phá chuỗi lỗi. TCP connect/handshake/
-                // ghi JPEG thành công hoặc server accept-rồi-đóng đều không đủ; thời gian đo bằng
-                // đồng hồ đơn điệu kể từ inbound đầu tiên của chính phiên này.
+                // Chỉ phiên có traffic inbound hợp lệ TRẢI QUA khoảng ổn định mới phá chuỗi lỗi:
+                // mốc inbound cuối trừ mốc đầu >= ngưỡng. Một packet rồi im tới watchdog có tuổi
+                // phiên lớn nhưng khoảng traffic bằng 0, nên không reset. TCP connect/handshake/
+                // ghi JPEG/accept-rồi-đóng cũng không đủ.
                 sessionHealthy = connection is not null
                     && connection.HasValidInbound
-                    && GetSessionElapsed(connection.FirstValidInboundTicks) >= HealthySessionMinDuration;
+                    && GetSessionSpan(
+                        connection.FirstValidInboundTicks,
+                        connection.LastValidInboundTicks) >= HealthySessionMinDuration;
 
                 _isConnected = false;
                 if (ReferenceEquals(Volatile.Read(ref _activeConnection), connection))
@@ -360,8 +367,9 @@ public sealed class TcpClientAgent
         return TimeSpan.FromMilliseconds(delayMs);
     }
 
-    private TimeSpan GetSessionElapsed(long sinceTicks) =>
-        SessionElapsedForTest?.Invoke(sinceTicks) ?? Stopwatch.GetElapsedTime(sinceTicks);
+    private TimeSpan GetSessionSpan(long firstInboundTicks, long lastInboundTicks) =>
+        SessionSpanForTest?.Invoke(firstInboundTicks, lastInboundTicks)
+        ?? Stopwatch.GetElapsedTime(firstInboundTicks, lastInboundTicks);
 
     private async Task RunConnectionAsync(TcpConnection connection, CancellationToken ct)
     {
@@ -880,6 +888,7 @@ public sealed class TcpClientAgent
         private int _closed;
         private int _validInbound;
         private long _firstValidInboundTicks;
+        private long _lastValidInboundTicks;
 
         public TcpConnection(System.Net.Sockets.TcpClient client, ServerEndpoint endpoint)
         {
@@ -896,8 +905,12 @@ public sealed class TcpClientAgent
         public bool IsClosed => Volatile.Read(ref _closed) != 0;
         public bool HasValidInbound => Volatile.Read(ref _validInbound) != 0;
         public long FirstValidInboundTicks => Volatile.Read(ref _firstValidInboundTicks);
+        public long LastValidInboundTicks => Volatile.Read(ref _lastValidInboundTicks);
 
-        /// <summary>Ghi nhận inbound đã được chấp nhận; giữ mốc đầu tiên để đo thời gian ổn định.</summary>
+        /// <summary>
+        /// Ghi nhận inbound đã được chấp nhận. Giữ mốc đầu và mốc cuối của chính phiên để đo
+        /// traffic có thực sự trải qua khoảng ổn định hay chỉ là một packet rồi im.
+        /// </summary>
         public void MarkValidInbound(long nowTicks)
         {
             if (Volatile.Read(ref _firstValidInboundTicks) == 0)
@@ -905,6 +918,7 @@ public sealed class TcpClientAgent
                 Interlocked.CompareExchange(ref _firstValidInboundTicks, nowTicks, 0);
             }
 
+            Volatile.Write(ref _lastValidInboundTicks, nowTicks);
             Volatile.Write(ref _validInbound, 1);
         }
 
