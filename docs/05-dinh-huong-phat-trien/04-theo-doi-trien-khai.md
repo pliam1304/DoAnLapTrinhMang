@@ -12,7 +12,7 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
 | P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b hoàn thành sau review độc lập 53/53 pass (`84d7ec6`). P1c hoàn thành sau review độc lập tại `3344735` (67/67 pass, loopback macOS) |
-| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1/P2c2 hoàn thành; Codex 133/133 tại `d24f86e`. OC-05 watchdog sửa tiếp ở OC-05R: 149/149 pass, **CHỜ REVIEW**. Retry/ACK replay/backoff còn lại |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1/P2c2 hoàn thành; Codex 133/133 tại `d24f86e`. OC-05 → OC-05R → OC-05R2: **153/153 pass** (gồm integration Agent↔TcpControlServer thật), **CHỜ REVIEW**. Retry/ACK replay/backoff còn lại |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
 | P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
@@ -297,3 +297,21 @@ Mutation: **M1** (áp policy bất kể disposition + mark mọi inbound) đỏ 
 Giới hạn: chưa integration thật Agent ↔ `TcpControlServer` (hai case thật đã thử, không tất định nên loại bỏ chứ không làm yếu); grace 30 s là suy ra từ thiết kế, chưa đo trên LAN; không retry/backoff/ACK replay/TLS/UI/OS thật/Windows/30 máy/benchmark.
 
 Bàn giao: OC-05 do OpenCode (`1e7b362`), review Codex (`9d2e789`), OC-05R do WorkBuddy sau khi OpenCode hết quota giữa đường. **Chờ Codex review, không push/merge.**
+
+## OC-05R2 — Nhất quán trước await ACK, integration Agent ↔ TcpControlServer (đã sửa, CHỜ REVIEW)
+
+Base `9043a25`. Codex chạy độc lập **149/149 pass (32 s)** nhưng **chưa nghiệm thu**. Chi tiết: `nguyen-log/04-kiem-thu/2026-12-08-oc-05r2.md`.
+
+**Lỗi tái hiện được.** `ExecuteLockCommandAsync` đặt `_isLocked` rồi `await SendAckSafeAsync`; Agent chỉ `ApplyLockPolicy` + làm mới mốc **sau** await đó. ACK nghẽn (write lock bận/socket chậm) ⇒ máy đã khóa nhưng policy + mốc vẫn là bộ cũ ⇒ watchdog đọc snapshot cũ và **mở khóa ngay** trong khi LOCK mới đang hiệu lực. Regression `SlowAck_AfterNewLockAccepted_WatchdogDoesNotUnlockWithStalePolicy` dựng đúng kịch bản (giữ write lock của phiên, mốc cũ vượt hạn 2 s, gửi LOCK policy 5 s) và **đỏ trên base trước khi sửa**.
+
+**Sửa nhỏ nhất.** Executor nhận `onLockApplied` (tham số **tuỳ chọn cuối**, 7 caller cũ không phải sửa) chạy **đồng bộ trước khi ghi ACK**; Agent đặt policy + mốc trong callback đó. `_isLocked` thành `volatile`; thêm `MarkApplied()` + `Snapshot()` trả `(locked, applied)` để watchdog đọc một lần, bỏ torn read giữa `IsLocked` và policy. Rejected vẫn không gia hạn; Duplicate không đổi policy/không relock. Giữ nguyên ownership/cleanup/cancellation OC-04R.
+
+**Integration thật (bù cho giới hạn của OC-05R).** File mới `TcpClientAgentServerIntegrationTests`: Agent thật + `TcpControlServer` thật trên loopback, capture simulated — (1) sống qua nhiều heartbeat với 3 PONG **thật**, không reconnect; (2) LOCK/UNLOCK có ACK thật qua `LastAckDetail`, `SessionForTest(id).Close()` → Agent tự reconnect → lệnh trên phiên mới vẫn ACK; (3) silent reconnect vẫn unlock đúng hạn (`InRange(1.8, 4.0)` s). Thêm hook `PongCountForTest` vì không có nó test buộc phải tự bịa PONG.
+
+Test: watchdog **17/17** (3 lần), integration **3/3** (3 lần), full suite **153/153** (2 lần, 32 s/lần) = 149 baseline + 1 regression + 3 integration. Build 0 warning/0 error. Mutation **R1** (hoãn commit xuống sau ACK) đỏ đúng 1 case — pin đúng finding; **R2** (bỏ làm mới mốc trong callback) **xanh** vì là equivalent mutant (receiver vẫn mark sau await) — ghi trung thực, không coi là bằng chứng.
+
+**Hiệu chỉnh docs.** Nhận định ở OC-05R "`dotnet test` không rebuild khi đổi nội dung file" là **sai**; đã kiểm chứng bằng `#error` + mtime bằng đúng mtime DLL → MSBuild vẫn biên dịch lại. Sự cố gốc chỉ còn mô tả đúng như quan sát, **nguyên nhân chưa xác định**. Đã sửa cả sổ tay và log OC-05R.
+
+**graphify.** Skill có thật ở `Foundation-Project/.agents/skills/graphify/SKILL.md` nhưng thuộc dự án khác; binary chưa cài, repo này không có `graphify-out/` ⇒ không cài mới, **rà caller thủ công** và ghi rõ.
+
+Giới hạn: `applied=true` chưa có test pin được (phòng thủ bổ sung); integration chỉ loopback máy đơn; grace 2 × liveness chưa đo LAN; không retry/backoff/TLS/UI/OS thật/benchmark. **Chờ Codex review, không push/merge.**

@@ -360,8 +360,26 @@ Ai sửa watchdog sau này: đừng "hợp nhất cho gọn" hai đồng hồ. G
 
 **Bẫy test đáng nhớ.** Case reconnect ban đầu pass ở cả code đúng lẫn mutation, vì cửa sổ abort của hai phiên trùng nhau: mutation giết phiên mới sớm nhưng fail-safe vẫn bắn unlock tại cùng thời điểm. Cách pin tất định là dựng **một** phiên với mốc khởi tạo đã cũ — tạo Agent trước `RunAsync` vài giây, không cần seam production nào. Bài học: khi mutation xanh, kiểm tra lại *kịch bản* có thật sự quan sát được khác biệt không, trước khi kết luận code đúng.
 
-`dotnet test` không rebuild khi chỉ đổi nội dung file giữa hai lần chạy; sau khi sửa code phải build lại (hoặc `touch` nguồn) rồi mới tin kết quả. Đã có lần suite đỏ y hệt mutation dù source đã sạch.
+**Hiệu chỉnh nhận định cũ về build (OC-05R2).** Log OC-05R từng viết "`dotnet test` không rebuild khi chỉ đổi nội dung file". **Sai, đã sửa.** `dotnet test` build mặc định; với `--no-restore -m:1 -p:UseSharedCompilation=false` nó vẫn chạy target Build. OC-05R2 kiểm chứng trực tiếp: chèn `#error` vào `TcpClientAgent.cs`, đặt mtime file nguồn **bằng đúng** mtime `Nega.Agent.dll`, rồi build — MSBuild vẫn báo `error CS1029` (tức đã biên dịch lại). Vậy giả thuyết "mtime trùng nên bỏ qua compile" **không đúng** với cấu hình này.
+
+Sự cố thật ở OC-05R chỉ còn mô tả được đúng như đã quan sát: sau khi khôi phục source bằng `cp`, một lần chạy suite cho kết quả **đỏ y hệt mutation** dù source đã sạch, và lần chạy sau (sau rebuild) thì xanh. Nguyên nhân chính xác **chưa xác định được**; ghi nhận là sự cố build/timestamp chưa giải thích hết, không phải quy tắc chung. Cách phòng thực dụng: sau khi sửa/khôi phục source, chạy `dotnet build --no-incremental` một lần rồi mới đọc kết quả test, và nếu kết quả trùng khớp một cách đáng ngờ với mutation vừa thử thì kiểm tra lại build trước khi kết luận.
 
 ### Bàn giao OpenCode → WorkBuddy (08/12/2026)
 
 OC-05 do **OpenCode** triển khai (`1e7b362`), **Codex** review (`9d2e789`). OpenCode hết quota khi đang sửa OC-05R; worktree còn diff dở **không build được** (`TcpClientAgent` gọi `ExecuteEmergencyAlertWithDisposition` không tồn tại, `RemoteControlExecutor` có đuôi rác lặp của `TryRunOsCommand`). WorkBuddy tiếp nhận: đọc diff, cắt đuôi rác, thay lời gọi không tồn tại bằng cách cho `ExecuteEmergencyAlert` trả disposition, hoàn thiện watchdog + test, rồi nghiệm chứng bằng mutation. Bài học quy trình: WIP chưa build là bình thường khi bàn giao giữa đường — đọc `git diff` trước, **không** reset, **không** làm lại từ đầu; nhưng cũng **không** tin WIP là đã kiểm chứng.
+
+### OC-05R2 — commit trước ACK, và integration thật với TcpControlServer (09/12/2026)
+
+Chi tiết + số liệu: `04-kiem-thu/2026-12-08-oc-05r2.md`.
+
+**Lỗi thứ tự.** `ExecuteLockCommandAsync` đặt `_isLocked` rồi `await SendAckSafeAsync`, còn Agent chỉ `ApplyLockPolicy` **sau** await đó. ACK nghẽn ⇒ máy đã khóa nhưng policy/mốc vẫn là bộ cũ ⇒ watchdog mở khóa ngay. Sửa: executor nhận callback `onLockApplied` (tham số tuỳ chọn cuối, không phá caller cũ) chạy **đồng bộ trước khi ghi ACK**; Agent đặt policy + mốc trong callback ấy. Thêm `MarkApplied()` + `Snapshot()` để watchdog đọc `(locked, applied)` **một lần** thay vì đọc `IsLocked` rồi đọc policy ở hai thời điểm.
+
+Ai sửa chỗ này sau: commit **phải** trước ACK. Đảo lại là tái tạo đúng lỗi, và `SlowAck_AfterNewLockAccepted_...` sẽ đỏ (đã kiểm chứng bằng mutation R1).
+
+**Bẫy test đáng nhớ (lần 2).** Test chờ `IsLocked` để biết executor đã nhận LOCK mới — sai, vì LOCK nền đã khóa sẵn nên điều kiện đúng ngay. Chạy đơn lẻ xanh, chạy cả lớp đỏ 3/3. Chẩn đoán bằng timestamp cho thấy test đọc policy **trước** khi executor xử lý lệnh. Quy tắc: điều kiện chờ phải là đại lượng **do chính hành động đang đo thay đổi**, không phải cái đã đúng sẵn.
+
+**Bẫy test đáng nhớ (lần 3).** Integration đặt PING Server 2 s nhưng liveness Agent 1.5 s rồi khẳng định "không reconnect" → đỏ 3 lần kết nối. Trace cho thấy **Agent abort đúng** (`noSess=1724 > grace=1500`): liveness ngắn hơn chu kỳ PING thì abort phiên "khỏe" là hành vi đúng. Sửa **tham số test** (PING 400 ms < liveness 2.5 s), **không** sửa sản phẩm. Khi integration đỏ, xác định bên nào sai trước khi sửa code.
+
+**Integration thật.** `TcpClientAgentServerIntegrationTests` chạy Agent thật ↔ `TcpControlServer` thật trên loopback (3 case): sống qua nhiều heartbeat, LOCK/UNLOCK có ACK thật rồi reconnect và phục vụ lại, silent reconnect vẫn unlock đúng hạn. Để quan sát PONG **thật** cần hook `PongCountForTest` (tăng sau khi ghi PONG thành công) — không có hook thì test buộc phải tự bịa PONG.
+
+**graphify.** Skill thật nằm ở `/Users/caotiendattx/Developer/Foundation-Project/.agents/skills/graphify/SKILL.md` (dự án khác); máy **chưa cài** binary (`which graphify` → not found) và dự án này **không** có `graphify-out/`. Không cài mới (ngoài phạm vi) ⇒ rà caller **thủ công**. Lần sau nếu cần: cài graphify rồi `graphify query "..."` trên repo này mới có giá trị; đừng nhắc tên skill mà không chạy.
