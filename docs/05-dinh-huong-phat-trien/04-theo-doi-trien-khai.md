@@ -16,7 +16,7 @@ Codex chấp nhận OC-05R4/P2c3 tại `f8299bd` (code `5bbc63e`), full suite đ
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
 | P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b hoàn thành sau review độc lập 53/53 pass (`84d7ec6`). P1c hoàn thành sau review độc lập tại `3344735` (67/67 pass, loopback macOS) |
-| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1/P2c2 hoàn thành; Codex 133/133 tại `d24f86e`. OC-05 → OC-05R → OC-05R2 → OC-05R3 → OC-05R4: **157/157 pass** (gồm integration Agent↔TcpControlServer thật), **CHỜ REVIEW**. Retry/ACK replay/backoff còn lại |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1/P2c2 hoàn thành; Codex 133/133 tại `d24f86e`. OC-05 → OC-05R → OC-05R2 → OC-05R3 → OC-05R4 → OC-06: **163/163 pass** (gồm integration Agent↔TcpControlServer thật), **CHỜ REVIEW**. Retry/ACK replay còn lại |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
 | P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
@@ -344,3 +344,16 @@ Base `937fc0c` (docs review OC-05R3), code `d251442`; Codex chạy độc lập 
 - **graphify:** vẫn không dùng được (skill dự án khác, binary chưa cài, không có `graphify-out/`) → rà caller thủ công. Giới hạn: seam nội bộ + fail-safe thật 1 s, loopback máy đơn; không LAN/Windows/TLS/UI/OS thật/benchmark; chưa phủ mọi interleaving.
 
 **Chờ Codex review, không push/merge.**
+
+## OC-06 / P2c4 — Reconnect backoff có trần và jitter (09/12/2026)
+
+Base `ba79f7a`; P2c3 đã được Codex nghiệm thu. Code/test `8d53198`; docs commit riêng. Chi tiết + mutation: `nguyen-log/04-kiem-thu/2026-12-09-oc-06.md`.
+
+- **Chính sách.** Thay `Task.Delay(1500, ct)` bằng exponential backoff: cơ số **1 s**, trần **30 s**, jitter giảm **0–25%** (delay nằm trong `[0.75, 1] × backoff`), lần kết nối đầu **không chờ**. Chọn cho phòng ~30 Agent, là quyết định thiết kế chưa đo LAN. Số mũ bị chặn và bộ đếm bão hòa nên delay luôn dương, hữu hạn, không overflow; `Task.Delay(delay, ct)` hủy ngay khi Stop.
+- **Reset theo phiên khỏe.** Chỉ reset chuỗi lỗi khi phiên có **inbound hợp lệ** (đã qua disposition/reference check) **và** sống ≥ **10 s kể từ inbound đầu tiên** của chính phiên, đo bằng `Stopwatch` đơn điệu. TCP connect, handshake, ghi JPEG, server accept-rồi-đóng, phiên ngắn/im đều **không** reset. Watchdog/fail-safe vẫn chạy độc lập trong backoff; delay/connect không gia hạn đồng hồ.
+- **Endpoint discovery.** `UpdateDiscoveredServer` publish một cặp `(IP, port)` bất biến; mỗi lần thử đọc đúng một reference nên không ghép IP mới với port cũ. Lặp discovery cùng endpoint không reset backoff. Đổi endpoint áp dụng ở lần thử kế tiếp, **không** ngắt phiên đang khỏe; nếu đang chờ backoff thì phải chờ hết delay hiện tại, tối đa bằng trần **30 s**.
+- **Test.** 6 test mới: dãy lỗi tới trần + biên jitter + `int.MaxValue`; first-attempt-no-wait / phiên ngắn-im không reset / phiên khỏe reset / lặp endpoint; Stop khi đang chờ không thử lại; fail-safe unlock trong backoff; đổi endpoint dùng cặp mới; integration Agent thật ↔ Server thật dừng rồi trở lại cùng cổng, có heartbeat và LOCK/ACK mới.
+- **Bằng chứng.** 6 test mới **6/6**, lặp **3/3 lần**; targeted Agent/lifecycle/integration/executor **64/64** (35 s); full **163/163** (34 s), TRX `oc06-final-green.trx`; build **0 warning/0 error**. Mutation **M1** (coi mọi TCP connect là phiên khỏe) làm test chuỗi đỏ đúng `100/100/100/100` thay vì `100/200/400/100`.
+- **Giới hạn.** Loopback máy đơn; server restart cùng cổng; seam nội bộ; 10 s và tham số backoff là quyết định thiết kế chưa đo LAN/30 máy; chưa retry lệnh/ACK replay/TLS/UI/OS thật/benchmark. `graphify` vẫn không dùng được (skill dự án khác, binary chưa cài, không có `graphify-out/`) → rà caller thủ công.
+
+**CHỜ REVIEW** — không push/merge/amend.

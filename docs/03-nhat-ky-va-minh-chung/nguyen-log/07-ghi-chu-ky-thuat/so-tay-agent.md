@@ -415,3 +415,19 @@ Chi tiết + số liệu: `04-kiem-thu/2026-12-09-oc-05r4.md`. Base `937fc0c`/`d
 **Bẫy test.** Phải dừng đúng ranh giới callback/áp trạng thái bằng signal (`AfterOnLockAppliedForTest` + `ManualResetEventSlim`), rồi chờ watchdog **thật sự** hạ snapshot bằng điều kiện, không sleep mù. Assertion quyết định là sau khi resume: executor không được khóa trong khi snapshot đã mở. Regression này **đỏ trên base**, **xanh 3/3 lần** sau sửa; mutation bỏ provider **đỏ** đúng assertion. Targeted watchdog + integration + executor **45/45**; full **157/157** (37 s); build 0 warning/0 error.
 
 **Giới hạn:** seam nội bộ + fail-safe thật 1 s, loopback máy đơn; không LAN/Windows/TLS/UI/OS thật/benchmark; `_isLocked` vẫn tồn tại cho executor độc lập, chỉ đường Agent dùng một nguồn. Graphify vẫn chưa dùng được (skill dự án khác, binary chưa cài, không có `graphify-out/`) → rà caller thủ công.
+
+### OC-06 — reconnect backoff có trần, jitter và reset theo phiên khỏe (09/12/2026)
+
+Chi tiết + số liệu: `04-kiem-thu/2026-12-09-oc-06.md`. Base `ba79f7a`, code/test `8d53198`.
+
+**Đừng reset backoff vì TCP connect/handshake/ghi JPEG.** Những thành công đó chỉ chứng minh socket mở được, không chứng minh Server đang phục vụ. Chuỗi lỗi chỉ được xóa khi phiên có **inbound hợp lệ** (đã qua disposition + reference check) **và** sống đủ **10 s kể từ inbound đầu tiên** của chính phiên, đo bằng `Stopwatch` đơn điệu. Server accept-rồi-đóng, phiên ngắn hoặc im đều phải tiếp tục tăng backoff.
+
+**Policy production:** cơ số 1 s, trần 30 s, jitter giảm 0–25% (`[0.75,1] × backoff`), lần kết nối đầu không chờ. Đây là quyết định thiết kế cho ~30 Agent, chưa đo LAN. `ComputeReconnectDelay` chặn số mũ, bão hòa bộ đếm và kẹp `[1 ms, trần]` nên delay luôn dương/hữu hạn, không overflow. Delay luôn dùng token chạy: Stop hủy ngay, không thử lại.
+
+**Endpoint là một cặp bất biến.** `UpdateDiscoveredServer` publish record `(IP, port)`; mỗi attempt đọc một reference nên không ghép IP mới với port cũ. Lặp discovery cùng endpoint không reset backoff; đổi endpoint áp dụng ở lần thử kế tiếp và không ngắt phiên đang khỏe. Nếu đang chờ backoff, phải chờ hết delay hiện tại — tối đa bằng trần 30 s — không có cơ chế đánh thức delay.
+
+**Watchdog/fail-safe không thuộc backoff.** Chúng là vòng riêng; delay/connect không cập nhật `LastInboundTicks` và không kéo dài liveness. Test phải chặn delay seam rồi chứng minh fail-safe vẫn unlock trong lúc lifecycle đang chờ.
+
+**Bẫy test.** Dùng delay seam trả `Task.CompletedTask` để quan sát dãy backoff nhanh, nhưng phải có một test riêng dùng seam chặn + token để chứng minh Stop hủy. Muốn test reset mà không chờ 10 s, dùng clock seam `SessionElapsedForTest`; đặt đồng hồ giả **trước khi đóng phiên**. Mutation "mọi TCP connect là phiên khỏe" từng làm dãy `100/200/400/100` thành `100/100/100/100` — đỏ đúng chỗ.
+
+**Bằng chứng:** 6 test mới **6/6**, lặp **3/3 lần**; targeted Agent/lifecycle/integration/executor **64/64** (35 s); full **163/163** (34 s); build 0 warning/0 error. Giới hạn: loopback máy đơn, server restart cùng cổng, seam nội bộ; chưa LAN/30 máy/Windows/TLS/UI/OS thật/benchmark; chưa retry lệnh/ACK replay. Graphify vẫn chưa dùng được → rà caller thủ công.
