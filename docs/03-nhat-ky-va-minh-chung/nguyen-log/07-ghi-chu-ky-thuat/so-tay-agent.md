@@ -444,7 +444,7 @@ Chi tiết + số liệu: `04-kiem-thu/2026-12-09-oc-06.md`. Base `ba79f7a`, cod
 
 ### OC-07 — timeout chủ động, kết quả lệnh hữu hạn (10/12/2026)
 
-Chi tiết + số liệu: `04-kiem-thu/2026-12-10-oc-07.md`. Base `7012267`, code/test `4969879`.
+Chi tiết + số liệu: `04-kiem-thu/2026-12-10-oc-07.md`. Base `7012267`, code/test `2988a6b` (gồm commit timeout `4969879`).
 
 **Purge khi có thao tác không phải timeout.** `PurgeExpired` chỉ chạy trong `TryRegister`/`TryAccept`; phòng không phát lệnh mới thì entry không bao giờ hết hạn. Timeout phải thuộc vòng đời Server: một vòng riêng gọi `ExpireDue()` theo deadline, không phụ thuộc traffic mới. Poll ≤ 100 ms để entry hạn ngắn vẫn kịp; đây là quyết định thiết kế, chưa đo tải.
 
@@ -454,8 +454,8 @@ Chi tiết + số liệu: `04-kiem-thu/2026-12-10-oc-07.md`. Base `7012267`, cod
 
 **ACK thất bại là kết quả cuối.** Lệnh shutdown có hai loại ACK nhưng `Success=false` phải kết thúc ngay, không chờ completion; completion đến muộn bị từ chối và không hồi sinh entry. Đây là semantics nghiệp vụ, không phải tối ưu.
 
-**Kết quả lệnh ≠ trạng thái OS.** `Expired` chỉ nói Server không nhận xác nhận cuối trong cửa sổ TTL; không đổi registry, không suy ra Agent chưa thực thi hay máy đang khoá/mở. Log phải ghi rõ. `sentCount` vẫn là số lần ghi socket, không phải số ACK thành công; API kết quả là `GetRecentCommandResults`/`commandResults`, lịch sử có trần (128, API trả 20).
+**Kết quả lệnh ≠ trạng thái OS.** `Expired` chỉ nói Server không nhận xác nhận cuối trong cửa sổ TTL; không đổi registry, không suy ra Agent chưa thực thi hay máy đang khoá/mở. Log phải ghi rõ. `sentCount` vẫn là số lần ghi socket, không phải số ACK thành công; API kết quả là `GetRecentCommandResults`/`commandResults`, lịch sử có trần 128 **và tuổi 1 giờ** (API trả 20).
 
-**Bẫy test.** Test "không ACK vẫn timeout" phải không gửi barrier/thao tác ledger nào sau lệnh, nếu không sẽ vô tình kiểm purge-on-access. Dùng `ManualClock` cho ACK sát deadline, nhưng vòng quét vẫn chạy thật nên phải chờ điều kiện thay vì sleep mù. Test Stop phải giữ tham chiếu task vòng hết hạn và chứng minh nó đã hoàn tất, rồi chờ thêm một chu kỳ để chắc không có timeout muộn. Mutation bỏ `ExpireDue`, bỏ gỡ entry, bỏ `!ack.Success`, bỏ trần lịch sử đều phải đỏ đúng chỗ.
+**Bẫy test.** Test "không ACK vẫn timeout" phải không gửi barrier/thao tác ledger nào sau lệnh, nếu không sẽ vô tình kiểm purge-on-access. Dùng `ManualClock` cho ACK sát deadline, nhưng vòng quét vẫn chạy thật nên phải chờ điều kiện thay vì sleep mù; muốn test timeout với `ManualClock` thì phải đẩy đồng hồ qua TTL, vì vòng quét thật không tự làm thời gian test trôi. Test Stop phải giữ tham chiếu task vòng hết hạn và chứng minh nó đã hoàn tất, rồi chờ thêm một chu kỳ để chắc không có timeout muộn. Mutation bỏ `ExpireDue`, bỏ gỡ entry, bỏ `!ack.Success`, bỏ trần dung lượng, bỏ giới hạn tuổi đều phải đỏ đúng chỗ.
 
-**Bằng chứng OC-07:** 6 test hành vi mới **6/6**, lặp **3/3**; ledger **23/23**, lặp **3/3**; full **170/170** (34 s); build 0 warning/0 error. Giới hạn: loopback macOS, TTL test 120–200 ms, poll 100 ms/trần 128 chưa đo LAN/30 máy; chưa chứng minh mọi interleaving; chưa retry/ACK replay/TLS/UI/OS thật/benchmark. Graphify vẫn không dùng được → rà caller thủ công.
+**Bằng chứng OC-07:** 7 test hành vi mới **7/7**, lặp **3/3**; ledger **24/24**, lặp **3/3**; full **171/171** (35 s); build 0 warning/0 error. Giới hạn: loopback macOS, TTL test 120–200 ms, poll 100 ms/trần 128/tuổi 1 giờ chưa đo LAN/30 máy; chưa chứng minh mọi interleaving; chưa retry/ACK replay/TLS/UI/OS thật/benchmark. Graphify vẫn không dùng được → rà caller thủ công.
