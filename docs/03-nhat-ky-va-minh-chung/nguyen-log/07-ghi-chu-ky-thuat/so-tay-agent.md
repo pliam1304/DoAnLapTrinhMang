@@ -113,7 +113,8 @@ title: Sổ tay bàn giao và kinh nghiệm cho agent
 - WB-04 / P1c: deadline handshake + trần 64 kết nối, **đã được Codex chấp nhận** tại `cee9654` (chạy độc lập 67/67 pass). WB-04R đã sửa R1/R2 và cleanup; mutation I/M đỏ đúng test, mutation J âm tính có ghi lại.
 - WB-05 / P2a: deadline gửi (chờ lock + ghi frame) và dispatch có concurrency hữu hạn, **đã được Codex chấp nhận** tại `ba3dfb7` (chạy độc lập 79/79 pass). WB-05R bổ sung bằng chứng trần dispatch và huỷ khi đang chạy.
 - WB-06 / P2b1: pending ledger + cổng ACK, **98/98 pass**, **CHỜ REVIEW** (OC-01 đã sửa ACK theo action, TTL countdown và ownership ledger; commit `7a89cac`). Mutation S/U/V của WB-06 và W/X/X2/Y/Z của OC-01 đỏ đúng test. Chưa chuyển P2b2 (ACK timeout/retry/idempotency).
-- Việc tiếp theo (chưa làm): P2b2 — ACK timeout, retry có `CommandId`, idempotency phía Agent, heartbeat/reconnect; cân nhắc giới hạn payload trước xác thực. Chỉ bắt đầu sau khi P2b1 được duyệt.
+- WB-09 / P2d2 T1–T2: `attempt` trên wire + cổng attempt của ledger, **182/182 pass**, **CHỜ REVIEW**. Base `1dcc55b`. T3–T8 (descriptor, quyết định retry, API retry, Agent snapshot, registry theo snapshot) **chưa làm**; không bật retry.
+- Việc tiếp theo (chưa làm): P2d2 T3–T8 — descriptor registry 128/10 phút, quyết định retry, `POST /api/control/retry`, Agent snapshot/duplicate, registry theo `CurrentLocked`, integration + log `ACK-RETRY`/`ACK-STALE`/`ACK-SNAPSHOT`. **T5 phải sau T6.** Chỉ bắt đầu sau khi T1–T2 được duyệt.
 - Thay đổi có sẵn cần giữ: nhật ký `01-tien-trinh/nhat-ky-lam-viec.md`, `docs/index.md`, thư mục tài liệu hướng phát triển và `.workbuddy-ai/memory/2026-12-06.md`. Kiểm tra lại status vì danh sách có thể đổi.
 
 ## Mẫu ghi sau mỗi lượt
@@ -481,3 +482,23 @@ Chi tiết: `docs/05-dinh-huong-phat-trien/05-hop-dong-ack-replay-va-retry.md`. 
 **Bẫy test.** T21 phải seed registry `IsLocked=false` trước khi replay ACK cũ, nếu không chỉ chứng minh "đang true vẫn true". T13 phải tạo entry attempt 1 rồi mới gửi ACK attempt 0. T17/T18 cần harness Agent/Server cũ thật, không chỉ JSON unit. T15 dùng `ManualClock` nhưng vòng expiry thật vẫn chạy, phải chờ điều kiện. Mutation tối thiểu: bỏ attempt check, bỏ `CurrentLocked`, cho retry shutdown, bỏ horizon, bỏ coalesce — mỗi cái phải đỏ đúng test.
 
 **Bàn giao OC-08:** thiết kế + ma trận 24 ca + 8 task T1–T8 với acceptance/thứ tự phụ thuộc. **Chưa implement, chưa đánh dấu P2d2 hoàn tất.** Graphify vẫn không dùng được (binary chưa cài, repo không có `graphify-out/`, skill không thuộc repo) → rà call site thủ công.
+
+### WB-09 / P2d2 T1–T2 — attempt trên wire và cổng attempt (10/12/2026)
+
+Chi tiết + mutation: `04-kiem-thu/2026-12-10-wb-09.md`. Base `1dcc55b`, code/test `8caf06a`, docs commit riêng.
+
+**Cổng attempt phải đứng trước bước ghi nhận loại ACK.** Nếu đặt sau `Seen.Add`, ACK lạc của lần gửi khác vẫn "chiếm" loại hợp lệ và ACK thật của attempt đang sống bị coi là `Duplicate` — mất xác nhận đúng vì một gói lạc. Mutation đặt cổng sau `Seen.Add` đỏ đúng ở vế "ACK đúng attempt phải qua", không đỏ ở vế "ACK sai bị chặn": test phải có **cả hai vế** mới bắt được lỗi này.
+
+**Điều kiện khớp là "khác", không phải "nhỏ hơn".** Attempt cao hơn entry cũng không thuộc lần gửi này; viết `<` sẽ để lọt.
+
+**Echo attempt thuộc T1, không phải T6.** Thiết kế để acceptance "ACK echo đúng `Attempt`" ở T1 nhưng giao Agent cho T6 ⇒ không thể nghiệm thu. Khi acceptance không có nơi thực thi, sửa ranh giới task, đừng hạ acceptance.
+
+**Thứ tự T5/T6 là điều kiện an toàn.** Server gửi attempt 1 khi Agent chưa echo attempt ⇒ ACK mang 0 ⇒ `WrongAttempt` ⇒ `Expired`. Không false success, nhưng retry vô ích — đừng mở endpoint retry trước T6.
+
+**`CurrentLocked` trên wire ≠ registry đã áp.** T1 chỉ mang trường; `UpdateAckState` vẫn chỉ áp `Success=true`, nên ca fail-safe chưa hội tụ (T7). Đừng đọc T1–T2 là đã sửa khoảng trống fail-safe.
+
+**Test projection API khi không có HTTP host.** Tách mapper nhỏ trong endpoint rồi serialize bằng camelCase; ghi trung thực đây là kiểm hợp đồng DTO, không phải test HTTP. Đừng dựng host thật chỉ để kiểm một field (bind UDP/TCP + simulator).
+
+**Hiệu chỉnh docs.** Mục "Bắt buộc môn học" trong hợp đồng OC-08 gán retry/`Attempt` thành yêu cầu giảng viên là **sai** (F04 chỉ yêu cầu alert + đếm `ALERT_READ`); đã chuyển thành tiêu chí nội bộ P2d2 và ghi rõ là cải tiến nâng cao.
+
+**Graphify:** vẫn không dùng được — `which graphify` → not found, repo không có `graphify-out/`, skill nằm ở `Foundation-Project/.agents/skills/graphify/` (dự án khác). Không cài mới ⇒ rà call site thủ công.

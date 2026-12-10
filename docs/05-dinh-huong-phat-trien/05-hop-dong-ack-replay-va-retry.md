@@ -7,7 +7,7 @@ title: Hợp đồng ACK replay và retry (P2d2)
 
 Ngày: 10/12/2026. Mốc đối chiếu: `f6f1c95` (OC-07/P2d1 đã được nghiệm thu loopback).
 
-**Trạng thái: thiết kế chờ review. Chưa sửa production, chưa implement P2d2, chưa có test mới cho retry/replay.** Tài liệu này chốt hợp đồng để implementation chia thành các task nhỏ; không đánh dấu P2d2 hoàn tất.
+**Trạng thái: thiết kế CHỜ REVIEW (chưa được review toàn bộ). T1–T2 đã triển khai ở WB-09, đang CHỜ REVIEW; T3–T8 chưa làm.** P2d2 **không** được đánh dấu hoàn tất. Xem §11 cho phần đã làm, các bất nhất đã hiệu chỉnh và giới hạn.
 
 ## 0. Kết luận điều hành
 
@@ -55,6 +55,8 @@ Ngày: 10/12/2026. Mốc đối chiếu: `f6f1c95` (OC-07/P2d1 đã được ngh
 | ACK không có attempt, replay flag hay snapshot trạng thái | `ControlModels.cs:89-98` |
 | Fail-safe mặc định 30 s; send timeout 2 s; dispatch concurrency 8 | `src/Nega.Common/Protocol/ProtocolConstants.cs:26`, `:39-41` |
 
+Bảng trên là **ảnh chụp tại `f6f1c95`**. T1 (WB-09) đã thêm `attempt`/`currentLocked`, nên dòng "ACK không có attempt…" chỉ còn đúng với baseline; xem §11 cho trạng thái hiện tại.
+
 ### 1.4. Hệ quả của hiện trạng
 
 - **Chưa có retry:** Server có thể đăng ký lại cùng `(ClientId, CommandId)` sau khi entry cũ kết thúc, nhưng Agent coi đó là duplicate và không gửi lại ACK. Retry hiện tại sẽ lại `Expired`, không có tác dụng.
@@ -68,7 +70,7 @@ Ngày: 10/12/2026. Mốc đối chiếu: `f6f1c95` (OC-07/P2d1 đã được ngh
 
 - **Operation ID** (`CommandId` hoặc `AlertId`): định danh một thao tác logic. Giữ nguyên qua các lần retry của cùng thao tác.
 - **Attempt**: số lần gửi của cùng Operation ID. Lần đầu là `0`; mỗi lần gửi lại là `+1`, không quay lui, không tái sử dụng.
-- **Attempt key** phía Server: `(ClientId, CommandId, Attempt)` để đối chiếu ACK; entry sống vẫn giữ khóa `(ClientId, CommandId)` để không có hai attempt cùng lúc.
+- **Attempt key** phía Server: khóa **sống** của sổ vẫn là `(ClientId, CommandId)` nên không thể có hai attempt cùng lúc; `Attempt` nằm trong entry và là điều kiện khớp của ACK — ghép lại thành bộ ba `(ClientId, CommandId, Attempt)` khi đối chiếu. **Không** dùng bộ ba làm khóa dictionary: khi đó ACK cũ ra `UnknownCommand` thay vì `WrongAttempt` (trái với T13) và mở đường cho hai entry cùng một lệnh.
 - **Fingerprint**: hash canonical của các trường ảnh hưởng hành vi, bỏ ID, attempt và timestamp. Dùng để phát hiện "cùng ID nhưng payload khác".
 - **Retry descriptor**: bản ghi bất biến của thao tác gốc (packet type, payload đã chuẩn hóa, fingerprint, family, actor, attempt cuối, kết quả cuối, hạn retry).
 
@@ -92,7 +94,7 @@ Ngày: 10/12/2026. Mốc đối chiếu: `f6f1c95` (OC-07/P2d1 đã được ngh
 | Tình huống | Hành vi hợp đồng | Hệ quả observable |
 |---|---|---|
 | Cùng phiên, entry còn pending | Coalesce; trả trạng thái "đang chờ", không ghi frame | Không có attempt mới; kết quả cuối vẫn là kết quả của attempt đang sống |
-| Cùng phiên, kết quả cuối là `Expired`/`SessionLost`/`WriteFailed` | Cho phép retry `Attempt+1` tới đúng phiên hiện tại | Entry mới; ACK cũ `Attempt` thấp bị `WrongAttempt` |
+| Cùng phiên, kết quả cuối là `Expired`/`SessionLost`/`WriteFailed` | Cho phép retry `Attempt+1` tới đúng phiên hiện tại | Entry mới; ACK cũ (attempt khác entry) bị `WrongAttempt` |
 | Kết nối lại, phiên mới cùng `ClientId` | Entry cũ đã `SessionLost`; retry `Attempt+1` tới phiên mới | ACK từ phiên cũ bị `WrongSession`; ACK mới được nhận nếu đúng attempt |
 | Agent vẫn sống, dedup còn entry | Không thực thi lại; trả snapshot trạng thái hiện tại (LOCK/UNLOCK) hoặc read receipt (ALERT) | Server nhận kết quả mới, registry theo snapshot |
 | Agent restart, dedup mất | Có thể thực thi lại; chỉ chấp nhận với LOCK/UNLOCK (idempotent) và ALERT (hiển thị lặp) | Kết quả vẫn hữu hạn; không exactly-once |
@@ -254,14 +256,20 @@ Thứ tự phụ thuộc: **T1 → (T2, T6)**; T2 → T3 → T4 → T5; T6 → T
 
 **Việc:** thêm `Attempt` vào `LockInputPayload`, `EmergencyAlertPayload`, `ShutdownCommandPayload`, `AckResponsePayload`; thêm `CurrentLocked` (nullable) vào ACK; thêm `Attempt` vào `PendingCommandSpec`/`PendingCommandResult`; mặc định 0/null.
 
+**Hiệu chỉnh ranh giới task (WB-09):** echo `Attempt` thuộc **T1**, không phải T6. Nếu Agent không echo thì trường chỉ là dead field và acceptance "ACK echo đúng `Attempt`" không thể kiểm được ở đâu. Vì vậy T1 sửa cả `RemoteControlExecutor` (5 chỗ tạo ACK + nhánh từ chối), nhưng **không** đụng semantics duplicate/snapshot/reply-attempt của T6.
+
 **Acceptance:**
-- JSON roundtrip giữ `Attempt`/`CurrentLocked`; JSON cũ thiếu trường đọc được với default.
+- JSON roundtrip giữ `Attempt`/`CurrentLocked`; JSON cũ thiếu trường đọc được với default; **tên các trường cũ không đổi** (Server/Agent cũ đọc theo tên).
 - ACK echo đúng `Attempt`; LOCK/UNLOCK ACK có `CurrentLocked`.
 - Không đổi hành vi khi không retry; build 0 warning/0 error.
 
 ### T2 — Ledger khóa theo attempt
 
 **Việc:** entry lưu `Attempt`; `TryAccept` so `ack.Attempt`; thêm outcome `WrongAttempt`; result lưu `Attempt`; giữ key sống `(ClientId, CommandId)`.
+
+**Thứ tự cổng (bắt buộc):** tồn tại → đúng phiên → **đúng attempt** → đúng loại → chưa thấy loại này. Cổng attempt phải đứng **trước** bước ghi nhận loại ACK: nếu đứng sau, một ACK lạc của lần gửi khác sẽ chiếm mất loại hợp lệ và ACK thật của attempt đang sống bị coi là `Duplicate` — mất xác nhận đúng vì một gói lạc.
+
+Điều kiện khớp là **bằng** (`ack.Attempt != entry.Attempt` ⇒ `WrongAttempt`), không phải "nhỏ hơn": attempt cao hơn entry cũng là gói không thuộc lần gửi này.
 
 **Acceptance:**
 - ACK đúng attempt được nhận; ACK attempt cũ/sai bị `WrongAttempt`, không registry/telemetry.
@@ -325,9 +333,16 @@ Thứ tự phụ thuộc: **T1 → (T2, T6)**; T2 → T3 → T4 → T5; T6 → T
 - Không OS action thật/capture/benchmark; loopback macOS.
 - Docs cập nhật tracker + sổ tay; P2d2 chỉ được đánh dấu hoàn tất sau review, không phải sau T8.
 
-## 8. Bắt buộc môn học và hướng nâng cao
+## 8. Tiêu chí nội bộ của P2d2 và hướng nâng cao
 
-### Bắt buộc (phạm vi P2d2)
+> **Hiệu chỉnh phạm vi (WB-09, 10/12/2026).** Bản trước đặt tiêu đề mục này là "Bắt buộc môn học",
+> tức gán retry/`Attempt` thành **yêu cầu của giảng viên**. Điều đó **sai**: đặc tả môn học chỉ yêu
+> cầu F04 (phát alert + đếm `ALERT_READ`), không có retry, attempt hay ACK replay. Toàn bộ nội dung
+> dưới đây là **tiêu chí nội bộ do nhóm tự đặt** cho phần chịu lỗi và thuộc **cải tiến nâng cao**:
+> làm được thì tốt, không làm cũng không thiếu yêu cầu môn học. Không dùng mục này để tuyên bố đồ án
+> "đã đủ" hoặc "vượt yêu cầu".
+
+### Tiêu chí nội bộ P2d2 (nhóm tự đặt — cải tiến nâng cao, không phải yêu cầu môn học)
 
 - `Attempt` + `CurrentLocked`; ledger gate theo attempt.
 - Retry tường minh cho LOCK/UNLOCK/ALERT; cấm SHUTDOWN/CANCEL.
@@ -356,5 +371,41 @@ Thứ tự phụ thuộc: **T1 → (T2, T6)**; T2 → T3 → T4 → T5; T6 → T
 ## 10. Bằng chứng và mốc
 
 - Baseline OC-07/P2d1: **171/171 pass, 35 s** tại `f6f1c95`, nghiệm thu loopback ngày 10/12/2026. Chi tiết: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-oc-07.md`; kết luận review: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-review-oc-07.md`.
-- P2d2 **chưa có code/test**; mọi kết luận trong tài liệu này là thiết kế dựa trên đọc source tại `f6f1c95`, không phải kết quả chạy.
+- T1–T2 (WB-09): **182/182 pass, 35 s**, build 0 warning/0 error, loopback macOS. Chi tiết + mutation: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-wb-09.md`. T3–T8 **chưa có code/test**.
 - Tài liệu liên quan: `01-khao-sat-hien-trang-workbuddy.md` (mục 0.3, `IsLocked` không đồng bộ sau fail-safe), `04-theo-doi-trien-khai.md` (tracker).
+
+## 11. Trạng thái triển khai T1–T2 (WB-09, 10/12/2026)
+
+### 11.1. Đã làm
+
+| Hạng mục | Nơi sửa |
+|---|---|
+| `Attempt` trên payload lệnh + ACK; `CurrentLocked` trên ACK | `src/Nega.Common/Models/ControlModels.cs` |
+| `Attempt` trên `PendingCommandSpec`/`PendingCommandResult`; outcome `WrongAttempt`; cổng attempt trong `TryAccept` | `src/Nega.Server/TcpServer/PendingCommandLedger.cs` |
+| Spec lấy `Attempt` từ chính payload; log lý do từ chối kèm attempt | `src/Nega.Server/TcpServer/TcpControlServer.cs`, `ClientSession.cs` |
+| Agent echo `Attempt` (5 chỗ tạo ACK + nhánh từ chối); `CurrentLocked` trên ACK LOCK/UNLOCK thành công | `src/Nega.Agent/Control/RemoteControlExecutor.cs` |
+| `/api/overview` trả `attempt` | `src/Nega.Server/Bridge/ServerApiEndpoints.cs` |
+
+Hành vi lệnh thường **không đổi**: mọi entry production hiện có attempt 0 và mọi ACK hiện có attempt 0, nên cổng mới chỉ chặn đúng trường hợp lệch — mà trường hợp đó chưa phát sinh vì chưa có endpoint retry.
+
+### 11.2. Chưa làm (giữ nguyên phạm vi)
+
+T3 descriptor registry, T4 quyết định retry, T5 endpoint retry, T6 snapshot/duplicate phía Agent, T7 registry/telemetry theo snapshot, T8 integration + log `ACK-RETRY`/`ACK-STALE`/`ACK-SNAPSHOT`. Không có retry tự động, Agent replay, UI hay OS thật.
+
+### 11.3. Bất nhất thiết kế đã hiệu chỉnh trong tài liệu này
+
+1. **"Bắt buộc môn học"** — gán retry/`Attempt` thành yêu cầu giảng viên là sai; đã chuyển thành tiêu chí nội bộ + ghi rõ là cải tiến nâng cao (§8).
+2. **Attempt key** — mô tả `(ClientId, CommandId, Attempt)` như khóa dictionary sẽ cho `UnknownCommand` thay vì `WrongAttempt` (trái T13); đã sửa thành khóa sống 2 thành phần + attempt là điều kiện khớp (§2.1).
+3. **"Attempt thấp"** — chỉ nói một chiều; attempt cao hơn cũng là gói không thuộc lần gửi này, nên điều kiện là **khác** (§2.3, §7-T2).
+4. **Ranh giới T1/T6** — T1 yêu cầu "ACK echo đúng `Attempt`" nhưng T6 mới là task đụng Agent; nếu giữ nguyên thì T1 không thể nghiệm thu. Echo đã chuyển vào T1, snapshot/duplicate vẫn ở T6 (§7-T1).
+
+### 11.4. Finding chưa sửa (cần review quyết định)
+
+- **F1 — `TryRegister` chỉ trả `bool`.** R5 cần phân biệt "đang pending nên coalesce" với "sổ đầy nên từ chối", nhưng cả hai hiện trả `false` và dispatcher ghi cùng một log. T4/T5 sẽ không thể trả `CoalescedPending` khác `DeniedCapacity` nếu không đổi chữ ký. Chưa sửa vì thuộc T4.
+- **F2 — Thứ tự T5/T6 là điều kiện an toàn, không chỉ là thứ tự tiện lợi.** Agent hiện echo `Attempt` của payload; nếu Server gửi attempt 1 khi Agent chưa hiểu attempt (T6 chưa xong, hoặc Agent bản cũ) thì ACK mang attempt 0 và bị `WrongAttempt` ⇒ kết quả `Expired`. **Không** có false success, nhưng retry sẽ vô ích. Vì vậy: không mở endpoint retry trước T6, hoặc T5 phải từ chối khi chưa có bằng chứng Agent hỗ trợ attempt.
+- **F3 — `CurrentLocked` mới chỉ nằm trên wire.** `WorkstationRegistry.UpdateAckState` vẫn chỉ áp `Success=true`; ACK `Success=false` + `CurrentLocked=false` **không** hạ `IsLocked`. Ca fail-safe §4.1 (t3) vì thế **chưa hội tụ** ở T1–T2. Đó là việc của T7; không được đọc T1–T2 là "đã sửa khoảng trống fail-safe".
+- **F4 — Chưa có nơi tiêu thụ `commandResults`.** Đã rà `website/`: không có chỗ nào đọc `commandResults`, nên yêu cầu "UI không được coi `CommandId` là duy nhất trong lịch sử" hiện là ràng buộc **cho tương lai**, không phải lỗi đang tồn tại. API đã trả `attempt` để nơi tiêu thụ sau này ghép cặp `(CommandId, attempt)`.
+
+### 11.5. Giới hạn của bằng chứng
+
+Loopback macOS, cổng 0, capture simulated; TTL/attempt test dùng seam đồng hồ nội bộ; chưa LAN/Windows/30 máy/TLS/UI/OS thật/benchmark. Projection `/api/overview` được kiểm ở tầng DTO + serialize camelCase, **không** qua HTTP host thật (bộ test hiện không dựng host; chạy app thật sẽ bind UDP/TCP và bật simulator). Graphify vẫn không dùng được (binary chưa cài, repo không có `graphify-out/`, skill thuộc dự án khác) → rà call site thủ công.
