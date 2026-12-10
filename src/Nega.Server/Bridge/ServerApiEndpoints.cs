@@ -182,7 +182,8 @@ public static class ServerApiEndpoints
             HttpContext ctx,
             WorkstationRegistry registry,
             TelemetryService telemetry,
-            LabSimulatorService simulator) =>
+            LabSimulatorService simulator,
+            TcpControlServer tcpServer) =>
         {
             var cfg = NegaRuntimeConfig.Current;
             var session = ctx.Items["NegaSession"] as ActiveSessionInfo;
@@ -250,6 +251,16 @@ public static class ServerApiEndpoints
                     hasFrame = w.LatestJpegFrame is { Length: > 0 }
                 }),
                 alerts = telemetry.GetAlertSummaries(),
+                commandResults = tcpServer.GetRecentCommandResults(20).Select(r => new
+                {
+                    r.CommandId,
+                    r.ClientId,
+                    kind = r.Kind.ToString(),
+                    r.CommandType,
+                    r.Detail,
+                    observedAckTypes = r.ObservedAckTypes,
+                    r.CompletedAtUtc
+                }),
                 logs = telemetry.GetRecentLogs(30)
             });
         });

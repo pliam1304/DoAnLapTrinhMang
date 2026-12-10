@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Nega.Common.Models;
 
 namespace Nega.Server.TcpServer;
@@ -21,6 +22,74 @@ public enum PendingAckOutcome
 
     /// <summary>Loại ACK này đã được chấp nhận trước đó cho cùng lệnh.</summary>
     Duplicate
+}
+
+/// <summary>
+/// Kết quả cuối cùng của một lệnh đã phát. Mỗi entry trong sổ kết thúc đúng một lần; kết quả
+/// <see cref="Expired"/> chỉ nói Server không nhận được xác nhận cuối trong cửa sổ TTL, <b>không</b>
+/// chứng minh Agent chưa thực thi.
+/// </summary>
+public enum PendingCommandResultKind
+{
+    /// <summary>ACK cuối cùng (hoặc ACK duy nhất) báo thực thi thành công.</summary>
+    Acknowledged,
+
+    /// <summary>ACK hợp lệ về danh tính nhưng Agent báo thực thi thất bại.</summary>
+    AckFailed,
+
+    /// <summary>Hết cửa sổ chờ ACK mà chưa có xác nhận cuối; không suy ra trạng thái OS hiện tại.</summary>
+    Expired,
+
+    /// <summary>Phiên TCP đóng/thay thế trước khi lệnh có xác nhận cuối.</summary>
+    SessionLost,
+
+    /// <summary>Không ghi được lệnh lên socket (lỗi ghi, caller huỷ trước khi ghi, hoặc hết hạn gửi).</summary>
+    WriteFailed
+}
+
+/// <summary>
+/// Bản ghi kết quả lệnh có giới hạn dung lượng, dùng cho API nội bộ/log vận hành.
+/// </summary>
+public sealed class PendingCommandResult
+{
+    public PendingCommandResult(
+        string commandId,
+        string clientId,
+        PendingCommandResultKind kind,
+        string? commandType,
+        string? detail,
+        IReadOnlyList<string> observedAckTypes,
+        DateTimeOffset completedAtUtc)
+    {
+        CommandId = commandId;
+        ClientId = clientId;
+        Kind = kind;
+        CommandType = commandType;
+        Detail = detail;
+        ObservedAckTypes = observedAckTypes is { Count: > 0 }
+            ? Array.AsReadOnly(observedAckTypes.ToArray())
+            : Array.Empty<string>();
+        CompletedAtUtc = completedAtUtc;
+    }
+
+    /// <summary>ID opaque lấy nguyên từ payload trên wire.</summary>
+    public string CommandId { get; }
+
+    public string ClientId { get; }
+
+    public PendingCommandResultKind Kind { get; }
+
+    /// <summary>Loại ACK khép lại lệnh; null với <see cref="PendingCommandResultKind.Expired"/>/<see cref="PendingCommandResultKind.SessionLost"/>/<see cref="PendingCommandResultKind.WriteFailed"/>.</summary>
+    public string? CommandType { get; }
+
+    /// <summary>Chi tiết do Agent gửi trong ACK cuối; null nếu không có ACK cuối.</summary>
+    public string? Detail { get; }
+
+    /// <summary>Các loại ACK đã quan sát được trước khi entry kết thúc (kể cả ACK thất bại).</summary>
+    public IReadOnlyList<string> ObservedAckTypes { get; }
+
+    /// <summary>Thời điểm ghi kết quả, chỉ để hiển thị; deadline dùng đồng hồ đơn điệu bên dưới.</summary>
+    public DateTimeOffset CompletedAtUtc { get; }
 }
 
 /// <summary>
@@ -76,7 +145,7 @@ public sealed class PendingCommandSpec
 }
 
 /// <summary>
-/// Sổ lệnh đang chờ ACK phía Server (P2b1). Mục đích là gate ACK trước mọi side effect:
+/// Sổ lệnh đang chờ ACK phía Server (P2b1/P2d1). Mục đích là gate ACK trước mọi side effect:
 /// một ACK chỉ được chấp nhận khi khớp ID lệnh đã phát, đúng loại, đúng ClientId và đúng
 /// <b>phiên TCP</b> đã nhận lệnh.
 ///
@@ -86,11 +155,16 @@ public sealed class PendingCommandSpec
 ///   phân biệt hoa/thường vì nó là opaque.
 /// * Mỗi loại ACK mong đợi chỉ được chấp nhận một lần cho mỗi lệnh; đủ bộ loại thì entry bị gỡ.
 /// * Sổ chỉ giữ tham chiếu phiên, không giữ trạng thái nghiệp vụ.
+/// * Deadline dùng đồng hồ đơn điệu khi chạy production; kết quả cuối được ghi đúng một lần và
+///   lịch sử kết quả có trần dung lượng.
 /// </summary>
 public sealed class PendingCommandLedger
 {
     /// <summary>Trần số lệnh đang chờ. 1 024 entry là lựa chọn thiết kế cho phòng ~30 máy, chưa đo tải.</summary>
     public const int DefaultCapacity = 1024;
+
+    /// <summary>Trần lịch sử kết quả lệnh. 128 bản ghi là lựa chọn thiết kế, không phải số đo tải.</summary>
+    public const int DefaultResultCapacity = 128;
 
     /// <summary>
     /// Cửa sổ chờ ACK mặc định sau khi lệnh đã tới Agent. Đây không phải tổng hạn của lệnh tắt máy:
@@ -101,17 +175,46 @@ public sealed class PendingCommandLedger
 
     private readonly object _gate = new();
     private readonly Dictionary<Key, Entry> _entries = new();
-    private readonly Func<DateTimeOffset> _now;
+    private readonly Queue<PendingCommandResult> _results = new();
+    private readonly Func<long> _clock;
+    private readonly Func<TimeSpan, long> _durationToClockUnits;
+    private readonly bool _monotonic;
+    private readonly int _resultCapacity;
 
-    public PendingCommandLedger(int capacity = DefaultCapacity, Func<DateTimeOffset>? now = null)
+    /// <param name="now">
+    /// Seam test: nguồn giờ cho deadline. Null dùng <see cref="Stopwatch.GetTimestamp"/> đơn điệu;
+    /// truyền vào thì deadline tính bằng UTC ticks của nguồn đó (dùng cho ManualClock trong test).
+    /// </param>
+    public PendingCommandLedger(
+        int capacity = DefaultCapacity,
+        Func<DateTimeOffset>? now = null,
+        int resultCapacity = DefaultResultCapacity)
     {
         if (capacity < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(capacity), capacity, "Trần sổ lệnh phải lớn hơn 0.");
         }
 
+        if (resultCapacity < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(resultCapacity), resultCapacity, "Trần lịch sử kết quả phải lớn hơn 0.");
+        }
+
         Capacity = capacity;
-        _now = now ?? (() => DateTimeOffset.UtcNow);
+        _resultCapacity = resultCapacity;
+
+        if (now is null)
+        {
+            _clock = Stopwatch.GetTimestamp;
+            _durationToClockUnits = ttl => Math.Max(1L, (long)(ttl.TotalSeconds * Stopwatch.Frequency));
+            _monotonic = true;
+        }
+        else
+        {
+            _clock = () => now().UtcDateTime.Ticks;
+            _durationToClockUnits = ttl => Math.Max(1L, ttl.Ticks);
+            _monotonic = false;
+        }
     }
 
     public int Capacity { get; }
@@ -128,11 +231,35 @@ public sealed class PendingCommandLedger
         }
     }
 
+    /// <summary>Số bản ghi kết quả đang giữ, luôn ≤ <see cref="ResultCapacity"/>.</summary>
+    public int ResultCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _results.Count;
+            }
+        }
+    }
+
+    public int ResultCapacity => _resultCapacity;
+
     /// <summary>
     /// Ghi nhận một lệnh vừa được phát tới <paramref name="session"/>. Trả false khi sổ đã đầy:
     /// caller phải <b>từ chối gửi</b> thay vì gửi mà không theo dõi được ACK.
     /// </summary>
     public bool TryRegister(ClientSession session, PendingCommandSpec spec)
+        => TryRegister(session, spec, out _);
+
+    /// <summary>
+    /// Như <see cref="TryRegister(ClientSession, PendingCommandSpec)"/>; trả thêm các entry đã hết hạn
+    /// được dọn trong cùng lần khóa để caller ghi log ngoài lock.
+    /// </summary>
+    public bool TryRegister(
+        ClientSession session,
+        PendingCommandSpec spec,
+        out IReadOnlyList<PendingCommandResult> expired)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(spec);
@@ -140,29 +267,27 @@ public sealed class PendingCommandLedger
         string? clientId = session.ClientId;
         if (string.IsNullOrEmpty(clientId))
         {
+            expired = Array.Empty<PendingCommandResult>();
             return false; // phiên chưa handshake thì không có danh tính để đối chiếu ACK
         }
 
         lock (_gate)
         {
-            DateTimeOffset now = _now();
-            PurgeExpired(now);
+            long now = _clock();
+            List<PendingCommandResult>? completed = FinalizeExpiredLocked(now);
 
             var key = new Key(clientId, spec.CommandId);
 
             // Trùng key đang sống: giữ nguyên entry/ownership cũ. Ghi đè sẽ làm ACK của phiên cũ
             // rơi vào entry mới (hoặc ngược lại) và cleanup một phiên có thể xoá lệnh của phiên kia.
-            if (_entries.ContainsKey(key))
+            if (_entries.ContainsKey(key) || _entries.Count >= Capacity)
             {
+                expired = completed is { Count: > 0 } ? completed : Array.Empty<PendingCommandResult>();
                 return false;
             }
 
-            if (_entries.Count >= Capacity)
-            {
-                return false;
-            }
-
-            _entries[key] = new Entry(session, spec, now + spec.Ttl);
+            _entries[key] = new Entry(session, spec, now + _durationToClockUnits(spec.Ttl));
+            expired = completed is { Count: > 0 } ? completed : Array.Empty<PendingCommandResult>();
             return true;
         }
     }
@@ -172,9 +297,21 @@ public sealed class PendingCommandLedger
     /// mới được cập nhật registry/telemetry.
     /// </summary>
     public PendingAckOutcome TryAccept(ClientSession session, AckResponsePayload ack)
+        => TryAccept(session, ack, out _);
+
+    /// <summary>
+    /// Như <see cref="TryAccept(ClientSession, AckResponsePayload)"/>; trả thêm các entry vừa kết thúc
+    /// (ACK thất bại, đủ bộ ACK, hoặc bị dọn vì hết hạn) để caller ghi log ngoài lock.
+    /// </summary>
+    public PendingAckOutcome TryAccept(
+        ClientSession session,
+        AckResponsePayload ack,
+        out IReadOnlyList<PendingCommandResult> finalized)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(ack);
+
+        finalized = Array.Empty<PendingCommandResult>();
 
         string? clientId = session.ClientId;
         if (string.IsNullOrEmpty(clientId) || string.IsNullOrEmpty(ack.CommandId))
@@ -184,51 +321,72 @@ public sealed class PendingCommandLedger
 
         lock (_gate)
         {
-            PurgeExpired(_now());
+            List<PendingCommandResult>? completed = FinalizeExpiredLocked(_clock());
+            PendingAckOutcome outcome;
 
             var key = new Key(clientId, ack.CommandId);
             if (!_entries.TryGetValue(key, out Entry? entry))
             {
-                return PendingAckOutcome.UnknownCommand;
+                outcome = PendingAckOutcome.UnknownCommand;
             }
-
-            // Phiên thay thế cùng ClientId không được thừa hưởng lệnh của phiên cũ.
-            if (!ReferenceEquals(entry.Session, session))
+            else if (!ReferenceEquals(entry.Session, session))
             {
-                return PendingAckOutcome.WrongSession;
+                // Phiên thay thế cùng ClientId không được thừa hưởng lệnh của phiên cũ.
+                outcome = PendingAckOutcome.WrongSession;
             }
-
-            if (!entry.Expected.Contains(ack.CommandType))
+            else if (!entry.Expected.Contains(ack.CommandType))
             {
-                return PendingAckOutcome.WrongType;
+                outcome = PendingAckOutcome.WrongType;
             }
-
-            if (!entry.Seen.Add(ack.CommandType))
+            else if (!entry.Seen.Add(ack.CommandType))
             {
-                return PendingAckOutcome.Duplicate;
+                outcome = PendingAckOutcome.Duplicate;
             }
-
-            // Lệnh tắt máy có nhiều ACK nhưng Agent chỉ gửi một nhánh (SHUTDOWN -> SHUTDOWN_COMPLETED
-            // hoặc huỷ -> CANCEL_SHUTDOWN). Gỡ khi nhánh đó đã khép lại, không chờ mọi loại trong bộ.
-            if (entry.Seen.Count == entry.Expected.Count ||
-                (entry.Spec.IsTerminal != null && entry.Seen.Contains(entry.Spec.IsTerminal)))
+            else
             {
-                _entries.Remove(key);
+                // ACK thất bại là kết quả cuối: Agent báo không thực thi được, không chờ nhánh hoàn tất.
+                // ACK thành công khép lại khi đã đủ bộ loại hoặc chạm loại kết thúc.
+                bool isFinal = !ack.Success ||
+                    entry.Seen.Count == entry.Expected.Count ||
+                    (entry.Spec.IsTerminal is not null && entry.Seen.Contains(entry.Spec.IsTerminal));
+
+                if (isFinal)
+                {
+                    PendingCommandResult? result = FinalizeLocked(
+                        key,
+                        entry,
+                        ack.Success ? PendingCommandResultKind.Acknowledged : PendingCommandResultKind.AckFailed,
+                        ack.CommandType,
+                        ack.Detail);
+
+                    if (result is not null)
+                    {
+                        (completed ??= new List<PendingCommandResult>()).Add(result);
+                    }
+                }
+
+                outcome = PendingAckOutcome.Accepted;
             }
 
-            return PendingAckOutcome.Accepted;
+            if (completed is { Count: > 0 })
+            {
+                finalized = completed;
+            }
+
+            return outcome;
         }
     }
 
     /// <summary>
     /// Thu hồi một lệnh khi ghi thất bại. Chỉ xoá entry thuộc đúng <paramref name="session"/>:
     /// thao tác dọn dẹp của phiên cũ cùng ClientId không được xoá lệnh của phiên mới.
+    /// Trả kết quả <see cref="PendingCommandResultKind.WriteFailed"/> nếu entry còn thuộc phiên này.
     /// </summary>
-    public void Remove(ClientSession session, string commandId)
+    public PendingCommandResult? Remove(ClientSession session, string commandId)
     {
         if (session.ClientId is not { Length: > 0 } clientId || string.IsNullOrEmpty(commandId))
         {
-            return;
+            return null;
         }
 
         lock (_gate)
@@ -236,19 +394,21 @@ public sealed class PendingCommandLedger
             var key = new Key(clientId, commandId);
             if (_entries.TryGetValue(key, out Entry? entry) && ReferenceEquals(entry.Session, session))
             {
-                _entries.Remove(key);
+                return FinalizeLocked(key, entry, PendingCommandResultKind.WriteFailed, null, null);
             }
+
+            return null;
         }
     }
 
     /// <summary>Thu hồi mọi lệnh đã phát tới một phiên khi phiên đóng. Không đụng phiên mới cùng ClientId.</summary>
-    public void RemoveForSession(ClientSession session)
+    public IReadOnlyList<PendingCommandResult> RemoveForSession(ClientSession session)
     {
         lock (_gate)
         {
             if (_entries.Count == 0)
             {
-                return;
+                return Array.Empty<PendingCommandResult>();
             }
 
             List<Key>? stale = null;
@@ -262,21 +422,111 @@ public sealed class PendingCommandLedger
 
             if (stale is null)
             {
-                return;
+                return Array.Empty<PendingCommandResult>();
             }
 
+            List<PendingCommandResult>? completed = null;
             foreach (Key key in stale)
             {
-                _entries.Remove(key);
+                if (_entries.TryGetValue(key, out Entry? entry) && ReferenceEquals(entry.Session, session))
+                {
+                    PendingCommandResult? result = FinalizeLocked(
+                        key,
+                        entry,
+                        PendingCommandResultKind.SessionLost,
+                        null,
+                        null);
+                    if (result is not null)
+                    {
+                        (completed ??= new List<PendingCommandResult>()).Add(result);
+                    }
+                }
             }
+
+            return completed is { Count: > 0 } ? completed : Array.Empty<PendingCommandResult>();
         }
     }
 
-    private void PurgeExpired(DateTimeOffset now)
+    /// <summary>
+    /// Kết thúc mọi entry đã quá hạn và trả các kết quả vừa ghi. Không callback dưới lock:
+    /// caller (vòng hết hạn của Server) chịu trách nhiệm ghi log.
+    /// </summary>
+    public IReadOnlyList<PendingCommandResult> ExpireDue()
+    {
+        lock (_gate)
+        {
+            return (IReadOnlyList<PendingCommandResult>?)FinalizeExpiredLocked(_clock())
+                ?? Array.Empty<PendingCommandResult>();
+        }
+    }
+
+    /// <summary>
+    /// Khoảng chờ tới deadline gần nhất theo đồng hồ của sổ; null khi không có entry.
+    /// Dùng cho vòng hết hạn chủ động; không thay đổi trạng thái.
+    /// </summary>
+    internal TimeSpan? TimeUntilNextExpiry()
+    {
+        lock (_gate)
+        {
+            if (_entries.Count == 0)
+            {
+                return null;
+            }
+
+            long now = _clock();
+            long earliest = long.MaxValue;
+            foreach (Entry entry in _entries.Values)
+            {
+                if (entry.ExpiresAt < earliest)
+                {
+                    earliest = entry.ExpiresAt;
+                }
+            }
+
+            long remaining = earliest - now;
+            if (remaining < 0)
+            {
+                remaining = 0;
+            }
+
+            return _monotonic
+                ? TimeSpan.FromSeconds(remaining / (double)Stopwatch.Frequency)
+                : TimeSpan.FromTicks(remaining);
+        }
+    }
+
+    /// <summary>Ảnh chụp mới nhất trước, tối đa <paramref name="maxCount"/> bản ghi kết quả.</summary>
+    public IReadOnlyList<PendingCommandResult> GetRecentResults(int maxCount = 50)
+    {
+        if (maxCount <= 0)
+        {
+            return Array.Empty<PendingCommandResult>();
+        }
+
+        lock (_gate)
+        {
+            if (_results.Count == 0)
+            {
+                return Array.Empty<PendingCommandResult>();
+            }
+
+            PendingCommandResult[] snapshot = _results.ToArray();
+            int take = Math.Min(maxCount, snapshot.Length);
+            var recent = new List<PendingCommandResult>(take);
+            for (int i = snapshot.Length - 1; i >= 0 && recent.Count < take; i--)
+            {
+                recent.Add(snapshot[i]);
+            }
+
+            return recent;
+        }
+    }
+
+    private List<PendingCommandResult>? FinalizeExpiredLocked(long now)
     {
         if (_entries.Count == 0)
         {
-            return;
+            return null;
         }
 
         List<Key>? expired = null;
@@ -290,13 +540,69 @@ public sealed class PendingCommandLedger
 
         if (expired is null)
         {
-            return;
+            return null;
         }
 
+        List<PendingCommandResult>? completed = null;
         foreach (Key key in expired)
         {
-            _entries.Remove(key);
+            // Kiểm tra lại identity: entry có thể đã được ACK/close/write-failure kết thúc trước đó.
+            if (_entries.TryGetValue(key, out Entry? entry) && entry.ExpiresAt <= now)
+            {
+                PendingCommandResult? result = FinalizeLocked(
+                    key,
+                    entry,
+                    PendingCommandResultKind.Expired,
+                    null,
+                    null);
+                if (result is not null)
+                {
+                    (completed ??= new List<PendingCommandResult>()).Add(result);
+                }
+            }
         }
+
+        return completed;
+    }
+
+    /// <summary>
+    /// Gỡ entry và ghi kết quả đúng một lần. Chỉ gỡ khi key vẫn trỏ tới đúng entry instance:
+    /// timeout/cleanup của phiên cũ không được xoá entry mới cùng (ClientId, CommandId).
+    /// </summary>
+    private PendingCommandResult? FinalizeLocked(
+        Key key,
+        Entry entry,
+        PendingCommandResultKind kind,
+        string? commandType,
+        string? detail)
+    {
+        if (!_entries.TryGetValue(key, out Entry? current) || !ReferenceEquals(current, entry))
+        {
+            return null;
+        }
+
+        _entries.Remove(key);
+
+        string[] observed = entry.Seen.Count == 0
+            ? Array.Empty<string>()
+            : entry.Seen.OrderBy(x => x, StringComparer.Ordinal).ToArray();
+
+        var result = new PendingCommandResult(
+            key.CommandId,
+            entry.Session.ClientId ?? key.ClientId,
+            kind,
+            commandType,
+            detail,
+            observed,
+            DateTimeOffset.UtcNow);
+
+        _results.Enqueue(result);
+        while (_results.Count > _resultCapacity)
+        {
+            _results.Dequeue();
+        }
+
+        return result;
     }
 
     /// <summary>Khoá sổ: ClientId không phân biệt hoa/thường, CommandId phân biệt (opaque).</summary>
@@ -325,7 +631,7 @@ public sealed class PendingCommandLedger
 
     private sealed class Entry
     {
-        public Entry(ClientSession session, PendingCommandSpec spec, DateTimeOffset expiresAt)
+        public Entry(ClientSession session, PendingCommandSpec spec, long expiresAt)
         {
             Session = session;
             Spec = spec;
@@ -342,6 +648,6 @@ public sealed class PendingCommandLedger
 
         public HashSet<string> Seen { get; }
 
-        public DateTimeOffset ExpiresAt { get; }
+        public long ExpiresAt { get; }
     }
 }

@@ -38,6 +38,11 @@ public sealed class TcpControlServer : BackgroundService
     // Test dùng giá trị ngắn để kiểm đường hết hạn.
     private readonly TimeSpan _pendingTtl;
 
+    // Vòng hết hạn chủ động thuộc vòng đời Server: không phụ thuộc traffic mới. Poll 100 ms là
+    // lựa chọn thiết kế cho quy mô phòng máy nhỏ, chưa đo tải; deadline trong ledger vẫn đơn điệu.
+    private static readonly TimeSpan ExpiryPollInterval = TimeSpan.FromMilliseconds(100);
+    private Task? _expiryLoop;
+
     // Chỉ một phiên hiện hành cho mỗi ClientId; _sessionGate giữ dictionary phiên và trạng thái registry luôn khớp nhau.
     private readonly ConcurrentDictionary<string, ClientSession> _sessions = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<ClientSession, Task> _runningSessions = new();
@@ -120,6 +125,12 @@ public sealed class TcpControlServer : BackgroundService
 
         _telemetry.AddLog("TCP", $"Khởi động máy chủ TCP Control & JPEG Stream trên cổng :{BoundPort}");
 
+        // Vòng hết hạn có lifetime riêng, linked với token dừng server. Finally luôn Cancel + await
+        // trước khi đóng phiên, nên Stop không để lại vòng nền và pending được kết thúc bởi close.
+        using var expiryCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        Task expiryLoop = CommandExpiryLoopAsync(expiryCts.Token);
+        _expiryLoop = expiryLoop;
+
         try
         {
             while (!stoppingToken.IsCancellationRequested)
@@ -167,6 +178,18 @@ public sealed class TcpControlServer : BackgroundService
         {
             listener.Stop();
 
+            // Dừng vòng hết hạn trước khi đóng phiên: sau khi Stop bắt đầu, pending chỉ được kết thúc
+            // bởi close (SessionLost), không có timeout muộn chạy tiếp trong lúc/ sau shutdown.
+            expiryCts.Cancel();
+            try
+            {
+                await expiryLoop.ConfigureAwait(false);
+            }
+            catch
+            {
+                // Vòng hết hạn chỉ thoát bằng cancel; lỗi của nó không được che việc đóng phiên.
+            }
+
             KeyValuePair<ClientSession, Task>[] open = _runningSessions.ToArray();
             foreach (var pair in open)
             {
@@ -188,6 +211,57 @@ public sealed class TcpControlServer : BackgroundService
     }
 
     /// <summary>
+    /// Vòng hết hạn chủ động. Chạy dù không có traffic mới; mỗi vòng lấy deadline gần nhất từ ledger
+    /// (đồng hồ đơn điệu) nhưng không ngủ quá <see cref="ExpiryPollInterval"/> để entry mới có hạn
+    /// ngắn vẫn được xử lý đúng lúc. Log được ghi ngoài lock của ledger.
+    /// </summary>
+    private async Task CommandExpiryLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                TimeSpan wait = _ledger.TimeUntilNextExpiry() ?? ExpiryPollInterval;
+                if (wait > ExpiryPollInterval)
+                {
+                    wait = ExpiryPollInterval;
+                }
+                else if (wait < TimeSpan.Zero)
+                {
+                    wait = TimeSpan.Zero;
+                }
+
+                await Task.Delay(wait, ct).ConfigureAwait(false);
+                LogExpiredResults(_ledger.ExpireDue());
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stop hoặc server kết thúc: vòng hết hạn thuộc lifetime của Server, không chạy tiếp.
+        }
+    }
+
+    private void LogExpiredResults(IReadOnlyList<PendingCommandResult> results)
+    {
+        for (int i = 0; i < results.Count; i++)
+        {
+            PendingCommandResult result = results[i];
+            if (result.Kind != PendingCommandResultKind.Expired)
+            {
+                continue;
+            }
+
+            string partial = result.ObservedAckTypes.Count == 0
+                ? string.Empty
+                : $" (đã nhận ACK: {string.Join(", ", result.ObservedAckTypes)})";
+            _telemetry.AddLog(
+                "ACK-TIMEOUT",
+                $"Hết hạn chờ ACK cho lệnh {result.CommandId} của {result.ClientId}{partial}. " +
+                "Đây là kết quả xử lý lệnh, KHÔNG đồng nghĩa Agent chưa thực thi.");
+        }
+    }
+
+    /// <summary>
     /// Test seam: thay task của phiên cũ trong lúc chờ thay phiên, để kiểm chứng hạn handshake và dừng server
     /// bao phủ đúng lúc callback đang chờ. Null trong sản phẩm — không đổi hành vi khi không được đặt.
     /// </summary>
@@ -199,6 +273,16 @@ public sealed class TcpControlServer : BackgroundService
 
     /// <summary>Test seam: sổ lệnh đang chờ ACK, để đặt trần/hạn nhỏ và kiểm số mục còn lại.</summary>
     internal PendingCommandLedger LedgerForTest => _ledger;
+
+    /// <summary>Test seam: vòng hết hạn chủ động, để chứng minh Stop đã cancel + await nó.</summary>
+    internal Task? ExpiryLoopForTest => _expiryLoop;
+
+    /// <summary>
+    /// Ảnh chụp kết quả lệnh gần nhất (mới nhất trước), tối đa <paramref name="maxCount"/>.
+    /// Đây là kết quả xử lý lệnh, không phải trạng thái OS hiện tại sau fail-safe.
+    /// </summary>
+    public IReadOnlyList<PendingCommandResult> GetRecentCommandResults(int maxCount = 50)
+        => _ledger.GetRecentResults(maxCount);
 
     /// <summary>
     /// Đăng ký phiên hiện hành cho ClientId. Phiên cũ cùng ClientId bị đóng và chờ kết thúc
@@ -283,6 +367,10 @@ public sealed class TcpControlServer : BackgroundService
     /// <summary>
     /// Gửi lệnh Khóa hoặc Mở khóa chuột &amp; bàn phím (0x03 CMD_LOCK_INPUT) tới 1 máy hoặc toàn bộ phòng ("ALL").
     /// </summary>
+    /// <returns>
+    /// Số lần ghi lệnh lên socket thành công tại thời điểm trả về — <b>không</b> phải số Agent đã thực thi
+    /// hay số ACK thành công. Kết quả thực thi xem <see cref="GetRecentCommandResults"/>.
+    /// </returns>
     public async Task<int> SendLockInputCommandAsync(
         string targetClientId,
         bool locked,
@@ -317,6 +405,10 @@ public sealed class TcpControlServer : BackgroundService
     /// <summary>
     /// Gửi Thông báo khẩn cấp (0x05 CMD_ALERT) hiển thị cửa sổ AlwaysOnTop trên máy trạm.
     /// </summary>
+    /// <returns>
+    /// AlertId để đối chiếu và SentCount là số lần ghi lên socket — không phải số Agent đã hiển thị
+    /// hay số ACK thành công. Kết quả thực thi xem <see cref="GetRecentCommandResults"/>.
+    /// </returns>
     public async Task<(string AlertId, int SentCount)> SendEmergencyAlertCommandAsync(
         string targetClientId,
         string title,
@@ -351,6 +443,10 @@ public sealed class TcpControlServer : BackgroundService
     /// <summary>
     /// Gửi lệnh Tắt máy từ xa hoặc Hủy lệnh tắt máy (0x04 CMD_SHUTDOWN).
     /// </summary>
+    /// <returns>
+    /// Số lần ghi lệnh lên socket thành công — <b>không</b> phải số Agent đã bắt đầu tắt máy hay
+    /// số ACK thành công. Kết quả thực thi xem <see cref="GetRecentCommandResults"/>.
+    /// </returns>
     public async Task<int> SendShutdownCommandAsync(
         string targetClientId,
         string action,
@@ -505,14 +601,16 @@ public sealed class TcpControlServer : BackgroundService
         {
             // Đăng ký **trước** write và chỉ khi target đã tới lượt: ACK có thể về trước khi
             // await SendPacketAsync trả về, nên đăng ký sau sẽ làm mất ACK đến nhanh.
-            if (!_ledger.TryRegister(session, spec))
+            if (!_ledger.TryRegister(session, spec, out IReadOnlyList<PendingCommandResult> expired))
             {
+                LogExpiredResults(expired);
                 _telemetry.AddLog(
                     "TCP",
                     $"Sổ lệnh đầy hoặc trùng lệnh đang chờ (trần {_ledger.Capacity}); không gửi lệnh {spec.CommandId} tới {session.ClientId}");
                 return false;
             }
 
+            LogExpiredResults(expired);
             registered = true;
             sent = await session.SendPacketAsync(packet, ct).ConfigureAwait(false);
             return sent;
@@ -528,7 +626,13 @@ public sealed class TcpControlServer : BackgroundService
             // entry đó tự hết hạn theo TTL. Thu hồi vô điều kiện sẽ làm mất đúng những ACK nhanh nhất.
             if (registered && !sent)
             {
-                _ledger.Remove(session, spec.CommandId);
+                PendingCommandResult? failed = _ledger.Remove(session, spec.CommandId);
+                if (failed is not null)
+                {
+                    _telemetry.AddLog(
+                        "ACK-WRITE",
+                        $"Không ghi được lệnh {failed.CommandId} tới {failed.ClientId}; chưa có xác nhận thực thi.");
+                }
             }
 
             gate.Release();

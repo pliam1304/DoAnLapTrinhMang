@@ -155,7 +155,8 @@ public sealed class ClientSession : IAsyncDisposable
             }
 
             // Phiên đóng thì mọi lệnh đang chờ của nó không thể được ACK nữa: thu hồi để sổ không phình.
-            _ledger.RemoveForSession(this);
+            // Kết quả được trả ra ngoài lock; log ở đây không giữ lock của ledger.
+            LogCommandResults(_ledger.RemoveForSession(this));
 
             _onClosed(this);
 
@@ -194,6 +195,43 @@ public sealed class ClientSession : IAsyncDisposable
         catch
         {
             // Ignore
+        }
+    }
+
+    /// <summary>
+    /// Ghi log các kết quả vừa được ledger trả ra ngoài lock. ACK thành công/thất bại đã có log riêng
+    /// ở nhánh ACK; ở đây chỉ bổ sung timeout/mất phiên để không báo trùng.
+    /// </summary>
+    private void LogCommandResults(IReadOnlyList<PendingCommandResult> results)
+    {
+        for (int i = 0; i < results.Count; i++)
+        {
+            PendingCommandResult result = results[i];
+            switch (result.Kind)
+            {
+                case PendingCommandResultKind.Expired:
+                {
+                    string partial = result.ObservedAckTypes.Count == 0
+                        ? string.Empty
+                        : $" (đã nhận ACK: {string.Join(", ", result.ObservedAckTypes)})";
+                    _telemetry.AddLog(
+                        "ACK-TIMEOUT",
+                        $"Hết hạn chờ ACK cho lệnh {result.CommandId} của {result.ClientId}{partial}. " +
+                        "Đây là kết quả xử lý lệnh, KHÔNG đồng nghĩa Agent chưa thực thi.");
+                    break;
+                }
+
+                case PendingCommandResultKind.SessionLost:
+                {
+                    string partial = result.ObservedAckTypes.Count == 0
+                        ? string.Empty
+                        : $" (đã nhận ACK: {string.Join(", ", result.ObservedAckTypes)})";
+                    _telemetry.AddLog(
+                        "ACK-LOST",
+                        $"Mất phiên {result.ClientId} trước khi xác nhận lệnh {result.CommandId}{partial}; chưa có kết quả cuối.");
+                    break;
+                }
+            }
         }
     }
 
@@ -320,7 +358,11 @@ public sealed class ClientSession : IAsyncDisposable
 
                     // Cổng thứ hai: ACK phải ứng với một lệnh đã gửi tới đúng phiên này (đúng ID, loại, ClientId).
                     // Chạy sau khi kiểm danh tính phiên nhưng trước mọi side effect registry/telemetry.
-                    PendingAckOutcome outcome = _ledger.TryAccept(this, ack);
+                    PendingAckOutcome outcome = _ledger.TryAccept(
+                        this,
+                        ack,
+                        out IReadOnlyList<PendingCommandResult> finalized);
+                    LogCommandResults(finalized);
                     if (outcome != PendingAckOutcome.Accepted)
                     {
                         string reason = outcome switch

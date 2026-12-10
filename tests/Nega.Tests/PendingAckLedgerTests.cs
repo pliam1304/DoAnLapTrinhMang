@@ -109,6 +109,9 @@ public sealed class PendingAckLedgerTests
             await WaitUntilAsync(
                 () => server.LedgerForTest.Count == 0,
                 "entry chưa được gỡ sau ACK hoàn tất");
+            PendingCommandResult result = Assert.Single(
+                server.GetRecentCommandResults().Where(r => r.CommandId == id));
+            Assert.Equal(PendingCommandResultKind.Acknowledged, result.Kind);
         }
         finally { await StopServerAsync(server); }
     }
@@ -138,6 +141,9 @@ public sealed class PendingAckLedgerTests
             Assert.NotEqual("too-late", registry.GetById("ttl-expire")!.LastAckDetail);
             Assert.Contains(telemetry.GetRecentLogs(60), log => log.Message.Contains("không có lệnh nào đang chờ"));
             Assert.Equal(0, server.LedgerForTest.Count);
+            PendingCommandResult result = Assert.Single(
+                server.GetRecentCommandResults().Where(r => r.CommandId == id));
+            Assert.Equal(PendingCommandResultKind.Expired, result.Kind);
         }
         finally { await StopServerAsync(server); }
     }
@@ -184,6 +190,7 @@ public sealed class PendingAckLedgerTests
             server.LedgerForTest.RemoveForSession(first);
             server.LedgerForTest.Remove(first, commandId);
             Assert.Equal(1, server.LedgerForTest.Count);
+            Assert.Empty(server.GetRecentCommandResults());
 
             var ack = new AckResponsePayload
             {
@@ -196,6 +203,9 @@ public sealed class PendingAckLedgerTests
             Assert.Equal(PendingAckOutcome.WrongSession, server.LedgerForTest.TryAccept(first, ack));
             Assert.Equal(PendingAckOutcome.Accepted, server.LedgerForTest.TryAccept(second, ack));
             Assert.Equal(0, server.LedgerForTest.Count);
+            PendingCommandResult result = Assert.Single(server.GetRecentCommandResults());
+            Assert.Equal(PendingCommandResultKind.Acknowledged, result.Kind);
+            Assert.Equal("own-01", result.ClientId);
         }
         finally { await StopServerAsync(server); }
     }
@@ -293,6 +303,10 @@ public sealed class PendingAckLedgerTests
 
             Assert.Equal("first", registry.GetById("dup-ack-01")!.LastAckDetail);
             Assert.Contains(telemetry.GetRecentLogs(60), log => log.Message.StartsWith("Từ chối ACK", StringComparison.Ordinal));
+            PendingCommandResult result = Assert.Single(
+                server.GetRecentCommandResults().Where(r => r.CommandId == commandId));
+            Assert.Equal(PendingCommandResultKind.Acknowledged, result.Kind);
+            Assert.Single(server.GetRecentCommandResults().Where(r => r.CommandId == commandId));
         }
         finally
         {
@@ -334,6 +348,7 @@ public sealed class PendingAckLedgerTests
             Assert.Equal("countdown", registry.GetById("sd-01")!.LastAckDetail);
             Assert.Contains(telemetry.GetRecentLogs(60), log => log.Message.Contains("ACK lặp cho cùng lệnh"));
             Assert.Equal(1, server.LedgerForTest.Count);
+            Assert.Empty(server.GetRecentCommandResults().Where(r => r.CommandId == commandId));
 
             // ACK hoàn tất vẫn qua được và gỡ entry. Đây là ACK cuối của bộ loại đã chờ
             // (SHUTDOWN đã tiêu thụ trước đó), nên sổ chỉ về 0 sau bước này.
@@ -344,6 +359,11 @@ public sealed class PendingAckLedgerTests
             await WaitUntilAsync(
                 () => server.LedgerForTest.Count == 0,
                 "entry chưa được gỡ sau khi đủ bộ ACK");
+            PendingCommandResult result = Assert.Single(
+                server.GetRecentCommandResults().Where(r => r.CommandId == commandId));
+            Assert.Equal(PendingCommandResultKind.Acknowledged, result.Kind);
+            Assert.Equal("done", result.Detail);
+            Assert.Equal(new[] { "SHUTDOWN", "SHUTDOWN_COMPLETED" }, result.ObservedAckTypes);
         }
         finally
         {
@@ -411,6 +431,10 @@ public sealed class PendingAckLedgerTests
                 () => registry.GetById("repl-01")?.IsTcpConnected == false,
                 "phiên đầu chưa đóng");
 
+            PendingCommandResult lost = Assert.Single(
+                server.GetRecentCommandResults().Where(r => r.CommandId == commandId));
+            Assert.Equal(PendingCommandResultKind.SessionLost, lost.Kind);
+
             // Phiên thay thế cùng ClientId không được thừa hưởng lệnh của phiên cũ.
             await using (Peer second = await Peer.ConnectAsync(port))
             {
@@ -424,6 +448,7 @@ public sealed class PendingAckLedgerTests
 
                 Assert.False(registry.GetById("repl-01")!.IsLocked);
                 Assert.DoesNotContain(telemetry.GetRecentLogs(60), log => log.Message.Contains("stale-session"));
+                Assert.Single(server.GetRecentCommandResults().Where(r => r.CommandId == commandId));
             }
         }
         finally
@@ -457,6 +482,12 @@ public sealed class PendingAckLedgerTests
             Assert.False(state.IsLocked);
             Assert.Equal("không khóa được", state.LastAckDetail);
             Assert.Contains(telemetry.GetRecentLogs(60), log => log.Category == "ACK-FAIL");
+
+            PendingCommandResult result = Assert.Single(
+                server.GetRecentCommandResults().Where(r => r.CommandId == commandId));
+            Assert.Equal(PendingCommandResultKind.AckFailed, result.Kind);
+            Assert.Equal("LOCK", result.CommandType);
+            Assert.Equal("không khóa được", result.Detail);
         }
         finally
         {
@@ -526,18 +557,27 @@ public sealed class PendingAckLedgerTests
                 () => registry.GetById("wf-01")?.IsTcpConnected == true,
                 "phiên chưa đăng ký");
 
-            server.SessionForTest("wf-01")!.WriteOverride = (_, _) => throw new IOException("ghi lỗi");
+            string? commandId = null;
+            server.SessionForTest("wf-01")!.WriteOverride = (envelope, _) =>
+            {
+                commandId = envelope.DeserializeJson<LockInputPayload>()?.CommandId;
+                throw new IOException("ghi lỗi");
+            };
 
             Assert.Equal(
                 0,
                 await WithTimeoutAsync(
                     server.SendLockInputCommandAsync("wf-01", true),
                     "đợt gửi không kết thúc sau lỗi ghi"));
+            Assert.False(string.IsNullOrEmpty(commandId));
 
             // Ghi lỗi thì pending bị thu hồi ngay, không chờ hết hạn; phiên cũng đóng nên
             // không còn ACK nào có thể tới (đây là lý do không thể kiểm "ACK sau lỗi ghi bị từ chối"
             // bằng một ACK thật — phải kiểm bằng trạng thái sổ).
             Assert.Equal(0, server.LedgerForTest.Count);
+            PendingCommandResult result = Assert.Single(
+                server.GetRecentCommandResults().Where(r => r.CommandId == commandId));
+            Assert.Equal(PendingCommandResultKind.WriteFailed, result.Kind);
             Assert.True(
                 await peer.WaitForCloseAsync(TimeSpan.FromSeconds(1)),
                 "phiên không đóng sau lỗi ghi");
@@ -591,6 +631,9 @@ public sealed class PendingAckLedgerTests
                 "lệnh chờ write lock không kết thúc sau khi caller huỷ");
             Assert.Equal(0, sentCount);
             Assert.Equal(1, server.LedgerForTest.Count); // chỉ còn pending của lệnh đang ghi
+            PendingCommandResult writeFailed = Assert.Single(
+                server.GetRecentCommandResults().Where(r => r.CommandId == alertId));
+            Assert.Equal(PendingCommandResultKind.WriteFailed, writeFailed.Kind);
 
             hold.TrySetResult();
             Assert.Equal(1, await WithTimeoutAsync(holder, "lệnh đang ghi không kết thúc sau release"));
@@ -632,14 +675,22 @@ public sealed class PendingAckLedgerTests
             string commandId = await peer.ReadCommandIdAsync(PacketType.CmdLockInput, WaitTimeout);
             Assert.Equal(1, server.LedgerForTest.Count);
 
-            await Task.Delay(300);
+            // Không ACK: vòng hết hạn chủ động phải tự ghi kết quả dù không có thao tác ledger mới.
+            await WaitUntilAsync(
+                () => server.GetRecentCommandResults().Any(r => r.CommandId == commandId && r.Kind == PendingCommandResultKind.Expired),
+                "vòng hết hạn chủ động chưa ghi kết quả Expired");
+            Assert.Equal(0, server.LedgerForTest.Count);
 
-            // ACK đúng ID nhưng quá hạn: bị từ chối, và lần đối chiếu này purge luôn entry.
+            // ACK đúng ID nhưng quá hạn: bị từ chối, không tạo thêm kết quả.
             await peer.SendAckAsync(commandId, "LOCK", "ttl-01", detail: "too-late");
             await BarrierAsync(peer, registry, "ttl-01");
 
             Assert.False(registry.GetById("ttl-01")!.IsLocked);
             Assert.Equal(0, server.LedgerForTest.Count);
+            PendingCommandResult result = Assert.Single(
+                server.GetRecentCommandResults().Where(r => r.CommandId == commandId));
+            Assert.Equal(PendingCommandResultKind.Expired, result.Kind);
+            Assert.Null(result.Detail);
         }
         finally
         {
@@ -681,6 +732,246 @@ public sealed class PendingAckLedgerTests
         {
             await StopServerAsync(server);
         }
+    }
+
+    [Fact]
+    public async Task Shutdown_AckFailure_FinalizesImmediatelyAndLateCompletionIsRejected()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var (server, port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("sd-fail");
+            await WaitUntilAsync(
+                () => registry.GetById("sd-fail")?.IsTcpConnected == true,
+                "phiên chưa đăng ký");
+
+            Assert.Equal(
+                1,
+                await server.SendShutdownCommandAsync("sd-fail", "shutdown", 5, dryRun: true, reason: "fail-test"));
+            string commandId = await peer.ReadCommandIdAsync(PacketType.CmdShutdown, WaitTimeout);
+
+            // Lệnh shutdown có hai loại ACK, nhưng ACK thất bại là kết quả cuối: không chờ completion.
+            await peer.SendAckAsync(commandId, "SHUTDOWN", "sd-fail", success: false, detail: "không tắt được");
+            await BarrierAsync(peer, registry, "sd-fail");
+
+            PendingCommandResult result = Assert.Single(
+                server.GetRecentCommandResults().Where(r => r.CommandId == commandId));
+            Assert.Equal(PendingCommandResultKind.AckFailed, result.Kind);
+            Assert.Equal("SHUTDOWN", result.CommandType);
+            Assert.Equal("không tắt được", result.Detail);
+            Assert.Equal(0, server.LedgerForTest.Count);
+            Assert.False(registry.GetById("sd-fail")!.IsShutdownPending);
+
+            // ACK hoàn tất đến muộn không được hồi sinh entry hay đổi trạng thái.
+            await peer.SendAckAsync(commandId, "SHUTDOWN_COMPLETED", "sd-fail", detail: "late-complete");
+            await BarrierAsync(peer, registry, "sd-fail");
+            Assert.Single(server.GetRecentCommandResults().Where(r => r.CommandId == commandId));
+            Assert.False(registry.GetById("sd-fail")!.IsShutdownPending);
+            Assert.DoesNotContain(telemetry.GetRecentLogs(60), log => log.Message.Contains("late-complete"));
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    [Fact]
+    public async Task NoAck_TimesOutWithoutNewLedgerActivity_AndLogsTimeoutSemantics()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var (server, port) = await StartServerAsync(
+            registry, telemetry, pendingTtl: TimeSpan.FromMilliseconds(200));
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("active-ttl");
+            await WaitUntilAsync(
+                () => registry.GetById("active-ttl")?.IsTcpConnected == true,
+                "phiên chưa đăng ký");
+
+            Assert.Equal(1, await server.SendLockInputCommandAsync("active-ttl", true));
+            string commandId = await peer.ReadCommandIdAsync(PacketType.CmdLockInput, WaitTimeout);
+            Assert.NotNull(server.ExpiryLoopForTest);
+            Assert.False(server.ExpiryLoopForTest!.IsCompleted);
+
+            // Không ACK, không barrier, không thao tác ledger nào khác: chỉ chờ vòng hết hạn chủ động.
+            await WaitUntilAsync(
+                () => server.GetRecentCommandResults().Any(
+                    r => r.CommandId == commandId && r.Kind == PendingCommandResultKind.Expired),
+                "không có vòng hết hạn chủ động khi không có traffic mới");
+            await WaitUntilAsync(
+                () => telemetry.GetRecentLogs(60).Any(
+                    log => log.Category == "ACK-TIMEOUT" && log.Message.Contains(commandId)),
+                "timeout chưa được ghi log");
+
+            Assert.Equal(0, server.LedgerForTest.Count);
+            Assert.False(registry.GetById("active-ttl")!.IsLocked);
+            Assert.Contains(
+                telemetry.GetRecentLogs(60),
+                log => log.Category == "ACK-TIMEOUT" &&
+                    log.Message.Contains("KHÔNG đồng nghĩa Agent chưa thực thi"));
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    [Fact]
+    public async Task Ack_NearDeadline_ProducesExactlyOneResult()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var clock = new ManualClock(new DateTimeOffset(2026, 12, 10, 0, 0, 0, TimeSpan.Zero));
+        var (server, port) = await StartServerAsync(
+            registry,
+            telemetry,
+            pendingTtl: TimeSpan.FromSeconds(2),
+            ledgerClock: () => clock.Now);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("near-01");
+            await WaitUntilAsync(
+                () => registry.GetById("near-01")?.IsTcpConnected == true,
+                "phiên chưa đăng ký");
+
+            Assert.Equal(1, await server.SendLockInputCommandAsync("near-01", true));
+            string commandId = await peer.ReadCommandIdAsync(PacketType.CmdLockInput, WaitTimeout);
+
+            // 90% cửa sổ: vòng hết hạn đã quét nhưng entry còn hiệu lực.
+            clock.Advance(TimeSpan.FromSeconds(1.8));
+            await Task.Delay(250);
+            Assert.Equal(1, server.LedgerForTest.Count);
+
+            await peer.SendAckAsync(commandId, "LOCK", "near-01", detail: "just-in-time");
+            await WaitUntilAsync(
+                () => registry.GetById("near-01")!.IsLocked,
+                "ACK sát deadline bị loại");
+
+            PendingCommandResult result = Assert.Single(
+                server.GetRecentCommandResults().Where(r => r.CommandId == commandId));
+            Assert.Equal(PendingCommandResultKind.Acknowledged, result.Kind);
+
+            // Quá deadline sau khi ACK: không được sinh thêm kết quả Expired thứ hai.
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(250);
+            Assert.Single(server.GetRecentCommandResults().Where(r => r.CommandId == commandId));
+            Assert.Equal(0, server.LedgerForTest.Count);
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    [Fact]
+    public async Task Timeout_DoesNotInferOrChangeRegistryState()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var (server, port) = await StartServerAsync(
+            registry, telemetry, pendingTtl: TimeSpan.FromMilliseconds(200));
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("state-01");
+            await WaitUntilAsync(
+                () => registry.GetById("state-01")?.IsTcpConnected == true,
+                "phiên chưa đăng ký");
+
+            Assert.Equal(1, await server.SendLockInputCommandAsync("state-01", true));
+            string lockId = await peer.ReadCommandIdAsync(PacketType.CmdLockInput, WaitTimeout);
+            await peer.SendAckAsync(lockId, "LOCK", "state-01", detail: "known-locked");
+            await WaitUntilAsync(
+                () => registry.GetById("state-01")!.IsLocked,
+                "ACK LOCK không được áp dụng");
+
+            // Gửi UNLOCK nhưng không ACK: timeout chỉ là kết quả xử lý lệnh, không được suy ra
+            // trạng thái OS hiện tại hay tự đổi registry.
+            Assert.Equal(1, await server.SendLockInputCommandAsync("state-01", false));
+            string unlockId = await peer.ReadCommandIdAsync(PacketType.CmdLockInput, WaitTimeout);
+            await WaitUntilAsync(
+                () => server.GetRecentCommandResults().Any(
+                    r => r.CommandId == unlockId && r.Kind == PendingCommandResultKind.Expired),
+                "lệnh UNLOCK không timeout");
+
+            WorkstationState state = registry.GetById("state-01")!;
+            Assert.True(state.IsLocked);
+            Assert.Equal("known-locked", state.LastAckDetail);
+            Assert.Equal(0, server.LedgerForTest.Count);
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    [Fact]
+    public async Task Stop_CancelsExpiryLoopAndFinalizesPendingAsSessionLost()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var (server, port) = await StartServerAsync(
+            registry, telemetry, pendingTtl: TimeSpan.FromSeconds(10));
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("stop-expiry");
+            await WaitUntilAsync(
+                () => registry.GetById("stop-expiry")?.IsTcpConnected == true,
+                "phiên chưa đăng ký");
+
+            Assert.Equal(1, await server.SendLockInputCommandAsync("stop-expiry", true));
+            string commandId = await peer.ReadCommandIdAsync(PacketType.CmdLockInput, WaitTimeout);
+            Task? loop = server.ExpiryLoopForTest;
+            Assert.NotNull(loop);
+            Assert.False(loop!.IsCompleted);
+
+            await server.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.True(loop.IsCompleted, "vòng hết hạn chưa dừng sau Stop");
+            Assert.Equal(0, server.LedgerForTest.Count);
+            PendingCommandResult result = Assert.Single(
+                server.GetRecentCommandResults().Where(r => r.CommandId == commandId));
+            Assert.Equal(PendingCommandResultKind.SessionLost, result.Kind);
+
+            // Đợi lâu hơn chu kỳ quét: không có timeout muộn nào chạy sau khi server đã dừng.
+            await Task.Delay(300);
+            Assert.Single(server.GetRecentCommandResults().Where(r => r.CommandId == commandId));
+            Assert.DoesNotContain(
+                server.GetRecentCommandResults(),
+                r => r.CommandId == commandId && r.Kind == PendingCommandResultKind.Expired);
+        }
+        finally { server.Dispose(); }
+    }
+
+    [Fact]
+    public async Task ResultHistory_IsBounded()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var (server, port) = await StartServerAsync(
+            registry,
+            telemetry,
+            pendingTtl: TimeSpan.FromMilliseconds(120),
+            resultCapacity: 2);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("bounded-01");
+            await WaitUntilAsync(
+                () => registry.GetById("bounded-01")?.IsTcpConnected == true,
+                "phiên chưa đăng ký");
+
+            for (int i = 0; i < 3; i++)
+            {
+                Assert.Equal(1, await server.SendLockInputCommandAsync("bounded-01", true));
+                await peer.ReadCommandIdAsync(PacketType.CmdLockInput, WaitTimeout);
+            }
+
+            await WaitUntilAsync(
+                () => server.LedgerForTest.Count == 0,
+                "các lệnh chưa hết hạn");
+            Assert.Equal(2, server.LedgerForTest.ResultCount);
+            Assert.Equal(2, server.GetRecentCommandResults(10).Count);
+            Assert.All(
+                server.GetRecentCommandResults(10),
+                result => Assert.Equal(PendingCommandResultKind.Expired, result.Kind));
+        }
+        finally { await StopServerAsync(server); }
     }
 
     /// <summary>
