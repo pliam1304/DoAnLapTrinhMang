@@ -531,3 +531,18 @@ không tuyên bố transaction hay exactly-once với socket, và không rollbac
 Loopback test qua `TcpControlServer` + Agent seam chứng minh initial registration hết hạn, retry reserve
 được đúng một generation và request thứ hai coalesce; payload/attempt mới và first-sent horizon được giữ.
 Targeted **1/1 pass**. Trạng thái **CHỜ REVIEW**; T5 endpoint chưa mở.
+
+## Review độc lập SUB-05/F2 (10/12/2026)
+
+Review tại `6f0ca26`/`1682511`/`7741ad7` tái hiện finding F2-01: `TryReserve` chỉ kiểm
+`IsClosedForRetry` trước policy/ledger, còn `PendingCommandLedger.TryRegister` không kiểm session
+đóng. Regression barrier đóng session giữa hai bước nhưng primitive vẫn trả `Reserved`, tạo
+registration/descriptor attempt mới trên session đã đóng. Concurrent reserve đã được kiểm bằng
+`Task.WhenAll`: một `Reserved`, một `CoalescedPending`.
+
+Targeted không tính regression đỏ **20/20 pass**; regression F2-01 **1 fail**; full suite độc lập
+**211 pass, 1 fail / 212**. Stop/evict sau khi `Clear` có reference guard, nhưng chưa có stop gate
+atomic với in-flight reservation; primitive không nhận cancellation token. **F2 chưa đạt để chuyển
+T5**. Cần task nhỏ bổ sung session lifecycle/Stop gate cùng ledger registration, rồi regression
+closed/replaced/Stop và capacity-vs-pending coordinator. Chi tiết:
+`nguyen-log/04-kiem-thu/2026-12-10-review-sub-05-01.md`.

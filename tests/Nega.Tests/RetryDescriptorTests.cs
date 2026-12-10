@@ -49,14 +49,24 @@ public sealed class RetryDescriptorTests
             var spec = new PendingCommandSpec(commandId!, new[] { "LOCK" }, TimeSpan.FromSeconds(5), "LOCK", 1);
             var seed = new RetryDescriptorSeed(original.Family, original.Fingerprint, original.Actor);
 
-            RetryReservationOutcome first = server.RetryReservationsForTest.TryReserve(
-                session, packet, spec, seed, out RetryDescriptor? advanced,
-                out PendingCommandRegistration? registration, out _);
-            RetryReservationOutcome second = server.RetryReservationsForTest.TryReserve(
-                session, packet, spec, seed, out _, out _, out _);
+            Task<(RetryReservationOutcome Outcome, RetryDescriptor? Descriptor, PendingCommandRegistration? Registration)>[] attempts =
+                Enumerable.Range(0, 2)
+                    .Select(_ => Task.Run(() =>
+                    {
+                        RetryReservationOutcome outcome = server.RetryReservationsForTest.TryReserve(
+                            session, packet, spec, seed, out RetryDescriptor? descriptor,
+                            out PendingCommandRegistration? registration,
+                            out IReadOnlyList<PendingCommandResult> _finalized);
+                        return (outcome, descriptor, registration);
+                    }))
+                    .ToArray();
+            (RetryReservationOutcome Outcome, RetryDescriptor? Descriptor, PendingCommandRegistration? Registration)[] results =
+                await Task.WhenAll(attempts);
 
-            Assert.Equal(RetryReservationOutcome.Reserved, first);
-            Assert.Equal(RetryReservationOutcome.CoalescedPending, second);
+            Assert.Contains(results, result => result.Outcome == RetryReservationOutcome.Reserved);
+            Assert.Contains(results, result => result.Outcome == RetryReservationOutcome.CoalescedPending);
+            (RetryReservationOutcome _, RetryDescriptor? advanced, PendingCommandRegistration? registration) =
+                Assert.Single(results.Where(result => result.Outcome == RetryReservationOutcome.Reserved));
             Assert.NotNull(registration);
             Assert.NotNull(advanced);
             Assert.Equal(1, advanced!.Attempt);
@@ -69,6 +79,72 @@ public sealed class RetryDescriptorTests
                     .DeserializeJson<LockInputPayload>()!.Attempt);
         }
         finally { await StopServerAsync(server); }
+    }
+
+    [Fact]
+    public async Task RetryReservation_CloseDuringPolicyRecheck_DoesNotReserveClosedSession()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var clock = new ManualClock(new DateTimeOffset(2026, 12, 10, 8, 0, 0, TimeSpan.Zero));
+        using var ageEntered = new ManualResetEventSlim();
+        using var releaseAge = new ManualResetEventSlim();
+        int blockPolicyAge = 0;
+        var (server, port) = await StartServerAsync(
+            registry,
+            telemetry,
+            pendingTtl: TimeSpan.FromSeconds(30),
+            ledgerClock: () => clock.UtcNow,
+            retryElapsed: () =>
+            {
+                if (Interlocked.Exchange(ref blockPolicyAge, 0) == 1)
+                {
+                    ageEntered.Set();
+                    releaseAge.Wait();
+                }
+
+                return clock.Elapsed;
+            },
+            retryUtcNow: () => clock.UtcNow);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("reserve-close");
+            await WaitUntilAsync(() => registry.GetById("reserve-close")?.IsTcpConnected == true, "handshake");
+
+            ClientSession session = server.SessionForTest("reserve-close")!;
+            Assert.Equal(1, await server.SendLockInputCommandAsync("reserve-close", true));
+            LockInputPayload sent = (await peer.ReadUntilTypeAsync(PacketType.CmdLockInput, WaitTimeout))!
+                .DeserializeJson<LockInputPayload>()!;
+            clock.Advance(TimeSpan.FromSeconds(31));
+            PendingCommandResult expired = Assert.Single(server.LedgerForTest.ExpireDue());
+            Assert.True(server.RetryDescriptorsForTest.TryAttachResult(expired));
+            RetryDescriptor original = server.RetryDescriptorsForTest.TryGet("reserve-close", sent.CommandId)!;
+
+            var payload = new LockInputPayload { CommandId = sent.CommandId, Attempt = 1, Locked = true };
+            PacketEnvelope packet = PacketEnvelope.FromJson(PacketType.CmdLockInput, payload);
+            var spec = new PendingCommandSpec(sent.CommandId, new[] { "LOCK" }, TimeSpan.FromSeconds(5), "LOCK", 1);
+            var seed = new RetryDescriptorSeed(original.Family, original.Fingerprint, original.Actor);
+            Volatile.Write(ref blockPolicyAge, 1);
+            Task<RetryReservationOutcome> reserve = Task.Run(() =>
+            {
+                RetryReservationOutcome outcome = server.RetryReservationsForTest.TryReserve(
+                    session, packet, spec, seed, out _, out _, out _);
+                return outcome;
+            });
+
+            Assert.True(ageEntered.Wait(TimeSpan.FromSeconds(5)), "reservation không tới policy age barrier");
+            session.Close();
+            releaseAge.Set();
+
+            RetryReservationOutcome outcome = await reserve.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.NotEqual(RetryReservationOutcome.Reserved, outcome);
+        }
+        finally
+        {
+            releaseAge.Set();
+            await StopServerAsync(server);
+        }
     }
 
     [Fact]
