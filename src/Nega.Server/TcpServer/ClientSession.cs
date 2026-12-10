@@ -54,6 +54,8 @@ public sealed class ClientSession : IAsyncDisposable
     public string? ClientId { get; private set; }
     public string RemoteIp { get; }
 
+    internal bool IsClosedForRetry => Volatile.Read(ref _closed) != 0;
+
     /// <summary>
     /// Test seam: thay bước ghi frame (đang giữ write lock) để kiểm chứng hạn gửi, lỗi ghi và peer chậm
     /// mà không phải làm đầy buffer socket. Null trong sản phẩm.

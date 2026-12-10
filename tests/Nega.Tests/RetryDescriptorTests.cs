@@ -16,6 +16,62 @@ namespace Nega.Tests;
 public sealed class RetryDescriptorTests
 {
     [Fact]
+    public async Task RetryReservation_AdvancesGenerationAndCoalescesConcurrentRequest()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var clock = new ManualClock(new DateTimeOffset(2026, 12, 10, 8, 0, 0, TimeSpan.Zero));
+        var (server, port) = await StartServerAsync(
+            registry, telemetry,
+            pendingTtl: TimeSpan.FromSeconds(30),
+            ledgerClock: () => clock.UtcNow,
+            expiryPollInterval: TimeSpan.FromHours(1));
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("reserve-01");
+            await WaitUntilAsync(() => registry.GetById("reserve-01")?.IsTcpConnected == true, "handshake");
+
+            ClientSession session = server.SessionForTest("reserve-01")!;
+            Assert.Equal(1, await server.SendLockInputCommandAsync("reserve-01", true));
+            LockInputPayload sent = (await peer.ReadUntilTypeAsync(PacketType.CmdLockInput, WaitTimeout))!
+                .DeserializeJson<LockInputPayload>()!;
+            string commandId = sent.CommandId;
+            clock.Advance(TimeSpan.FromSeconds(31));
+            PendingCommandResult expired = Assert.Single(server.LedgerForTest.ExpireDue());
+            Assert.True(server.RetryDescriptorsForTest.TryAttachResult(expired));
+            RetryDescriptor original = server.RetryDescriptorsForTest.TryGet("reserve-01", commandId!)!;
+            Assert.Equal(PendingCommandResultKind.Expired, original.TerminalKind);
+
+            var payload = new LockInputPayload { CommandId = commandId!, Attempt = 1, Locked = true };
+            PacketEnvelope packet = PacketEnvelope.FromJson(PacketType.CmdLockInput, payload);
+            Assert.Equal(1, packet.DeserializeJson<LockInputPayload>()!.Attempt);
+            var spec = new PendingCommandSpec(commandId!, new[] { "LOCK" }, TimeSpan.FromSeconds(5), "LOCK", 1);
+            var seed = new RetryDescriptorSeed(original.Family, original.Fingerprint, original.Actor);
+
+            RetryReservationOutcome first = server.RetryReservationsForTest.TryReserve(
+                session, packet, spec, seed, out RetryDescriptor? advanced,
+                out PendingCommandRegistration? registration, out _);
+            RetryReservationOutcome second = server.RetryReservationsForTest.TryReserve(
+                session, packet, spec, seed, out _, out _, out _);
+
+            Assert.Equal(RetryReservationOutcome.Reserved, first);
+            Assert.Equal(RetryReservationOutcome.CoalescedPending, second);
+            Assert.NotNull(registration);
+            Assert.NotNull(advanced);
+            Assert.Equal(1, advanced!.Attempt);
+            Assert.Null(advanced.Terminal);
+            Assert.NotSame(original, advanced);
+            Assert.Equal(original.FirstSentAtUtc, advanced.FirstSentAtUtc);
+            Assert.Equal(packet.Payload, advanced.PayloadSnapshot);
+            Assert.Equal(payload.Attempt,
+                new PacketEnvelope(PacketType.CmdLockInput, advanced.PayloadSnapshot)
+                    .DeserializeJson<LockInputPayload>()!.Attempt);
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    [Fact]
     public void RetryPolicy_DecidesMissingKindAndCapacityWithoutMutation()
     {
         RetryDecision missing = RetryDecisionPolicy.Decide(

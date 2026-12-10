@@ -37,6 +37,7 @@ public sealed class TcpControlServer : BackgroundService
 
     // Sổ descriptor retry (P2d2/T3): chỉ giữ bằng chứng để retry sau này, không đổi hành vi phát lệnh.
     private readonly RetryDescriptorRegistry _retryDescriptors;
+    private readonly RetryReservationCoordinator _retryReservations;
 
     // Cửa sổ chờ ACK của một lệnh trong sổ; lệnh shutdown cộng thêm thời gian countdown.
     // Test dùng giá trị ngắn để kiểm đường hết hạn.
@@ -118,6 +119,7 @@ public sealed class TcpControlServer : BackgroundService
         _pongTimeoutMs = pongTimeoutMs;
         _ledger = ledger ?? new PendingCommandLedger();
         _retryDescriptors = retryDescriptors ?? new RetryDescriptorRegistry();
+        _retryReservations = new RetryReservationCoordinator(_ledger, _retryDescriptors);
         _pendingTtl = pendingTtl ?? PendingCommandLedger.DefaultTtl;
         if (_pendingTtl <= TimeSpan.Zero)
         {
@@ -301,6 +303,7 @@ public sealed class TcpControlServer : BackgroundService
 
     /// <summary>Test seam: sổ descriptor retry, để đặt trần/tuổi nhỏ và kiểm nội dung đã lưu.</summary>
     internal RetryDescriptorRegistry RetryDescriptorsForTest => _retryDescriptors;
+    internal RetryReservationCoordinator RetryReservationsForTest => _retryReservations;
 
     /// <summary>Test seam: vòng hết hạn chủ động, để chứng minh Stop đã cancel + await nó.</summary>
     internal Task? ExpiryLoopForTest => _expiryLoop;

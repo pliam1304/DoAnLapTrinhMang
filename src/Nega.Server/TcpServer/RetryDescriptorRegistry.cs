@@ -267,6 +267,68 @@ public sealed class RetryDescriptorRegistry
     }
 
     /// <summary>
+    /// Advances one descriptor generation after the ledger has reserved its new registration. The original
+    /// first-sent horizon and payload identity fields are retained; only attempt/session/wire payload and
+    /// registration change. Replacement is reference-checked so a stale reservation cannot overwrite a
+    /// newer generation.
+    /// </summary>
+    internal bool TryAdvance(
+        RetryDescriptor expected,
+        ClientSession session,
+        PacketEnvelope packet,
+        PendingCommandSpec spec,
+        PendingCommandRegistration registration)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(packet);
+        ArgumentNullException.ThrowIfNull(spec);
+        ArgumentNullException.ThrowIfNull(registration);
+
+        if (session.ClientId is not { Length: > 0 } clientId || registration.Terminal is not null)
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            if (_closed)
+            {
+                return false;
+            }
+
+            PruneLocked(_elapsed());
+            var key = new Key(clientId, spec.CommandId);
+            if (!_entries.TryGetValue(key, out RetryDescriptor? current)
+                || !ReferenceEquals(current, expected)
+                || !string.Equals(current.ClientId, clientId, StringComparison.OrdinalIgnoreCase)
+                || (current.Terminal is not null
+                    && current.Terminal.Kind is not (PendingCommandResultKind.Expired
+                        or PendingCommandResultKind.SessionLost
+                        or PendingCommandResultKind.WriteFailed)))
+            {
+                return false;
+            }
+
+            var advanced = new RetryDescriptor(
+                session,
+                current.CommandId,
+                packet.Type,
+                new RetryDescriptorSeed(current.Family, current.Fingerprint, current.Actor),
+                spec.Attempt,
+                packet.Payload.ToArray(),
+                current.FirstSentAtUtc,
+                current.FirstSentAtElapsed,
+                registration)
+            {
+                Terminal = registration.Terminal
+            };
+            _entries[key] = advanced;
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Ghép kết quả cuối vào descriptor nếu nó thuộc **đúng lần đăng ký** đã sinh ra descriptor. Kết quả
     /// của generation khác (kể cả cùng ClientId/CommandId/attempt sau evict/reinsert), kết quả không do sổ
     /// sinh ra, hoặc descriptor đã có kết quả cuối đều bị bỏ qua.
@@ -319,6 +381,14 @@ public sealed class RetryDescriptorRegistry
             return _entries.TryGetValue(new Key(clientId, commandId), out RetryDescriptor? descriptor)
                 ? descriptor
                 : null;
+        }
+    }
+
+    internal TimeSpan GetAge(RetryDescriptor descriptor)
+    {
+        lock (_gate)
+        {
+            return _elapsed() - descriptor.FirstSentAtElapsed;
         }
     }
 
