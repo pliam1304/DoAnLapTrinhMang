@@ -8,7 +8,7 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 
 ## Cập nhật review mới nhất — 10/12/2026
 
-Codex chấp nhận OC-07/P2d1 tại `f6f1c95` (code `2988a6b`), full suite độc lập **171/171 pass, 35 s**, phạm vi loopback. Trước đó OC-06R/P2c4 được chấp nhận tại `7012267` (code `30457a2`), **164/164 pass, 35 s**. Các nhãn CHỜ REVIEW OC-05R4/OC-06R/OC-07 bên dưới là lịch sử đã được cập nhật bởi kết luận này. P2 còn retry/ACK replay: OC-08/P2d2 đã có **thiết kế CHỜ REVIEW**, implementation **chưa làm**. Chưa nghiệm thu Windows/LAN/30 máy. Chi tiết: `nguyen-log/04-kiem-thu/2026-12-10-review-oc-07.md`.
+Codex chấp nhận OC-07/P2d1 tại `f6f1c95` (code `2988a6b`), full suite độc lập **171/171 pass, 35 s**, phạm vi loopback. Trước đó OC-06R/P2c4 được chấp nhận tại `7012267` (code `30457a2`), **164/164 pass, 35 s**. Các nhãn CHỜ REVIEW OC-05R4/OC-06R/OC-07 bên dưới là lịch sử đã được cập nhật bởi kết luận này. P2 còn retry/ACK replay: OC-08/P2d2 là **thiết kế chưa review toàn bộ**; **T1–T2 đã triển khai ở WB-09, CHỜ REVIEW** (code/test `8caf06a`), T3–T8 **chưa làm**. Chưa nghiệm thu Windows/LAN/30 máy. Chi tiết: `nguyen-log/04-kiem-thu/2026-12-10-review-oc-07.md`, `nguyen-log/04-kiem-thu/2026-12-10-wb-09.md`.
 
 ## Phase và cổng hoàn thành
 
