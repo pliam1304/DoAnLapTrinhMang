@@ -466,9 +466,9 @@ ordering không được tuyên bố realtime/global vì chưa có epoch. Target
 
 ## SUB-04 — sửa review F1/F3 sau SUB-01–03 (10/12/2026)
 
-F1: `CommandRecord` giữ callback ownership theo attempt mới nhất; duplicate cùng attempt hoặc attempt mới hơn được handoff, stale/conflict không cướp owner. F3:
+F1: `CommandRecord` giữ callback ownership theo owner-generation; generation mới hơn được handoff, cùng generation chỉ nhận attempt không thấp hơn, stale/conflict không cướp owner. F3:
 loopback Agent thật + `TcpControlServer` thật chứng minh LOCK → fail-safe unlock → retry cùng ID attempt 1
-→ snapshot false/`AckFailed`/registry false. Targeted F1/F3 **2/2 pass**; full suite **209/209 pass, 35 s**.
+→ snapshot false/`AckFailed`/registry false. Targeted F1/F3 **2/2 pass**; full suite **210/210 pass, 34 s**.
 F2 atomic reservation/advance vẫn chưa làm; **CHỜ REVIEW LẠI**, T5 chưa mở.
 
 ## Review độc lập SUB-01/T4 + SUB-02/T6 + SUB-03/T7 (10/12/2026)
