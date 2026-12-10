@@ -701,6 +701,10 @@ public sealed class TcpClientAgentLifecycleTests
                     RequireAck = true,
                     Attempt = 0
                 }, AgentWait);
+            await WaitUntilAsync(
+                () => agent.ControlExecutor.ActiveAlertTitle == "retry",
+                "Agent chưa bắt đầu alert nền trước khi reconnect",
+                AgentWait);
             first.Close();
 
             ServerPeer second = await server.AcceptAsync(AgentWait, "reconnect phiên mới");
