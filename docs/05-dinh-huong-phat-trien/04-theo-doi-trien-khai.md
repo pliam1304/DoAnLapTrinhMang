@@ -532,6 +532,15 @@ Loopback test qua `TcpControlServer` + Agent seam chứng minh initial registrat
 được đúng một generation và request thứ hai coalesce; payload/attempt mới và first-sent horizon được giữ.
 Targeted **1/1 pass**. Trạng thái **CHỜ REVIEW**; T5 endpoint chưa mở.
 
+## SUB-05R / P2d2 F2-01 — lifecycle reservation (10/12/2026)
+
+Review độc lập `1438e71` tái hiện close giữa precheck và `TryRegister`; đã sửa bằng lifecycle lease
+synchronous trên `ClientSession`. `Close` flip closed non-blocking, coordinator recheck ngay tại điểm
+linearization trước registration; close trong policy recheck không tiêu attempt. Close sau điểm đó để
+reservation thắng và cleanup `SessionLost` của phiên sở hữu pending; không giữ lock qua await/socket.
+Regression **1/1 pass**, full suite **212/212 pass, 35 s**, `git diff --check` sạch. **CHỜ REVIEW**;
+T5 endpoint chưa mở.
+
 ## Review độc lập SUB-05/F2 (10/12/2026)
 
 Review tại `6f0ca26`/`1682511`/`7741ad7` tái hiện finding F2-01: `TryReserve` chỉ kiểm

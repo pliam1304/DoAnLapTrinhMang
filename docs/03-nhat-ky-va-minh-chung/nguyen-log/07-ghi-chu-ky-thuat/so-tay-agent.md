@@ -583,3 +583,13 @@ fingerprint, actor và payload identity gốc; terminal cũ chỉ được thay 
 `WriteFailed`. Không giữ lock qua socket, không tự retry, không rollback/exactly-once sau khi frame có thể
 đã ghi; `ReservationLost` không tiêu attempt. Targeted loopback **1/1 pass**; trạng thái **CHỜ REVIEW**,
 T5 endpoint chưa mở.
+
+### SUB-05R / P2d2 F2-01 — lifecycle reservation (10/12/2026)
+
+Review độc lập phát hiện close có thể lọt giữa policy precheck và ledger registration. Codex subagent
+**GPT-5.6 Luna** sửa bằng lifecycle lease synchronous: `Close` flip bit đóng không chờ; coordinator
+recheck ngay trước `TryRegister`, nên close trong policy barrier trả `SessionUnavailable` và không tiêu
+attempt. Close sau điểm đó nghĩa là reservation đã thắng; `SessionLost` cleanup của phiên xử lý pending,
+không hứa socket exactly-once. Stop/replace đi cùng Close path, descriptor clear/reference-check vẫn là
+cổng cuối. Regression **1/1 pass**, full suite **212/212 pass, 35 s**; trạng thái **CHỜ REVIEW**, T5
+chưa mở.
