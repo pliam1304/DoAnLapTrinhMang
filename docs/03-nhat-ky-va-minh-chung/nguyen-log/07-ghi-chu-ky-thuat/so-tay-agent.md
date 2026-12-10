@@ -549,3 +549,11 @@ không đổi. `RetryCapacityState` là metadata riêng (`Available`/`PendingExi
 reservation. Không endpoint, socket, Agent snapshot hay registry mutation; caller tương lai phải reserve và
 cập nhật descriptor dưới semantics atomic của ledger. Targeted **19/19 pass**; full suite **201/201 pass,
 34 s** sau bổ sung ledger classification.
+
+### SUB-02 / P2d2 T6 — Agent duplicate/retry và snapshot (10/12/2026)
+
+Codex subagent **GPT-5.6 Luna** sửa executor để duplicate LOCK/UNLOCK không relock và trả snapshot từ nguồn
+fail-safe authoritative; duplicate ALERT không tạo task/popup thứ hai; running duplicate chỉ nâng
+`ReplyAttempt`, ACK hoàn tất dùng attempt mới nhất; attempt âm bị chặn trước tác động; rejection LOCK mang
+`CurrentLocked`. Targeted **28/28 pass**, Agent watchdog/lifecycle **40/40 pass**, full suite **205/205 pass,
+35 s**. Review còn chờ; T5/T7 chưa mở.
