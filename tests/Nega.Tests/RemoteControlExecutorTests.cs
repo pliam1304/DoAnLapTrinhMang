@@ -925,7 +925,7 @@ public sealed class RemoteControlExecutorTests
             Title = "T",
             Message = "M",
             RequireAck = true,
-            Attempt = 0
+            Attempt = 2
         });
         await delay.FirstStarted.WaitAsync(TimeSpan.FromSeconds(5));
 
@@ -937,12 +937,10 @@ public sealed class RemoteControlExecutorTests
             Title = "T",
             Message = "M",
             RequireAck = true,
-            Attempt = 1
+            Attempt = 0
         });
 
-        // Packet from the old session arrives after handoff with the same attempt.
-        currentCallback = oldCallback;
-        currentGeneration = 1;
+        // Same new session with a lower attempt must not downgrade the ACK snapshot.
         executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
         {
             AlertId = "owner-handoff",
@@ -952,10 +950,22 @@ public sealed class RemoteControlExecutorTests
             Attempt = 1
         });
 
+        // Packet from the old session arrives after handoff with a higher attempt: generation wins.
+        currentCallback = oldCallback;
+        currentGeneration = 1;
+        executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
+        {
+            AlertId = "owner-handoff",
+            Title = "T",
+            Message = "M",
+            RequireAck = true,
+            Attempt = 99
+        });
+
         delay.Release(0);
         await ackObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Empty(oldAcks);
-        Assert.Equal(1, Assert.Single(newAcks).Attempt);
+        Assert.Equal(2, Assert.Single(newAcks).Attempt);
     }
 
     private static RemoteControlExecutor CreateExecutor(

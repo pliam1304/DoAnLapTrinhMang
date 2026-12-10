@@ -501,3 +501,17 @@ F3 nay assert rõ registry stale `true` sau Agent fail-safe trước retry, rồ
 có T5 endpoint. SHUTDOWN/CANCEL tiếp tục không có descriptor và duplicate không handoff.
 F2 reservation/advance atomic vẫn ngoài phạm vi và chưa triển khai. **CHỜ REVIEW LẠI**, T5
 chưa mở. Chi tiết: `nguyen-log/04-kiem-thu/2026-12-10-review-sub-04-01.md`.
+
+## Review độc lập SUB-04R (10/12/2026)
+
+Review tại `8c6a8a1`/`2eec451` đạt F1/T6 và F3/T7 trong phạm vi loopback: generation lấy từ
+connection lifetime, stale generation kể cả attempt cao không reclaim, cùng generation không
+downgrade attempt, generation mới giữ `Math.Max` attempt; mọi ACK record dùng snapshot
+attempt+callback trong một lock. Regression ownership được tăng cường để chứng minh các thứ tự
+này. Targeted **7/7 pass**; full suite độc lập **210/210 pass, 34 s**.
+
+Integration F3 vẫn chứng minh registry `true` stale sau fail-safe rồi `false` sau retry
+`CurrentLocked=false`/`AckFailed`, nhưng đăng ký retry còn qua `LedgerForTest` vì T5 endpoint
+chưa có. T4 pure policy chưa có reservation/advance atomic; đề xuất task F2 primitive atomic
+nhỏ tiếp theo. **Đóng F1/T6/F3/T7 trong scope loopback; T5 vẫn CHỜ F2 và endpoint thật.**
+Chi tiết: `nguyen-log/04-kiem-thu/2026-12-10-review-sub-04r-01.md`.
