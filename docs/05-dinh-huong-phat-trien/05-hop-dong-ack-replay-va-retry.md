@@ -302,7 +302,14 @@ Vì sao T5 phải sau **cả** T6 và T7 (hiệu chỉnh WB-10): echo `Attempt` 
 
 ### T4 — Quyết định retry
 
-**Đã triển khai SUB-01:** `RetryDecisionPolicy` là hàm thuần trả `Allowed`, `CoalescedPending`, `CachedFinal`, `DeniedKind`, `DeniedHorizon`, `DeniedAttempts`, `MissingDescriptor`; không ghi socket khi denied. `RetryCapacityState` tách `PendingExists` và `Full`; policy chưa reserve/advance attempt.
+**Đã triển khai SUB-01/SUB-05:** `RetryDecisionPolicy` vẫn là hàm thuần trả `Allowed`, `CoalescedPending`, `CachedFinal`, `DeniedKind`, `DeniedHorizon`, `DeniedAttempts`, `MissingDescriptor`; không ghi socket khi denied. `RetryCapacityState` tách `PendingExists` và `Full`. `RetryReservationCoordinator` là primitive nội bộ recheck policy/capacity dưới synchronization, reserve đúng một ledger registration và advance descriptor generation; `Allowed` tự nó vẫn chỉ là snapshot, không phải reservation.
+
+Reservation không giữ lock qua socket. Nếu ledger/descriptor thay đổi trước khi advance, primitive trả
+`ReservationLost` và không tiêu attempt; sau khi reserve trả thành công, caller chịu trách nhiệm write,
+cancel và finalize write failure theo lifecycle ledger hiện có. Không có rollback/exactly-once khi frame
+đã có thể được ghi. Chỉ `Expired`, `SessionLost`, `WriteFailed` được advance; `Acknowledged`/`AckFailed`
+cached và `SHUTDOWN`/`CANCEL` vẫn bị từ chối. First-sent horizon, payload/fingerprint/actor gốc không
+đổi; attempt mới gắn registration mới. Đây là F2 precondition cho T5, chưa phải endpoint.
 
 **Acceptance:**
 - Bảng policy §3 được mã hóa thành test: LOCK/UNLOCK/ALERT allowed; SHUTDOWN/CANCEL denied.

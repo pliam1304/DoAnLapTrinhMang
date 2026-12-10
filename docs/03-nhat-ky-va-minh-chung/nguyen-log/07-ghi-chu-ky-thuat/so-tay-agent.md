@@ -572,3 +572,14 @@ retry qua reconnect nhận ACK đúng phiên mà stale/conflict không cướp o
 `TcpControlServer` thật chứng minh fail-safe unlock rồi duplicate attempt 1 trả snapshot false, `AckFailed`,
 registry false. Targeted **2/2 pass**, full suite **210/210 pass, 34 s**. F2 atomic reservation/advance
 chưa triển khai; T5 chưa mở.
+
+### SUB-05 / P2d2 F2 — reservation/advance atomic (10/12/2026)
+
+Codex subagent **GPT-5.6 Luna** thêm `RetryReservationCoordinator` nội bộ trước T5. Primitive giữ
+coordinator lock tối thiểu, dùng lock order ledger → descriptor, recheck `PendingExists`/capacity và
+terminal retryable trước khi đăng ký attempt kế tiếp. Một request tạo đúng một registration + descriptor
+generation; request cạnh tranh cùng key trả `CoalescedPending`. `TryAdvance` giữ first-sent elapsed/UTC,
+fingerprint, actor và payload identity gốc; terminal cũ chỉ được thay nếu là `Expired`/`SessionLost`/
+`WriteFailed`. Không giữ lock qua socket, không tự retry, không rollback/exactly-once sau khi frame có thể
+đã ghi; `ReservationLost` không tiêu attempt. Targeted loopback **1/1 pass**; trạng thái **CHỜ REVIEW**,
+T5 endpoint chưa mở.

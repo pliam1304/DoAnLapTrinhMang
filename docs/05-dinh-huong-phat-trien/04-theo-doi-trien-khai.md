@@ -516,3 +516,18 @@ chưa có. SHUTDOWN/CANCEL vẫn ngoài retry policy; duplicate không handoff, 
 shutdown ngoài phạm vi. T4 pure policy chưa có reservation/advance atomic; đề xuất task F2 primitive atomic
 nhỏ tiếp theo. **Đóng F1/T6/F3/T7 trong scope loopback; T5 vẫn CHỜ F2 và endpoint thật.**
 Chi tiết: `nguyen-log/04-kiem-thu/2026-12-10-review-sub-04r-01.md`.
+
+## SUB-05 / P2d2 F2 — reservation/advance atomic trước T5 (10/12/2026)
+
+`RetryReservationCoordinator` là primitive nội bộ, chưa mở endpoint và không tự ghi socket. Dưới một
+coordinator lock, nó recheck capacity/pending trong ledger, kiểm tra policy rồi đăng ký đúng một
+`PendingCommandRegistration` và thay descriptor bằng generation mới; request đồng thời cùng key trả
+`CoalescedPending`. Lock order giữ ledger → descriptor như đường phát thường; không giữ lock qua I/O.
+`TryAdvance` kiểm lại terminal retryable (`Expired`/`SessionLost`/`WriteFailed`) dưới lock, nên cached
+final không bị biến thành retry. First-sent elapsed/UTC, fingerprint và actor gốc được giữ; attempt mới
+không được gia hạn horizon. Reservation chỉ là quyền chuẩn bị frame: caller phải xử lý write/cancel;
+không tuyên bố transaction hay exactly-once với socket, và không rollback sau khi có thể đã ghi.
+
+Loopback test qua `TcpControlServer` + Agent seam chứng minh initial registration hết hạn, retry reserve
+được đúng một generation và request thứ hai coalesce; payload/attempt mới và first-sent horizon được giữ.
+Targeted **1/1 pass**. Trạng thái **CHỜ REVIEW**; T5 endpoint chưa mở.
