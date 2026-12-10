@@ -1,0 +1,360 @@
+---
+id: hop-dong-ack-replay-va-retry
+title: Hợp đồng ACK replay và retry (P2d2)
+---
+
+# OC-08 / P2d2 — Hợp đồng ACK replay và retry
+
+Ngày: 10/12/2026. Mốc đối chiếu: `f6f1c95` (OC-07/P2d1 đã được nghiệm thu loopback).
+
+**Trạng thái: thiết kế chờ review. Chưa sửa production, chưa implement P2d2, chưa có test mới cho retry/replay.** Tài liệu này chốt hợp đồng để implementation chia thành các task nhỏ; không đánh dấu P2d2 hoàn tất.
+
+## 0. Kết luận điều hành
+
+1. **Retry là hành động tường minh của người vận hành, không phải timer tự động.** Chỉ retry sau kết quả cuối `Expired`, `SessionLost` hoặc `WriteFailed`; không retry sau `Acknowledged`/`AckFailed`.
+2. **Giữ nguyên `CommandId` cho cùng một thao tác, nhưng thêm `Attempt` tăng đơn điệu.** Cùng thao tác = cùng `CommandId` + payload/fingerprint; mỗi lần gửi lại = `Attempt + 1`. Không dùng ID mới cho retry, không dùng lại ID cũ cho payload khác.
+3. **`Attempt` là trường bắt buộc để đúng, không phải metadata.** Nếu retry mở lại đúng key `(ClientId, CommandId)` mà không có attempt, một ACK cũ đến muộn có thể được nhận như ACK của lần gửi mới và đẩy registry về trạng thái cũ.
+4. **ACK retry không phải bản sao ACK lịch sử.** Agent trả **ảnh chụp trạng thái hiện tại** cho LOCK/UNLOCK; lịch sử chỉ dùng để tra cứu, không dùng để tái khẳng định trạng thái hiện tại.
+5. **Không retry SHUTDOWN/CANCEL_SHUTDOWN.** Không có cách an toàn để phân biệt "ACK mất" với "máy đã tắt/đang đếm ngược" bằng chứng hiện có; lệnh mới phải là một thao tác mới, có ID mới, sau khi người vận hành kiểm tra trạng thái.
+6. **Không tuyên bố exactly-once qua crash/restart.** Hợp đồng chỉ bảo đảm: mỗi attempt có tối đa một kết quả dưới ledger lock; retry có thể thực thi lại sau khi Agent mất dedup, nên chỉ cho phép các thao tác chịu được điều đó (LOCK/UNLOCK idempotent; ALERT chấp nhận hiển thị lặp; SHUTDOWN không retry).
+7. **Không cần `ProtocolVersion` mới trong P2d2.** Trường thêm vào là additive, JSON cũ bỏ qua được; tương thích Agent/Server cũ an toàn nhưng retry tới Agent cũ sẽ vô ích và hết hạn. Capability/version chỉ cần khi làm retry tự động hoặc replay cấp thấp.
+
+## 1. Hiện trạng đã đối chiếu
+
+### 1.1. Đường phát lệnh và sổ phía Server
+
+| Hành vi hiện tại | Bằng chứng |
+|---|---|
+| `CommandId`/`AlertId` do Server sinh trong payload, không nhận từ caller API | `src/Nega.Common/Models/ControlModels.cs:55`, `:66`, `:78`; `src/Nega.Server/Bridge/ServerApiEndpoints.cs:302-311`, `:323-342`, `:354-370` |
+| Server đăng ký pending **trước** khi ghi socket | `src/Nega.Server/TcpServer/TcpControlServer.cs:602-616` |
+| `TryRegister` từ chối key `(ClientId, CommandId)` đang sống hoặc sổ đầy; không hỗ trợ retry khi entry còn pending | `src/Nega.Server/TcpServer/PendingCommandLedger.cs:298-306` |
+| Ghi thất bại thì gỡ entry và ghi kết quả `WriteFailed` | `src/Nega.Server/TcpServer/TcpControlServer.cs:627-635`; `PendingCommandLedger.cs:404-421` |
+| ACK chỉ được áp registry sau khi qua cổng ID/type/ClientId/session | `src/Nega.Server/TcpServer/ClientSession.cs:340-382`; `PendingCommandLedger.cs:325-397` |
+| Mỗi entry kết thúc đúng một lần; cleanup phiên cũ không xoá entry mới cùng key | `PendingCommandLedger.cs:424-467`, `:546-640` |
+| Kết quả cuối: `Acknowledged`, `AckFailed`, `Expired`, `SessionLost`, `WriteFailed`; lịch sử trần 128 và tuổi 1 giờ | `PendingCommandLedger.cs:32-48`, `:167-173`; `TcpControlServer.cs:284-285`; `ServerApiEndpoints.cs:254-263` |
+| Timeout không đổi registry, không suy ra trạng thái OS | `PendingCommandLedger.cs:40-41`; log `ACK-TIMEOUT` trong `TcpControlServer.cs:244-282` |
+
+### 1.2. Đường Agent
+
+| Hành vi hiện tại | Bằng chứng |
+|---|---|
+| Dedup key `(CommandFamily, CommandId)` + fingerprint; duplicate completed/running trả `Duplicate` và **không gửi lại ACK** | `src/Nega.Agent/Control/RemoteControlExecutor.cs:132-155`, `:185-225`, `:545-570` |
+| Sổ dedup 256 entry, retention 10 phút tính từ lúc hoàn tất; không evict entry đang chạy | `RemoteControlExecutor.cs:22-29`, `:586-606` |
+| Cùng ID khác fingerprint bị `Conflict`, không thực thi payload mới; sổ đầy bị `CapacityFull` | `RemoteControlExecutor.cs:551-566` |
+| Lỗi ghi ACK bị nuốt nhưng ký ức hoàn tất vẫn được giữ | `RemoteControlExecutor.cs:608-623` |
+| Fail-safe unlock hạ snapshot khóa và gọi executor, **không gửi ACK** | `src/Nega.Agent/TcpClient/TcpClientAgent.cs:795-832`; `RemoteControlExecutor.cs:246-259` |
+| Agent dùng một nguồn trạng thái khóa duy nhất (`GetFailSafeLocked`) cho executor/watchdog | `TcpClientAgent.cs:118-134`, `:769-785` |
+
+### 1.3. Registry và giao thức
+
+| Hành vi hiện tại | Bằng chứng |
+|---|---|
+| `UpdateAckState` chỉ đổi `IsLocked`/`IsShutdownPending` khi `Success=true`; `Success=false` chỉ ghi `LastAckDetail` | `src/Nega.Server/State/WorkstationRegistry.cs:182-215` |
+| UDP announce chỉ gán `IsLocked` khi **tạo mới** workstation; entry đã có không được cập nhật `IsLocked` từ announce | `WorkstationRegistry.cs:70-103` |
+| Handshake không có protocol version/capability | `src/Nega.Common/Models/ControlModels.cs:6-18` |
+| ACK không có attempt, replay flag hay snapshot trạng thái | `ControlModels.cs:89-98` |
+| Fail-safe mặc định 30 s; send timeout 2 s; dispatch concurrency 8 | `src/Nega.Common/Protocol/ProtocolConstants.cs:26`, `:39-41` |
+
+### 1.4. Hệ quả của hiện trạng
+
+- **Chưa có retry:** Server có thể đăng ký lại cùng `(ClientId, CommandId)` sau khi entry cũ kết thúc, nhưng Agent coi đó là duplicate và không gửi lại ACK. Retry hiện tại sẽ lại `Expired`, không có tác dụng.
+- **Nếu thêm retry mà không thêm attempt:** ACK cũ đến muộn có thể lọt vào entry mới vì cổng hiện chỉ so ID/type/session, không so "lần gửi". Đây là lỗ hổng thiết kế phải chặn trước khi bật retry.
+- **Fail-safe unlock không được Server biết:** Agent không ACK, UDP announce không sửa `IsLocked` của entry đã có. Registry có thể còn `true` sau khi máy đã mở. Đây là khoảng trống đã ghi trong khảo sát (`01-khao-sat-hien-trang-workbuddy.md`, mục 0.3), không phải do P2d2 tạo ra.
+- **ACK lịch sử không phải trạng thái hiện tại:** một ACK LOCK thành công chỉ chứng minh máy đã khóa tại thời điểm đó; sau fail-safe/UNLOCK mới, nó không còn đúng.
+
+## 2. Hợp đồng danh tính và retry
+
+### 2.1. Định nghĩa
+
+- **Operation ID** (`CommandId` hoặc `AlertId`): định danh một thao tác logic. Giữ nguyên qua các lần retry của cùng thao tác.
+- **Attempt**: số lần gửi của cùng Operation ID. Lần đầu là `0`; mỗi lần gửi lại là `+1`, không quay lui, không tái sử dụng.
+- **Attempt key** phía Server: `(ClientId, CommandId, Attempt)` để đối chiếu ACK; entry sống vẫn giữ khóa `(ClientId, CommandId)` để không có hai attempt cùng lúc.
+- **Fingerprint**: hash canonical của các trường ảnh hưởng hành vi, bỏ ID, attempt và timestamp. Dùng để phát hiện "cùng ID nhưng payload khác".
+- **Retry descriptor**: bản ghi bất biến của thao tác gốc (packet type, payload đã chuẩn hóa, fingerprint, family, actor, attempt cuối, kết quả cuối, hạn retry).
+
+### 2.2. Quy tắc bắt buộc
+
+| # | Quy tắc | Lý do |
+|---|---|---|
+| R1 | Cùng thao tác ⇒ cùng `CommandId`; retry ⇒ `Attempt+1`; thao tác mới ⇒ ID mới | Để Agent dedup được, đồng thời Server phân biệt được ACK của lần gửi nào |
+| R2 | Không dùng lại `CommandId` cho payload/family khác, kể cả sau khi kết quả cũ hết hạn | Tránh Agent/Server hiểu nhầm là cùng thao tác; fingerprint chỉ là lớp phát hiện, không phải giấy phép tái sử dụng |
+| R3 | Retry chỉ sau `Expired`, `SessionLost`, `WriteFailed` | Đây là các kết quả "chưa biết chắc đã thực thi"; `Acknowledged`/`AckFailed` là kết quả xác định của attempt |
+| R4 | `Acknowledged`/`AckFailed` + yêu cầu retry ⇒ trả kết quả đã lưu, **không ghi socket** | Không biến một kết quả xác định thành thực thi lần hai |
+| R5 | Đang pending + yêu cầu retry ⇒ coalesce, không tạo attempt mới, không ghi thêm frame | Tránh hai attempt cùng sống và tránh ghi trùng |
+| R6 | Retry là tường minh; không timer, không backoff tự động trong P2d2 | Chưa có bằng chứng an toàn cho tự động hóa, đặc biệt với shutdown |
+| R7 | Tối đa 3 attempt cho một Operation ID; hết hạn retry sau 10 phút kể từ kết quả cuối | Tương ứng retention dedup 10 phút của Agent; quá hạn thì phải là thao tác mới |
+| R8 | Retry chỉ cho `LOCK`, `UNLOCK`, `ALERT`; từ chối `SHUTDOWN`, `CANCEL_SHUTDOWN` | LOCK/UNLOCK idempotent theo trạng thái; ALERT chấp nhận hiển thị lặp; shutdown không có hợp đồng an toàn |
+| R9 | Retry dùng descriptor đã lưu, không nhận payload mới từ caller | Payload không thể đổi giữa các attempt; tránh "cùng ID khác nội dung" |
+| R10 | Server restart hoặc descriptor bị evict ⇒ không retry; phải phát thao tác mới với ID mới | Không còn bằng chứng attempt/kết quả để phân biệt ACK cũ với ACK mới |
+
+### 2.3. Retry trong phiên, reconnect và restart
+
+| Tình huống | Hành vi hợp đồng | Hệ quả observable |
+|---|---|---|
+| Cùng phiên, entry còn pending | Coalesce; trả trạng thái "đang chờ", không ghi frame | Không có attempt mới; kết quả cuối vẫn là kết quả của attempt đang sống |
+| Cùng phiên, kết quả cuối là `Expired`/`SessionLost`/`WriteFailed` | Cho phép retry `Attempt+1` tới đúng phiên hiện tại | Entry mới; ACK cũ `Attempt` thấp bị `WrongAttempt` |
+| Kết nối lại, phiên mới cùng `ClientId` | Entry cũ đã `SessionLost`; retry `Attempt+1` tới phiên mới | ACK từ phiên cũ bị `WrongSession`; ACK mới được nhận nếu đúng attempt |
+| Agent vẫn sống, dedup còn entry | Không thực thi lại; trả snapshot trạng thái hiện tại (LOCK/UNLOCK) hoặc read receipt (ALERT) | Server nhận kết quả mới, registry theo snapshot |
+| Agent restart, dedup mất | Có thể thực thi lại; chỉ chấp nhận với LOCK/UNLOCK (idempotent) và ALERT (hiển thị lặp) | Kết quả vẫn hữu hạn; không exactly-once |
+| Server restart | Không retry; descriptor/attempt/result trong RAM đã mất | ACK cũ bị `UnknownCommand`; thao tác mới phải ID mới |
+| Descriptor hết hạn/evict | Không retry | Trả lỗi "không còn descriptor"; đề nghị thao tác mới |
+
+**Không retry sau Server restart** là quyết định có chủ ý: nếu Server không còn `lastAttempt`/descriptor, nó không thể phân biệt ACK của lần gửi cũ với lần gửi mới. Ưu tiên an toàn hơn tính tiện lợi.
+
+### 2.4. Giới hạn, deadline và quan hệ retention
+
+| Kho | Trần | Tuổi/hạn | Vai trò |
+|---|---|---|---|
+| Pending ledger | 1 024 entry | TTL 30 s; shutdown = 30 s + `DelaySeconds` | Chờ ACK của attempt đang sống |
+| Agent dedup | 256 entry | 10 phút từ lúc hoàn tất | Chống thực thi lặp; nguồn cho snapshot/read receipt |
+| Server result history | 128 bản ghi | 1 giờ | Bằng chứng lịch sử, API `/api/overview` trả 20 |
+| Retry descriptor | 128 entry | 10 phút từ kết quả cuối | Cho phép retry; lưu payload/attempt/fingerprint |
+| API `commandResults` | 20 bản ghi gần nhất | Theo result history | Hiển thị vận hành |
+
+**Retry horizon = 10 phút**, không phải 1 giờ. Lý do: sau 10 phút Agent có thể đã purge dedup; retry sẽ thực thi lại. Với LOCK/UNLOCK điều đó còn chấp nhận được, nhưng không còn là "cùng một lần thực thi" và không nên kéo dài. Result history 1 giờ chỉ để tra cứu, không cấp quyền retry.
+
+Khi descriptor bị evict do trần 128 hoặc quá 10 phút, Server trả `RetryUnavailable`; người vận hành phải phát thao tác mới. Không tự động tạo ID mới thay người dùng vì như vậy che mất việc thao tác cũ chưa chắc đã thực thi.
+
+### 2.5. Payload khác nhưng trùng ID
+
+- **Phía Server:** retry chỉ dùng descriptor gốc; API retry không nhận payload. Nếu một đường nội bộ nào đó truyền payload mới cùng ID, Server so fingerprint trước khi ghi và trả `Conflict`, không ghi socket.
+- **Phía Agent:** giữ nguyên hành vi hiện tại — cùng key khác fingerprint ⇒ `Conflict`, gửi ACK `Success=false`, không thực thi payload mới (`RemoteControlExecutor.cs:551-557`).
+- **Không có ngoại lệ cho retry:** retry không được "sửa" payload. Muốn đổi nội dung, phải là thao tác mới với ID mới.
+- Fingerprint phải canonical và ổn định: LOCK gồm `Locked`, `Message`, `FailSafeUnlockSeconds`; ALERT gồm `Title`, `Message`, `Severity`, `RequireAck`; SHUTDOWN gồm `Action`, `DelaySeconds`, `DryRun`, `Reason`. Không đưa `CommandId`, `Attempt`, `TimestampUnixMs`, `CreatedAtUnixMs` vào fingerprint.
+
+### 2.6. Concurrency và ACK write thất bại
+
+- **Hai retry đồng thời:** chỉ một yêu cầu được tăng attempt và ghi frame dưới lock của retry registry/ledger; yêu cầu còn lại thấy entry pending và coalesce.
+- **Retry đua với ACK:** ledger lock quyết định thứ tự. Nếu ACK thắng, entry kết thúc `Acknowledged` và retry trả kết quả đã lưu. Nếu expiry/retry thắng, entry cũ kết thúc `Expired`, entry mới `Attempt+1` được đăng ký; ACK cũ bị `WrongAttempt`.
+- **Retry đua với close phiên:** entry cũ `SessionLost`; retry chỉ đi tiếp nếu có phiên mới cùng `ClientId` và descriptor còn hạn. ACK từ phiên cũ bị `WrongSession`.
+- **Agent ghi ACK thất bại:** ký ức hoàn tất vẫn được giữ (`SendAckSafeAsync`), nên retry sau đó trả snapshot/read receipt mà không thực thi lại. Đây là lý do không được xoá dedup entry khi callback ACK ném lỗi.
+- **Agent đang chạy khi retry tới:** không gửi ACK "thành công" giả. Agent cập nhật `ReplyAttempt` của operation đang chạy; khi operation hoàn tất, ACK cuối mang attempt mới nhất. Nếu operation không bao giờ hoàn tất, attempt mới hết hạn và người vận hành thấy `Expired`. Nếu ACK vừa được gửi nhưng mất trước khi record chuyển completed, retry có thể không nhận lại ACK; attempt đó `Expired`, không có false success.
+- **Server ghi retry thất bại:** kết quả `WriteFailed` cho attempt mới; attempt đã tiêu hao, lần retry kế tiếp là `+1`, tối đa 3. Không tái sử dụng attempt đã ghi để tránh hai nghĩa cho cùng số.
+
+## 3. Chính sách theo lệnh và loại ACK
+
+| Lệnh | ACK tiến trình | ACK hoàn tất | ACK thất bại | Retry cùng ID | Tác động registry |
+|---|---|---|---|---|---|
+| `LOCK` | — | `LOCK` | `Success=false` (AckFailed, kết thúc attempt) | Có, tối đa 3, trong 10 phút | Chỉ accepted attempt được áp; `CurrentLocked=true` ⇒ `IsLocked=true`; `CurrentLocked=false` ⇒ `IsLocked=false` |
+| `UNLOCK` | — | `UNLOCK` | `Success=false` | Có, tối đa 3, trong 10 phút | `CurrentLocked=false` ⇒ `IsLocked=false`; nếu đang bị khóa lại bởi lệnh mới, snapshot `true` và không mở |
+| `ALERT` | — | `ALERT_READ` | `Success=false` | Có, tối đa 3, trong 10 phút | Không đổi trạng thái workstation; read receipt dedup theo `(AlertId, ClientId)` |
+| `SHUTDOWN` | `SHUTDOWN` (đã bắt đầu đếm ngược) | `SHUTDOWN_COMPLETED` | `Success=false` (AckFailed, kết thúc) | **Không** | `SHUTDOWN` success ⇒ `IsShutdownPending=true`; `SHUTDOWN_COMPLETED` success ⇒ `false`; không replay ACK cũ |
+| `CANCEL_SHUTDOWN` | — | `CANCEL_SHUTDOWN` | `Success=false` | **Không** | `CANCEL_SHUTDOWN` success ⇒ `IsShutdownPending=false`; không replay ACK cũ |
+
+Ghi chú:
+
+- "ACK thất bại" là `Success=false` và là kết quả cuối của **attempt**; nó không chứng minh thao tác chưa từng có tác động. Vì vậy không tự retry sau `AckFailed`.
+- Với LOCK/UNLOCK, `Success=true` trong ACK retry chỉ có nghĩa **trạng thái yêu cầu đang đúng tại thời điểm Agent chụp snapshot**; nó không chứng minh attempt này là nguyên nhân, cũng không phải bằng chứng lịch sử. Đây là ngữ nghĩa "ensure state", không phải "execute again".
+- Với `SHUTDOWN`, `SHUTDOWN` chỉ là tiến trình, `SHUTDOWN_COMPLETED` mới là hoàn tất. Một ACK `SHUTDOWN` cũ không được dùng để kết luận máy đang chờ tắt; một ACK `SHUTDOWN_COMPLETED` cũ không được dùng để kết luận máy đã tắt xong hoặc đang không chờ tắt.
+- `ALERT_READ` là read receipt lịch sử, không phải trạng thái hiện tại. Retry có thể trả lại receipt đã có; không tạo popup thứ hai nếu dedup còn. Nếu Agent đã restart/mất dedup, popup có thể hiện lại — chấp nhận "at-least-once display", ghi rõ trong UI/log.
+
+## 4. Ca LOCK thành công rồi fail-safe unlock, sau đó replay ACK cũ
+
+Đây là ca quyết định của P2d2.
+
+### 4.1. Diễn biến
+
+| Mốc | Server | Agent | Registry |
+|---|---|---|---|
+| t0 | Gửi LOCK `L`, attempt 0 | Nhận, khóa, ghi ACK `LOCK` success | Nhận ACK, `IsLocked=true`, kết quả `Acknowledged` attempt 0 |
+| t1 | Không gửi gì thêm | Fail-safe 30 s: hạ `Locked=false`, **không ACK** | Có thể vẫn `true` (khoảng trống hiện tại) |
+| t2 | ACK `LOCK` cũ (attempt 0) đến muộn | — | Không có entry attempt 0 ⇒ `UnknownCommand`; nếu retry đã mở attempt 1 ⇒ `WrongAttempt`; **không đổi registry** |
+| t3 | Người vận hành retry `L`, attempt 1 | Dedup completed; đọc trạng thái hiện tại `false`; ghi ACK `Success=false`, `CurrentLocked=false`, attempt 1 | Nhận ACK hợp lệ attempt 1; ghi `AckFailed`; áp `IsLocked=false`; detail nói "LOCK trước đó thành công, hiện đã mở do fail-safe" |
+| t4 | Retry tiếp `L` | — | `AckFailed` là kết quả xác định; retry bị từ chối; muốn khóa lại phải lệnh mới ID mới |
+| t5 | Nếu không retry | — | Registry có thể còn `true`; đây là khoảng trống state propagation, không phải lỗi replay |
+
+### 4.2. Bất biến
+
+1. **ACK của attempt cũ không bao giờ làm registry thành `true` sau khi entry gốc đã kết thúc.** Nó bị chặn bởi một trong ba cổng: không còn entry (`UnknownCommand`), sai attempt (`WrongAttempt`), hoặc sai phiên (`WrongSession`).
+2. **ACK retry không được tái khẳng định lịch sử.** Với LOCK/UNLOCK, Agent trả `CurrentLocked` đọc từ nguồn trạng thái hiện tại (`GetFailSafeLocked`), không trả `true` chỉ vì lần đầu đã thành công.
+3. **Lịch sử và hiện tại tách nhau.** Result history giữ `Acknowledged` attempt 0 như bằng chứng; kết quả attempt 1 là `AckFailed` với snapshot `false`. UI/API phải hiển thị attempt và trạng thái hiện tại riêng, không lấy bản ghi cũ làm trạng thái hiện tại.
+4. **Không có "replay thành công" cho LOCK sau fail-safe.** Nếu máy hiện đang mở, câu trả lời đúng là "không còn khóa"; không được bịa `Success=true` để khớp kỳ vọng cũ.
+
+### 4.3. Giới hạn cần nói thật
+
+P2d2 **không** tự phát hiện fail-safe unlock nếu không có retry hoặc lệnh mới. Nguyên nhân:
+
+- Agent fail-safe không gửi ACK (không có lệnh đang chờ để correlate).
+- `UpsertFromUdpDiscovery` hiện chỉ gán `IsLocked` khi tạo mới, không cập nhật entry đã có (`WorkstationRegistry.cs:70-103`).
+- Sửa UDP để luôn cập nhật `IsLocked` sẽ tạo race với ACK cũ (announce trước LOCK đến sau ACK). Cần state epoch/sequence, không nên vá nhanh trong P2d2.
+
+Vì vậy P2d2 bảo đảm: **replay/retry không làm sai thêm**; nếu người vận hành retry, registry được sửa theo snapshot hiện tại. Việc đồng bộ trạng thái fail-safe liên tục là task nâng cao riêng (state epoch hoặc handshake state sync), không gộp vào hợp đồng ACK.
+
+## 5. Có cần trường replay hoặc protocol version không?
+
+### 5.1. Quyết định
+
+| Trường | Có cần trong P2d2? | Kết luận |
+|---|---|---|
+| `Attempt` (payload + ACK) | **Bắt buộc** | Là thứ duy nhất phân biệt ACK của lần gửi cũ với entry retry mới; thiếu nó thì retry không an toàn |
+| `CurrentLocked` (ACK, nullable) | **Bắt buộc cho LOCK/UNLOCK** | Truyền trạng thái hiện tại để Server không áp lịch sử; cũng sửa được registry khi retry sau fail-safe |
+| `IsReplay`/`ReplayOf` (ACK) | Không bắt buộc | `Attempt > 0` + log/detail đủ cho audit; thêm cờ không giải quyết được race nếu thiếu attempt |
+| `ProtocolVersion`/capability (handshake) | Không bắt buộc trong P2d2 | Trường additive tương thích; chỉ cần để tránh retry vô ích tới Agent cũ hoặc làm replay cấp thấp |
+| Nonce/HMAC cho ACK replay | Nâng cao | Cần nếu muốn chống kẻ có cluster key phát lại ACK; P2d2 chỉ chống ACK cũ/trùng trong vận hành bình thường |
+
+**Không dùng "replay flag" thay cho attempt.** Một ACK cũ có `IsReplay=true` vẫn có thể bị nhận nếu Server không biết nó thuộc lần gửi nào. `Attempt` là khóa đối chiếu; `IsReplay` chỉ là nhãn.
+
+### 5.2. Tương thích
+
+| Kết hợp | Hành vi |
+|---|---|
+| Server mới + Agent cũ | Agent bỏ qua `Attempt`; duplicate cùng ID không ACK; retry hết hạn. Không có false success; UI nên báo "Agent không hỗ trợ retry" nếu biết capability (nâng cao) |
+| Server cũ + Agent mới | Server không gửi `Attempt`/không retry; Agent xử lý attempt 0 như hiện tại; ACK có trường mới bị Server cũ bỏ qua |
+| Server mới + Agent mới | Đầy đủ hợp đồng |
+| Server cũ + Agent cũ | Hành vi hiện tại; không retry/replay |
+
+JSON hiện dùng `System.Text.Json` với `PacketEnvelope` (`src/Nega.Common/Protocol/PacketEnvelope.cs:11-15`): trường lạ bị bỏ qua, trường thiếu nhận default (`Attempt=0`, `CurrentLocked=null`). Vì vậy không cần bump wire version cho P2d2. Điều kiện: không đổi nghĩa trường cũ, không đổi packet type, không yêu cầu Agent cũ hiểu `Attempt`.
+
+**Phương án nhỏ nhất đủ đúng:** thêm `Attempt` + `CurrentLocked`, giữ nguyên packet type/framing, không version, không replay byte-by-byte, retry tường minh cho LOCK/UNLOCK/ALERT, cấm shutdown. Đây là lựa chọn của P2d2.
+
+## 6. Ma trận kiểm thử
+
+Ký hiệu lớp: **L** = ledger unit (`PendingAckLedgerTests`); **E** = executor/Agent unit (`RemoteControlExecutorTests`, `TcpClientAgent*Tests`); **I** = Agent↔Server loopback (`TcpClientAgentServerIntegrationTests` hoặc harness tương đương); **A** = API/telemetry; **C** = compatibility harness (Agent/Server cũ–mới).
+
+| # | Trigger | Kết quả observable mong đợi | Lớp |
+|---|---|---|---|
+| T01 | Retry LOCK sau `Expired`, máy vẫn khóa | ACK attempt 1 success; `Acknowledged`; registry `IsLocked=true`; chỉ một lần thực thi | I |
+| T02 | Retry LOCK sau `Expired`, fail-safe đã mở | ACK attempt 1 `Success=false`, `CurrentLocked=false`; `AckFailed`; registry `false`; detail phân biệt lịch sử/hiện tại | I |
+| T03 | Retry UNLOCK sau `Expired`, máy đã bị LOCK mới | ACK `Success=false`, `CurrentLocked=true`; `AckFailed`; registry vẫn `true` | I |
+| T04 | Retry khi entry còn pending | Coalesce; không frame thứ hai; kết quả cuối vẫn là kết quả attempt đang sống | L/I |
+| T05 | Retry sau `Acknowledged` | Trả kết quả đã lưu; không ghi socket; không attempt mới | L/A |
+| T06 | Retry sau `AckFailed` | Trả kết quả `AckFailed` đã lưu; không ghi socket; không attempt mới | L/A |
+| T07 | Retry sau `WriteFailed` | Attempt+1; ghi một lần; kết quả mới thay thế theo attempt | L/I |
+| T08 | Retry sau `SessionLost`, phiên mới cùng ClientId | ACK phiên cũ `WrongSession`; attempt mới trên phiên mới được nhận | I |
+| T09 | Retry sau Server restart | `MissingDescriptor`; ACK cũ `UnknownCommand`; không ghi | I |
+| T10 | Retry quá 10 phút hoặc quá 3 attempt | Từ chối; không ghi; thông báo phải dùng thao tác mới | L (ManualClock) |
+| T11 | Descriptor bị evict do trần 128 | `MissingDescriptor`; không ghi; kết quả cũ vẫn tra cứu được nếu còn history | L |
+| T12 | Cùng ID, payload khác | Server `Conflict` trước khi ghi; Agent `Conflict` ACK `Success=false`; không thực thi payload mới | L/E |
+| T13 | ACK cũ attempt 0 đến khi entry mới attempt 1 đang sống | `WrongAttempt`; không đổi registry/telemetry | L/I |
+| T14 | Hai retry đồng thời | Một attempt+1/ghi; yêu cầu kia coalesce; không hai frame | L |
+| T15 | ACK sát deadline đua với retry | Đúng một kết quả cuối; hoặc `Acknowledged` rồi retry bị từ chối, hoặc `Expired` rồi attempt mới; không hai kết quả cho cùng attempt | L (ManualClock) |
+| T16 | Agent ghi ACK thất bại rồi retry | Dedup completed còn; retry trả snapshot; không thực thi lại | E |
+| T17 | Agent cũ + retry (không hiểu Attempt) | Duplicate không ACK; Server `Expired`; không false success | C |
+| T18 | Agent mới + Server cũ | Attempt 0; ACK bình thường; trường mới bị bỏ qua | C |
+| T19 | Retry SHUTDOWN | Bị từ chối trước khi ghi; không OS action; kết quả cũ giữ nguyên | L/A |
+| T20 | `SHUTDOWN_COMPLETED` cũ đến sau khi có shutdown mới | Không khớp attempt/entry; registry `IsShutdownPending` của lệnh mới không bị xóa | L/I |
+| T21 | Replay ACK LOCK cũ sau fail-safe (không retry) | `UnknownCommand`; registry không bị đặt lại `true` | I |
+| T22 | Retry ALERT đã đọc | `ALERT_READ` success; telemetry chỉ đếm một lần cho `(AlertId, ClientId)`; không popup thứ hai nếu dedup còn | I/A |
+| T23 | Retry khi operation đang chạy | Không ACK success giả; `ReplyAttempt` cập nhật; ACK hoàn tất mang attempt mới và được nhận | E/I |
+| T24 | Retry sai ClientId/không quyền | 403/400; không ghi; không đổi registry | A |
+
+Ghi chú test:
+
+- Các test hiện có phải tiếp tục xanh: `Ack_Duplicate_AppliesOnce`, `Ack_DuplicateShutdown_IsRejectedAndCompletionStillApplies`, `Ack_FromReplacementSession_IsRejected`, `Ack_AfterExpiry_IsRejectedAndEntryIsPurged`, `Ack_NearDeadline_ProducesExactlyOneResult`, `WriteFailure_RemovesPendingAndClosesSession` (`tests/Nega.Tests/PendingAckLedgerTests.cs`).
+- T15 phải dùng `ManualClock` và chờ điều kiện, không sleep mù; vòng expiry thật vẫn chạy nên phải đẩy đồng hồ qua TTL đúng cách.
+- T21 phải seed registry `IsLocked=false` trước khi replay (ví dụ sau một UNLOCK/announce) để chứng minh ACK cũ không kéo về `true`, không chỉ assert "vẫn true" một cách vô nghĩa.
+- T17/T18 cần harness giả lập Agent/Server cũ (không có trường mới), không chỉ unit JSON.
+- Không test OS action thật; `DryRun`/simulated như baseline.
+
+## 7. Chia task implementation
+
+Thứ tự phụ thuộc: **T1 → (T2, T6)**; T2 → T3 → T4 → T5; T6 → T7; T4 + T5 + T7 → T8. T3 có thể chạy song song T6 sau T1.
+
+### T1 — Trường giao thức additive
+
+**Việc:** thêm `Attempt` vào `LockInputPayload`, `EmergencyAlertPayload`, `ShutdownCommandPayload`, `AckResponsePayload`; thêm `CurrentLocked` (nullable) vào ACK; thêm `Attempt` vào `PendingCommandSpec`/`PendingCommandResult`; mặc định 0/null.
+
+**Acceptance:**
+- JSON roundtrip giữ `Attempt`/`CurrentLocked`; JSON cũ thiếu trường đọc được với default.
+- ACK echo đúng `Attempt`; LOCK/UNLOCK ACK có `CurrentLocked`.
+- Không đổi hành vi khi không retry; build 0 warning/0 error.
+
+### T2 — Ledger khóa theo attempt
+
+**Việc:** entry lưu `Attempt`; `TryAccept` so `ack.Attempt`; thêm outcome `WrongAttempt`; result lưu `Attempt`; giữ key sống `(ClientId, CommandId)`.
+
+**Acceptance:**
+- ACK đúng attempt được nhận; ACK attempt cũ/sai bị `WrongAttempt`, không registry/telemetry.
+- Retry chỉ đăng ký được sau khi entry cũ kết thúc; không hai attempt cùng sống.
+- Result history có attempt; thứ tự mới nhất trước; API trả attempt; UI không được coi `CommandId` là duy nhất trong lịch sử.
+- Các test cũ về duplicate/session/type vẫn xanh.
+
+### T3 — Retry descriptor registry
+
+**Việc:** registry bounded 128 entry/10 phút, lưu packet type + payload chuẩn hóa + fingerprint + family + actor + lastAttempt + terminal result; prune theo tuổi/dung lượng; xoá khi Server stop.
+
+**Acceptance:**
+- Trần/tuổi/eviction có test; descriptor evict ⇒ retry bị từ chối.
+- Không giữ descriptor cho shutdown; hoặc giữ nhưng policy từ chối (chọn một, test rõ).
+- Restart Server (instance mới) không còn descriptor.
+
+### T4 — Quyết định retry
+
+**Việc:** hàm thuần/quyết định trả `Allowed`, `CoalescedPending`, `CachedFinal`, `DeniedKind`, `DeniedHorizon`, `DeniedAttempts`, `MissingDescriptor`; không ghi socket khi denied.
+
+**Acceptance:**
+- Bảng policy §3 được mã hóa thành test: LOCK/UNLOCK/ALERT allowed; SHUTDOWN/CANCEL denied.
+- `Acknowledged`/`AckFailed` trả cached; `Expired/SessionLost/WriteFailed` allowed.
+- Max 3, horizon 10 phút, payload mismatch conflict.
+
+### T5 — API retry tường minh
+
+**Việc:** `POST /api/control/retry` nhận `{ clientId, commandId }`; kiểm quyền như control hiện tại; tra descriptor; không nhận payload; trả outcome + attempt.
+
+**Acceptance:**
+- 403 cho Viewer/không quyền; 400 cho thiếu/sai ID; 404/409 cho descriptor không tồn tại/không retryable.
+- Không ghi frame khi denied; audit log actor + commandId + attempt.
+- Không thay đổi API control hiện tại; không nhận `commandId` từ caller ở các endpoint cũ.
+
+### T6 — Agent duplicate/retry và snapshot
+
+**Việc:** `CommandRecord` lưu reply attempt; duplicate completed trả snapshot LOCK/UNLOCK (`Success` theo trạng thái hiện tại + `CurrentLocked`) hoặc read receipt ALERT; duplicate running cập nhật reply attempt, không ACK success giả; Conflict/CapacityFull giữ nguyên; shutdown/cancel không retry. Mọi ACK LOCK/UNLOCK (kể cả rejection do conflict/capacity) mang `CurrentLocked` để Server không giữ trạng thái cũ.
+
+**Acceptance:**
+- T01–T03, T16, T22, T23 xanh ở lớp E/I.
+- Không thực thi lại LOCK/UNLOCK/ALERT khi dedup còn.
+- `CurrentLocked` đọc từ `GetFailSafeLocked`, không từ bản sao thứ hai.
+- ACK attempt cũ không được gửi như attempt mới.
+
+### T7 — Registry/telemetry theo snapshot
+
+**Việc:** `UpdateAckState` áp `CurrentLocked` sau khi ACK accepted, kể cả `Success=false`; không áp lịch sử từ result history; telemetry read receipt dedup theo `(AlertId, ClientId)`.
+
+**Acceptance:**
+- T02/T03/T20/T21 xanh; LOCK fail-safe không bị đặt lại `true`.
+- `SHUTDOWN_COMPLETED` cũ không xóa `IsShutdownPending` của lệnh mới.
+- Alert retry không tăng đếm hai lần.
+
+### T8 — Integration, log và tài liệu
+
+**Việc:** nối T1–T7; thêm log `ACK-RETRY`, `ACK-STALE`, `ACK-SNAPSHOT`; `/api/overview` trả `attempt`; cập nhật tài liệu vận hành/UI; chạy full suite + mutation.
+
+**Acceptance:**
+- Toàn bộ ma trận §6 có test tương ứng hoặc ghi rõ test nào thuộc task nào.
+- Full suite xanh, build 0 warning/0 error; mutation tối thiểu: bỏ attempt check, bỏ `CurrentLocked`, cho retry shutdown, bỏ horizon, bỏ coalesce — mỗi mutation đỏ đúng test.
+- Không OS action thật/capture/benchmark; loopback macOS.
+- Docs cập nhật tracker + sổ tay; P2d2 chỉ được đánh dấu hoàn tất sau review, không phải sau T8.
+
+## 8. Bắt buộc môn học và hướng nâng cao
+
+### Bắt buộc (phạm vi P2d2)
+
+- `Attempt` + `CurrentLocked`; ledger gate theo attempt.
+- Retry tường minh cho LOCK/UNLOCK/ALERT; cấm SHUTDOWN/CANCEL.
+- Descriptor bounded 128/10 phút; max 3 attempt; không retry sau restart/evict.
+- Agent snapshot hiện tại, không replay lịch sử; registry chỉ áp accepted attempt.
+- Ma trận test §6 ở mức loopback; không tuyên bố exactly-once.
+
+### Nâng cao (không làm trong P2d2)
+
+- Retry tự động có backoff/jitter và hàng đợi retry.
+- Persist idempotency/descriptor qua Server restart (SQLite/file) để retry xuyên restart.
+- Protocol version/capability handshake để biết Agent có hỗ trợ attempt/retry.
+- Nonce/HMAC cho ACK để chống replay có chủ đích; bảo vệ cluster key.
+- State epoch/sequence cho UDP announce + fail-safe để registry hội tụ mà không cần retry.
+- Exactly-once end-to-end, đặc biệt với shutdown/OS action.
+
+## 9. Rủi ro và câu hỏi review
+
+1. **Fail-safe không tự hội tụ:** nếu không retry, `IsLocked` có thể còn `true`. Đây là gap hiện có; P2d2 không che. Cần task riêng (state epoch/handshake state sync) nếu muốn UI luôn đúng.
+2. **Agent dedup mất sau 10 phút/restart:** LOCK/UNLOCK thực thi lại là idempotent; ALERT có thể hiện lại; SHUTDOWN không retry nên không bị. Phải ghi trong UI/help.
+3. **Retry horizon 10 phút và max 3** là quyết định thiết kế, chưa đo vận hành. Nếu review muốn khác, đổi hằng số và test biên, không đổi semantics.
+4. **`CurrentLocked` là ảnh chụp tại thời điểm Agent tạo ACK**, không phải trạng thái real-time khi Server nhận. Server coi là "last known state"; ACK đến sau có thể cũ hơn một announce mới, nhưng trong cùng phiên TCP thứ tự ACK được bảo toàn.
+5. **Không có protocol version:** retry tới Agent cũ sẽ vô ích (không false success). Nếu muốn UX tốt hơn, làm capability handshake ở task nâng cao.
+6. **Graphify không dùng được trong môi trường này** (binary chưa cài, repo không có `graphify-out/`, skill không thuộc repo) — phần rà call site trong tài liệu này là thủ công.
+
+## 10. Bằng chứng và mốc
+
+- Baseline OC-07/P2d1: **171/171 pass, 35 s** tại `f6f1c95`, nghiệm thu loopback ngày 10/12/2026. Chi tiết: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-oc-07.md`; kết luận review: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-review-oc-07.md`.
+- P2d2 **chưa có code/test**; mọi kết luận trong tài liệu này là thiết kế dựa trên đọc source tại `f6f1c95`, không phải kết quả chạy.
+- Tài liệu liên quan: `01-khao-sat-hien-trang-workbuddy.md` (mục 0.3, `IsLocked` không đồng bộ sau fail-safe), `04-theo-doi-trien-khai.md` (tracker).

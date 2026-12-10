@@ -459,3 +459,25 @@ Chi tiết + số liệu: `04-kiem-thu/2026-12-10-oc-07.md`. Base `7012267`, cod
 **Bẫy test.** Test "không ACK vẫn timeout" phải không gửi barrier/thao tác ledger nào sau lệnh, nếu không sẽ vô tình kiểm purge-on-access. Dùng `ManualClock` cho ACK sát deadline, nhưng vòng quét vẫn chạy thật nên phải chờ điều kiện thay vì sleep mù; muốn test timeout với `ManualClock` thì phải đẩy đồng hồ qua TTL, vì vòng quét thật không tự làm thời gian test trôi. Test Stop phải giữ tham chiếu task vòng hết hạn và chứng minh nó đã hoàn tất, rồi chờ thêm một chu kỳ để chắc không có timeout muộn. Mutation bỏ `ExpireDue`, bỏ gỡ entry, bỏ `!ack.Success`, bỏ trần dung lượng, bỏ giới hạn tuổi đều phải đỏ đúng chỗ.
 
 **Bằng chứng OC-07:** 7 test hành vi mới **7/7**, lặp **3/3**; ledger **24/24**, lặp **3/3**; full **171/171** (35 s); build 0 warning/0 error. Giới hạn: loopback macOS, TTL test 120–200 ms, poll 100 ms/trần 128/tuổi 1 giờ chưa đo LAN/30 máy; chưa chứng minh mọi interleaving; chưa retry/ACK replay/TLS/UI/OS thật/benchmark. Graphify vẫn không dùng được → rà caller thủ công.
+
+**Nghiệm thu OC-07:** Codex review độc lập tại `f6f1c95` ngày **10/12/2026**, **171/171 pass, 35 s**, phạm vi loopback. **P2d1 đã nghiệm thu.** Chi tiết: `04-kiem-thu/2026-12-10-review-oc-07.md`.
+
+### OC-08 — hợp đồng ACK replay/retry (10/12/2026)
+
+Chi tiết: `docs/05-dinh-huong-phat-trien/05-hop-dong-ack-replay-va-retry.md`. Base `f6f1c95`; **chỉ docs**, chưa sửa production. Trạng thái: **thiết kế CHỜ REVIEW**; implementation P2d2 chưa làm.
+
+**`Attempt` là tính đúng, không phải metadata.** Nếu Server mở lại đúng key `(ClientId, CommandId)` sau expiry mà không có attempt, ACK cũ đến muộn vẫn khớp ID/type/session và có thể được nhận như ACK của lần gửi mới. Khi đó registry bị đẩy về trạng thái cũ. Vì vậy mỗi retry phải `Attempt+1`, entry/ACK/result đều mang attempt; ACK attempt thấp bị `WrongAttempt`. Đây là lý do không được bật retry trước khi thêm trường này.
+
+**ACK lịch sử ≠ trạng thái hiện tại.** LOCK thành công chỉ chứng minh máy đã khóa tại thời điểm đó. Sau fail-safe unlock (không ACK), retry LOCK phải đọc trạng thái hiện tại và trả `Success=false` + `CurrentLocked=false`; Server ghi `AckFailed` và hạ `IsLocked`. Không được replay `Success=true` cũ. Tương tự, UNLOCK retry sau một LOCK mới phải trả `CurrentLocked=true`, không mở máy.
+
+**Fail-safe vẫn là khoảng trống state propagation.** `UpsertFromUdpDiscovery` chỉ gán `IsLocked` khi tạo mới, không cập nhật entry đã có; Agent fail-safe không ACK. Nếu không retry, registry có thể còn `true`. P2d2 chỉ bảo đảm replay/retry không làm sai thêm và retry snapshot sửa được khi có người gọi; muốn hội tụ liên tục phải làm state epoch/handshake state sync ở task nâng cao. Đừng vá UDP bằng cách luôn gán `IsLocked`: announce cũ đến sau ACK LOCK có thể kéo trạng thái về sai.
+
+**Không retry SHUTDOWN/CANCEL.** Không có cách phân biệt an toàn "ACK mất" với "máy đã tắt/đang đếm ngược"; replay `SHUTDOWN` có thể đặt lại `IsShutdownPending`, replay `SHUTDOWN_COMPLETED` cũ có thể xóa cờ của một shutdown mới. Lệnh mới phải ID mới sau khi kiểm tra trạng thái. `WriteFailed` của shutdown cũng không được retry vì lỗi ghi có thể mơ hồ.
+
+**Horizon retry lấy theo Agent, không theo result history.** Agent dedup giữ 10 phút từ lúc hoàn tất; result history giữ 1 giờ. Retry horizon phải là **10 phút**, tối đa 3 attempt; quá hạn thì thao tác mới. Descriptor 128 entry/10 phút; Server restart/evict thì không retry vì mất attempt/descriptor. Không tuyên bố exactly-once; LOCK/UNLOCK idempotent, ALERT chấp nhận hiển thị lặp, shutdown không retry.
+
+**Concurrency/ACK failure.** Agent phải giữ ký ức hoàn tất dù ghi ACK lỗi; retry sau đó trả snapshot, không thực thi lại. Nếu operation đang chạy khi retry tới, không gửi success giả: cập nhật `ReplyAttempt`, ACK hoàn tất mang attempt mới nhất. Hai retry đồng thời chỉ một cái tăng attempt/ghi frame; cái kia coalesce. Retry đua ACK/close/expiry phải đi qua cùng ledger lock và identity check.
+
+**Bẫy test.** T21 phải seed registry `IsLocked=false` trước khi replay ACK cũ, nếu không chỉ chứng minh "đang true vẫn true". T13 phải tạo entry attempt 1 rồi mới gửi ACK attempt 0. T17/T18 cần harness Agent/Server cũ thật, không chỉ JSON unit. T15 dùng `ManualClock` nhưng vòng expiry thật vẫn chạy, phải chờ điều kiện. Mutation tối thiểu: bỏ attempt check, bỏ `CurrentLocked`, cho retry shutdown, bỏ horizon, bỏ coalesce — mỗi cái phải đỏ đúng test.
+
+**Bàn giao OC-08:** thiết kế + ma trận 24 ca + 8 task T1–T8 với acceptance/thứ tự phụ thuộc. **Chưa implement, chưa đánh dấu P2d2 hoàn tất.** Graphify vẫn không dùng được (binary chưa cài, repo không có `graphify-out/`, skill không thuộc repo) → rà call site thủ công.

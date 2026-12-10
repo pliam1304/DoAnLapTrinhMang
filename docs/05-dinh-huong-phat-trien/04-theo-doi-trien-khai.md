@@ -6,9 +6,9 @@ title: Theo dõi các phase triển khai
 
 Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Người phụ trách phần công việc này: Cao Khôi Nguyên; WorkBuddy hỗ trợ đọc và triển khai, Codex giao việc và kiểm chứng. Không tự nhận phần đóng góp của thành viên khác.
 
-## Cập nhật review mới nhất — 09/12/2026
+## Cập nhật review mới nhất — 10/12/2026
 
-Codex chấp nhận OC-05R4/P2c3 tại `f8299bd` (code `5bbc63e`), full suite độc lập **157/157 pass, 37 s**. Phạm vi nghiệm thu: logic watchdog/fail-safe và integration loopback mô phỏng. Các nhãn CHỜ REVIEW OC-05R4 bên dưới là lịch sử đã được cập nhật bởi kết luận này. P2 còn reconnect backoff/jitter, ACK timeout/replay/retry; chưa nghiệm thu Windows/LAN/30 máy. Chi tiết: `nguyen-log/04-kiem-thu/2026-12-09-review-oc-05r4.md`.
+Codex chấp nhận OC-07/P2d1 tại `f6f1c95` (code `2988a6b`), full suite độc lập **171/171 pass, 35 s**, phạm vi loopback. Trước đó OC-06R/P2c4 được chấp nhận tại `7012267` (code `30457a2`), **164/164 pass, 35 s**. Các nhãn CHỜ REVIEW OC-05R4/OC-06R/OC-07 bên dưới là lịch sử đã được cập nhật bởi kết luận này. P2 còn retry/ACK replay: OC-08/P2d2 đã có **thiết kế CHỜ REVIEW**, implementation **chưa làm**. Chưa nghiệm thu Windows/LAN/30 máy. Chi tiết: `nguyen-log/04-kiem-thu/2026-12-10-review-oc-07.md`.
 
 ## Phase và cổng hoàn thành
 
@@ -16,7 +16,7 @@ Codex chấp nhận OC-05R4/P2c3 tại `f8299bd` (code `5bbc63e`), full suite đ
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
 | P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b hoàn thành sau review độc lập 53/53 pass (`84d7ec6`). P1c hoàn thành sau review độc lập tại `3344735` (67/67 pass, loopback macOS) |
-| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1/P2c2 hoàn thành; Codex 133/133 tại `d24f86e`. OC-05 → OC-05R → OC-05R2 → OC-05R3 → OC-05R4 → OC-06 → OC-06R: **164/164 pass** (gồm integration Agent↔TcpControlServer thật), **đã nghiệm thu loopback** ngày 10/12/2026. OC-07/P2d1: **171/171 pass**, **CHỜ REVIEW**. Retry/ACK replay còn lại |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1/P2c2 hoàn thành; Codex 133/133 tại `d24f86e`. OC-05 → OC-05R → OC-05R2 → OC-05R3 → OC-05R4 → OC-06 → OC-06R: **164/164 pass**, đã nghiệm thu loopback. OC-07/P2d1: **171/171 pass**, đã nghiệm thu loopback ngày 10/12/2026. OC-08/P2d2: thiết kế **CHỜ REVIEW**, implementation **chưa làm**; retry/ACK replay còn lại |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
 | P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
@@ -380,5 +380,20 @@ Base `7012267`; code/test `2988a6b` (gồm commit timeout `4969879`); docs commi
 - **Giữ nguyên.** Gate ID/type/ClientId/session, TTL shutdown bao countdown, Stop/race semantics, không retry/ACK replay, không đổi wire/UI.
 - **Bằng chứng.** 7 test hành vi mới **7/7** (lặp 3/3); ledger **24/24** (lặp 3/3); full **171/171** (35 s), TRX `oc07-final2.trx`; build 0 warning/0 error. Mutation M1 (bỏ `ExpireDue`), M2 (không gỡ entry), M4 (bỏ `!ack.Success`), M5 (bỏ trần dung lượng), M6 (bỏ giới hạn tuổi) đều **đỏ đúng chỗ**.
 - **Giới hạn.** Loopback macOS; TTL test 120–200 ms; poll 100 ms/trần 128 là quyết định thiết kế chưa đo LAN/30 máy; chưa chứng minh mọi interleaving, chưa TLS/UI/OS thật/benchmark/retry/ACK replay. `graphify` vẫn không dùng được → rà caller thủ công.
+- **Nghiệm thu.** Codex review độc lập tại `f6f1c95` ngày **10/12/2026**: **171/171 pass**, **35 s**, phạm vi loopback. **P2d1 đã nghiệm thu.** Kết luận: `nguyen-log/04-kiem-thu/2026-12-10-review-oc-07.md`.
 
-**CHỜ REVIEW** — không push/merge/amend.
+**ĐÃ NGHIỆM THU (loopback)** — không push/merge/amend.
+
+## OC-08 — Hợp đồng ACK replay và retry (10/12/2026)
+
+Base `f6f1c95`; **chỉ docs**, chưa sửa production. Tài liệu thiết kế + ma trận test: `05-hop-dong-ack-replay-va-retry.md`. Trạng thái: **thiết kế CHỜ REVIEW**; implementation P2d2 **chưa làm**.
+
+- **Quyết định chính.** Retry tường minh, không timer; giữ `CommandId` cho cùng thao tác và thêm `Attempt` tăng đơn điệu; chỉ retry sau `Expired`/`SessionLost`/`WriteFailed`; `Acknowledged`/`AckFailed` trả kết quả đã lưu, không ghi lại.
+- **An toàn replay.** `Attempt` là trường bắt buộc: nếu mở lại key mà không có attempt, ACK cũ đến muộn có thể lọt vào entry mới. ACK retry của LOCK/UNLOCK mang `CurrentLocked` là ảnh chụp trạng thái hiện tại, không phải replay lịch sử; registry chỉ áp sau khi ACK accepted.
+- **Ca fail-safe.** LOCK thành công → fail-safe unlock không ACK → ACK cũ bị `UnknownCommand`/`WrongAttempt`; retry LOCK trả `Success=false` + `CurrentLocked=false`, registry về `false`. Nếu không retry, registry có thể còn `true` — khoảng trống state propagation hiện có, không che trong P2d2.
+- **SHUTDOWN.** Không retry `SHUTDOWN`/`CANCEL_SHUTDOWN`; không có hợp đồng an toàn để phân biệt ACK mất với máy đã tắt/đang đếm ngược. Lệnh mới phải ID mới sau khi kiểm tra trạng thái.
+- **Giới hạn retry.** Descriptor 128 entry/10 phút; tối đa 3 attempt; không retry sau Server restart/evict; Agent dedup 256/10 phút. Không tuyên bố exactly-once qua crash/restart.
+- **Tương thích.** Trường additive, không bump protocol version; Agent cũ bỏ qua `Attempt`, retry sẽ hết hạn nhưng không false success. Capability/version là hướng nâng cao.
+- **Bàn giao.** Ma trận 24 ca + 8 task T1–T8 với acceptance và thứ tự phụ thuộc. Chưa đánh dấu P2d2 implementation hoàn tất.
+
+**CHỜ REVIEW thiết kế** — không push/merge/amend; implementation chỉ bắt đầu sau review.
