@@ -34,9 +34,10 @@ public sealed class TcpClientAgent
     private readonly RemoteControlExecutor _controlExecutor;
     private readonly LatestFrameSlot _frameSlot = new();
 
-    // Callback ACK của executor không mang tham số phiên. AsyncLocal giữ đúng phiên đã phát lệnh;
-    // task nền (alert/shutdown) capture giá trị này nên ACK đến muộn không rơi sang stream mới.
+    // AsyncLocal cung cấp callback + owner-generation cho packet đang xử lý. Executor giữ snapshot đó
+    // trên command record và chỉ handoff khi generation/attempt hợp lệ; task nền không dùng stream mù.
     private readonly AsyncLocal<TcpConnection?> _ackConnection = new();
+    private long _nextConnectionGeneration;
 
     private StreamConfigPayload _streamConfig = StreamConfigPayload.CreateGridDefault();
     // Endpoint là MỘT reference bất biến: discovery đổi IP/port luôn publish cặp mới cùng lúc,
@@ -184,7 +185,8 @@ public sealed class TcpClientAgent
             clientId, hostname, isSimulated, SendAckAsync,
             onLockApplied: OnLockAppliedByExecutor,
             isLockedProvider: GetFailSafeLocked,
-            ackCallbackProvider: () => CreateAckCallback(_ackConnection.Value));
+            ackCallbackProvider: () => CreateAckCallback(_ackConnection.Value),
+            ackOwnerGenerationProvider: () => _ackConnection.Value?.Generation ?? 0);
     }
 
     public void UpdateDiscoveredServer(string serverIp, int tcpPort)
@@ -262,7 +264,7 @@ public sealed class TcpClientAgent
                     throw;
                 }
 
-                connection = new TcpConnection(tcpClient, endpoint);
+                connection = new TcpConnection(tcpClient, endpoint, Interlocked.Increment(ref _nextConnectionGeneration));
                 // Khởi tạo trạng thái phiên TRƯỚC khi publish: watchdog có thể chạy bất kỳ lúc nào
                 // sau Volatile.Write, kể cả khi handshake/frame đầu chưa xong. Dùng mốc của phiên cũ
                 // ở đây sẽ abort phiên mới ngay sau một lần idle/reconnect.
@@ -898,15 +900,17 @@ public sealed class TcpClientAgent
         private long _firstValidInboundTicks;
         private long _lastValidInboundTicks;
 
-        public TcpConnection(System.Net.Sockets.TcpClient client, ServerEndpoint endpoint)
+        public TcpConnection(System.Net.Sockets.TcpClient client, ServerEndpoint endpoint, long generation)
         {
             _client = client;
             Endpoint = endpoint;
+            Generation = generation;
             Stream = client.GetStream();
             Lifetime = new CancellationTokenSource();
         }
 
         public ServerEndpoint Endpoint { get; }
+        public long Generation { get; }
         public NetworkStream Stream { get; }
         public SemaphoreSlim WriteLock { get; } = new(1, 1);
         public CancellationTokenSource Lifetime { get; }

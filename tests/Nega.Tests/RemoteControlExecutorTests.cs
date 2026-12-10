@@ -912,10 +912,12 @@ public sealed class RemoteControlExecutorTests
             return Task.CompletedTask;
         };
         Func<AckResponsePayload, Task> currentCallback = oldCallback;
+        long currentGeneration = 1;
         var executor = new RemoteControlExecutor(
             "sim", "SIM", true, oldCallback,
             delayAsync: delay.DelayAsync,
-            ackCallbackProvider: () => currentCallback);
+            ackCallbackProvider: () => currentCallback,
+            ackOwnerGenerationProvider: () => currentGeneration);
 
         executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
         {
@@ -928,6 +930,7 @@ public sealed class RemoteControlExecutorTests
         await delay.FirstStarted.WaitAsync(TimeSpan.FromSeconds(5));
 
         currentCallback = newCallback;
+        currentGeneration = 2;
         executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
         {
             AlertId = "owner-handoff",
@@ -939,6 +942,7 @@ public sealed class RemoteControlExecutorTests
 
         // Packet from the old session arrives after handoff with the same attempt.
         currentCallback = oldCallback;
+        currentGeneration = 1;
         executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
         {
             AlertId = "owner-handoff",
