@@ -30,6 +30,15 @@ public enum PendingAckOutcome
     Duplicate
 }
 
+/// <summary>Snapshot classification for a future retry registration; it does not reserve capacity.</summary>
+public enum PendingRegistrationAvailability
+{
+    Available,
+    PendingExists,
+    CapacityFull,
+    InvalidSession
+}
+
 /// <summary>
 /// Kết quả cuối cùng của một lệnh đã phát. Mỗi entry trong sổ kết thúc đúng một lần; kết quả
 /// <see cref="Expired"/> chỉ nói Server không nhận được xác nhận cuối trong cửa sổ TTL, <b>không</b>
@@ -321,6 +330,35 @@ public sealed class PendingCommandLedger
     }
 
     public int ResultCapacity => _resultCapacity;
+
+    /// <summary>
+    /// Classifies the current registration slot without consuming it. This is an observation only: callers
+    /// must still perform registration under the ledger lock and handle a changed answer (TOCTOU).
+    /// </summary>
+    public PendingRegistrationAvailability ClassifyRegistration(ClientSession session, PendingCommandSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(spec);
+
+        if (string.IsNullOrEmpty(session.ClientId))
+        {
+            return PendingRegistrationAvailability.InvalidSession;
+        }
+
+        lock (_gate)
+        {
+            FinalizeExpiredLocked(_clock());
+            var key = new Key(session.ClientId, spec.CommandId);
+            if (_entries.ContainsKey(key))
+            {
+                return PendingRegistrationAvailability.PendingExists;
+            }
+
+            return _entries.Count >= Capacity
+                ? PendingRegistrationAvailability.CapacityFull
+                : PendingRegistrationAvailability.Available;
+        }
+    }
 
     /// <summary>
     /// Ghi nhận một lệnh vừa được phát tới <paramref name="session"/>. Trả false khi sổ đã đầy:

@@ -40,6 +40,11 @@ public sealed class RetryDescriptorTests
             LockInputPayload sent = (await peer.ReadUntilTypeAsync(PacketType.CmdLockInput, WaitTimeout))!
                 .DeserializeJson<LockInputPayload>()!;
             RetryDescriptor descriptor = server.RetryDescriptorsForTest.TryGet("t4-policy", sent.CommandId)!;
+            Assert.Equal(
+                PendingRegistrationAvailability.PendingExists,
+                server.LedgerForTest.ClassifyRegistration(
+                    descriptor.Session,
+                    new PendingCommandSpec(sent.CommandId, new[] { "LOCK" }, TimeSpan.FromSeconds(1), "LOCK")));
 
             RetryDecision allowed = RetryDecisionPolicy.Decide(
                 descriptor, false, false, "LOCK", descriptor.Fingerprint,
