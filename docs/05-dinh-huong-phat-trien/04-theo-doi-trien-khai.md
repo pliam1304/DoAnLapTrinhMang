@@ -464,6 +464,13 @@ fallback khi success. Ledger gate giữ side effect ngoài ACK đúng client/ses
 ordering không được tuyên bố realtime/global vì chưa có epoch. Targeted **34/34 pass**; full suite **207/207 pass, 35 s**.
 **CHỜ REVIEW**. T5/T8 chưa mở.
 
+## SUB-04 — sửa review F1/F3 sau SUB-01–03 (10/12/2026)
+
+F1: `CommandRecord` giữ callback ownership theo attempt mới nhất; duplicate cùng attempt hoặc attempt mới hơn được handoff, stale/conflict không cướp owner. F3:
+loopback Agent thật + `TcpControlServer` thật chứng minh LOCK → fail-safe unlock → retry cùng ID attempt 1
+→ snapshot false/`AckFailed`/registry false. Targeted F1/F3 **2/2 pass**; full suite **209/209 pass, 35 s**.
+F2 atomic reservation/advance vẫn chưa làm; **CHỜ REVIEW LẠI**, T5 chưa mở.
+
 ## Review độc lập SUB-01/T4 + SUB-02/T6 + SUB-03/T7 (10/12/2026)
 
 Codex review độc lập tại `9007e62`: full suite trước regression **207/207 pass, 34 s**;

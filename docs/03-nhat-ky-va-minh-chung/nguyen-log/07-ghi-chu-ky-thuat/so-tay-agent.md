@@ -564,3 +564,11 @@ Codex subagent **GPT-5.6 Luna** cập nhật registry: `CurrentLocked` là snaps
 kể cả failure; Agent cũ null chỉ fallback khi success. ACK sai gate không chạm registry/telemetry; UDP/TCP
 ordering không được tuyên bố hội tụ vì chưa có epoch/sequence. Targeted **34/34 pass**; full suite **207/207 pass,
 35 s**; review còn chờ. T5 chỉ sau review T4+T6+T7.
+
+### SUB-04 — sửa review F1/F3 sau SUB-01–03 (10/12/2026)
+
+F1: callback ACK được giữ trên `CommandRecord` và chuyển khi duplicate hợp lệ có attempt bằng/lớn hơn (attempt vẫn đơn điệu), nên
+retry qua reconnect nhận ACK đúng phiên mà stale/conflict không cướp owner. F3: integration Agent thật +
+`TcpControlServer` thật chứng minh fail-safe unlock rồi duplicate attempt 1 trả snapshot false, `AckFailed`,
+registry false. Targeted **2/2 pass**, full suite **209/209 pass, 35 s**. F2 atomic reservation/advance
+chưa triển khai; T5 chưa mở.
