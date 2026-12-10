@@ -177,7 +177,7 @@ public sealed class RemoteControlExecutor
         {
             // ID explicit-invalid không được thực thi ngoài sổ: không có khóa thì không thể chống lặp,
             // và tự sinh ID sẽ che mất payload lỗi của phía phát.
-            await SendInvalidIdAsync(cmd.CommandId, actionName, "Lệnh khóa/mở khóa").ConfigureAwait(false);
+            await SendInvalidIdAsync(cmd.CommandId, actionName, "Lệnh khóa/mở khóa", cmd.Attempt).ConfigureAwait(false);
             return CommandDisposition.Rejected;
         }
 
@@ -189,14 +189,16 @@ public sealed class RemoteControlExecutor
                 await SendRejectionAsync(
                     cmd.CommandId,
                     actionName,
-                    $"CommandId '{cmd.CommandId}' đã được dùng cho nội dung khác; không thực thi payload mới.").ConfigureAwait(false);
+                    $"CommandId '{cmd.CommandId}' đã được dùng cho nội dung khác; không thực thi payload mới.",
+                    cmd.Attempt).ConfigureAwait(false);
                 return CommandDisposition.Rejected;
 
             case DedupDecision.CapacityFull:
                 await SendRejectionAsync(
                     cmd.CommandId,
                     actionName,
-                    "Sổ chống lặp đã đầy; không thực thi lệnh mới để giữ đúng cửa sổ chống lặp.").ConfigureAwait(false);
+                    "Sổ chống lặp đã đầy; không thực thi lệnh mới để giữ đúng cửa sổ chống lặp.",
+                    cmd.Attempt).ConfigureAwait(false);
                 return CommandDisposition.Rejected;
 
             case DedupDecision.Execute:
@@ -229,10 +231,13 @@ public sealed class RemoteControlExecutor
     private AckResponsePayload BuildLockAck(LockInputPayload cmd, string actionName) => new()
     {
         CommandId = cmd.CommandId,
+        Attempt = cmd.Attempt,
         ClientId = _clientId,
         Hostname = _hostname,
         CommandType = actionName,
         Success = true,
+        // Ảnh chụp trạng thái khóa tại thời điểm ACK; Server chưa áp trường này (T7).
+        CurrentLocked = IsLocked,
         Detail = cmd.Locked
             ? $"Đã khóa chuột & bàn phím máy {_hostname} (Fail-safe: {cmd.FailSafeUnlockSeconds}s)"
             : $"Đã mở khóa chuột & bàn phím máy {_hostname}"
@@ -267,7 +272,7 @@ public sealed class RemoteControlExecutor
     {
         if (string.IsNullOrWhiteSpace(alert.AlertId))
         {
-            _ = SendInvalidIdAsync(alert.AlertId, "ALERT_READ", "Lệnh alert");
+            _ = SendInvalidIdAsync(alert.AlertId, "ALERT_READ", "Lệnh alert", alert.Attempt);
             return CommandDisposition.Rejected;
         }
 
@@ -283,14 +288,16 @@ public sealed class RemoteControlExecutor
                 _ = SendRejectionAsync(
                     alert.AlertId,
                     "ALERT_READ",
-                    $"AlertId '{alert.AlertId}' đã được dùng cho nội dung khác; không mở popup mới.");
+                    $"AlertId '{alert.AlertId}' đã được dùng cho nội dung khác; không mở popup mới.",
+                    alert.Attempt);
                 return CommandDisposition.Rejected;
 
             case DedupDecision.CapacityFull:
                 _ = SendRejectionAsync(
                     alert.AlertId,
                     "ALERT_READ",
-                    "Sổ chống lặp đã đầy; không mở popup mới để giữ đúng cửa sổ chống lặp.");
+                    "Sổ chống lặp đã đầy; không mở popup mới để giữ đúng cửa sổ chống lặp.",
+                    alert.Attempt);
                 return CommandDisposition.Rejected;
 
             default:
@@ -336,6 +343,7 @@ public sealed class RemoteControlExecutor
                     await SendAckSafeAsync(new AckResponsePayload
                     {
                         CommandId = alert.AlertId,
+                        Attempt = alert.Attempt,
                         ClientId = _clientId,
                         Hostname = _hostname,
                         CommandType = "ALERT_READ",
@@ -369,7 +377,7 @@ public sealed class RemoteControlExecutor
 
         if (string.IsNullOrWhiteSpace(cmd.CommandId))
         {
-            await SendInvalidIdAsync(cmd.CommandId, commandType, "Lệnh shutdown/cancel").ConfigureAwait(false);
+            await SendInvalidIdAsync(cmd.CommandId, commandType, "Lệnh shutdown/cancel", cmd.Attempt).ConfigureAwait(false);
             return CommandDisposition.Rejected;
         }
 
@@ -381,14 +389,16 @@ public sealed class RemoteControlExecutor
                 await SendRejectionAsync(
                     cmd.CommandId,
                     commandType,
-                    $"CommandId '{cmd.CommandId}' đã được dùng cho nội dung khác; không thực thi payload mới.").ConfigureAwait(false);
+                    $"CommandId '{cmd.CommandId}' đã được dùng cho nội dung khác; không thực thi payload mới.",
+                    cmd.Attempt).ConfigureAwait(false);
                 return CommandDisposition.Rejected;
 
             case DedupDecision.CapacityFull:
                 await SendRejectionAsync(
                     cmd.CommandId,
                     commandType,
-                    "Sổ chống lặp đã đầy; không thực thi lệnh mới để giữ đúng cửa sổ chống lặp.").ConfigureAwait(false);
+                    "Sổ chống lặp đã đầy; không thực thi lệnh mới để giữ đúng cửa sổ chống lặp.",
+                    cmd.Attempt).ConfigureAwait(false);
                 return CommandDisposition.Rejected;
 
             case DedupDecision.Execute:
@@ -437,6 +447,7 @@ public sealed class RemoteControlExecutor
         await SendAckSafeAsync(new AckResponsePayload
         {
             CommandId = cmd.CommandId,
+            Attempt = cmd.Attempt,
             ClientId = _clientId,
             Hostname = _hostname,
             CommandType = "SHUTDOWN",
@@ -472,6 +483,7 @@ public sealed class RemoteControlExecutor
                     await SendAckSafeAsync(new AckResponsePayload
                     {
                         CommandId = cmd.CommandId,
+                        Attempt = cmd.Attempt,
                         ClientId = _clientId,
                         Hostname = _hostname,
                         CommandType = "SHUTDOWN_COMPLETED",
@@ -530,6 +542,7 @@ public sealed class RemoteControlExecutor
         await SendAckSafeAsync(new AckResponsePayload
         {
             CommandId = cmd.CommandId,
+            Attempt = cmd.Attempt,
             ClientId = _clientId,
             Hostname = _hostname,
             CommandType = "CANCEL_SHUTDOWN",
@@ -622,10 +635,11 @@ public sealed class RemoteControlExecutor
         }
     }
 
-    private Task SendRejectionAsync(string commandId, string commandType, string detail) =>
+    private Task SendRejectionAsync(string commandId, string commandType, string detail, int attempt) =>
         SendAckSafeAsync(new AckResponsePayload
         {
             CommandId = commandId,
+            Attempt = attempt,
             ClientId = _clientId,
             Hostname = _hostname,
             CommandType = commandType,
@@ -638,11 +652,12 @@ public sealed class RemoteControlExecutor
     /// mọi tác động, không tự sinh ID thay thế và không ghi vào sổ. ACK thất bại mang ID gốc (rỗng nếu
     /// null) chỉ để chẩn đoán; Server không thể correlate nếu không có pending tương ứng.
     /// </summary>
-    private Task SendInvalidIdAsync(string? commandId, string commandType, string commandLabel) =>
+    private Task SendInvalidIdAsync(string? commandId, string commandType, string commandLabel, int attempt) =>
         SendRejectionAsync(
             commandId ?? string.Empty,
             commandType,
-            $"{commandLabel} có ID rỗng/không hợp lệ; không thực thi và không tự sinh ID thay payload.");
+            $"{commandLabel} có ID rỗng/không hợp lệ; không thực thi và không tự sinh ID thay payload.",
+            attempt);
 
     private static string FingerprintLock(LockInputPayload cmd) =>
         JsonSerializer.Serialize(new

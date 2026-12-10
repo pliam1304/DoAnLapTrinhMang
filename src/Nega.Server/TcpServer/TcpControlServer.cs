@@ -390,10 +390,12 @@ public sealed class TcpControlServer : BackgroundService
         PacketEnvelope packet = PacketEnvelope.FromJson(PacketType.CmdLockInput, payload);
 
         // Agent ACK đúng loại theo đúng payload đã gửi: khóa đi thì chờ LOCK, mở khóa đi thì chờ UNLOCK.
+        // Attempt lấy từ chính payload để entry và frame không bao giờ lệch số lần gửi.
         var spec = new PendingCommandSpec(
             payload.CommandId,
             new[] { locked ? "LOCK" : "UNLOCK" },
-            _pendingTtl);
+            _pendingTtl,
+            attempt: payload.Attempt);
 
         int sentCount = await DispatchPacketAsync(targetClientId, packet, spec, ct).ConfigureAwait(false);
 
@@ -432,7 +434,8 @@ public sealed class TcpControlServer : BackgroundService
         var spec = new PendingCommandSpec(
             payload.AlertId,
             new[] { "ALERT_READ" },
-            _pendingTtl);
+            _pendingTtl,
+            attempt: payload.Attempt);
 
         int sentCount = await DispatchToSessionsAsync(targets, packet, spec, ct).ConfigureAwait(false);
 
@@ -476,13 +479,15 @@ public sealed class TcpControlServer : BackgroundService
                 payload.CommandId,
                 new[] { "CANCEL_SHUTDOWN" },
                 _pendingTtl,
-                "CANCEL_SHUTDOWN")
+                "CANCEL_SHUTDOWN",
+                payload.Attempt)
             : new PendingCommandSpec(
                 payload.CommandId,
                 new[] { "SHUTDOWN", "SHUTDOWN_COMPLETED" },
                 // Hạn hữu hạn nhưng phải bao phủ countdown 5..300 s cộng cửa sổ chờ ACK hoàn tất.
                 _pendingTtl + TimeSpan.FromSeconds(payload.DelaySeconds),
-                "SHUTDOWN_COMPLETED");
+                "SHUTDOWN_COMPLETED",
+                payload.Attempt);
 
         int sentCount = await DispatchPacketAsync(targetClientId, packet, spec, ct).ConfigureAwait(false);
 

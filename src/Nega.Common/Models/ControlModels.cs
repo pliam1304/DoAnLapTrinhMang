@@ -53,6 +53,13 @@ public sealed class StreamConfigPayload
 public sealed class LockInputPayload
 {
     public string CommandId { get; set; } = Guid.NewGuid().ToString("N")[..10];
+
+    /// <summary>
+    /// Lần gửi của cùng <see cref="CommandId"/>: 0 là lần đầu, mỗi lần gửi lại +1. JSON cũ thiếu
+    /// trường này đọc ra 0, nên Agent/Server cũ vẫn tương thích và vẫn khớp entry attempt 0.
+    /// </summary>
+    public int Attempt { get; set; }
+
     public bool Locked { get; set; }
     public string Message { get; set; } = "MÁY TRẠM ĐANG BỊ KHÓA BỞI GIẢNG VIÊN / QUẢN TRỊ VIÊN";
     public int FailSafeUnlockSeconds { get; set; } = 30;
@@ -64,6 +71,10 @@ public sealed class LockInputPayload
 public sealed class ShutdownCommandPayload
 {
     public string CommandId { get; set; } = Guid.NewGuid().ToString("N")[..10];
+
+    /// <summary>Lần gửi của cùng <see cref="CommandId"/>; xem <see cref="LockInputPayload.Attempt"/>.</summary>
+    public int Attempt { get; set; }
+
     public string Action { get; set; } = "shutdown"; // "shutdown" | "cancel"
     public int DelaySeconds { get; set; } = 15;
     public bool DryRun { get; set; } = true; // Safe Mode khi demo
@@ -76,6 +87,10 @@ public sealed class ShutdownCommandPayload
 public sealed class EmergencyAlertPayload
 {
     public string AlertId { get; set; } = Guid.NewGuid().ToString("N")[..10];
+
+    /// <summary>Lần gửi của cùng <see cref="AlertId"/>; xem <see cref="LockInputPayload.Attempt"/>.</summary>
+    public int Attempt { get; set; }
+
     public string Title { get; set; } = "THÔNG BÁO KHẨN TỪ GIẢNG VIÊN";
     public string Message { get; set; } = string.Empty;
     public string Severity { get; set; } = "urgent"; // "urgent" | "warning" | "info"
@@ -89,11 +104,26 @@ public sealed class EmergencyAlertPayload
 public sealed class AckResponsePayload
 {
     public string CommandId { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Echo lại attempt của lệnh đang được xác nhận. Agent cũ không gửi trường này (đọc ra 0), nên
+    /// ACK của nó chỉ khớp entry attempt 0 — đúng giới hạn "retry tới Agent cũ sẽ hết hạn".
+    /// </summary>
+    public int Attempt { get; set; }
+
     public string ClientId { get; set; } = string.Empty;
     public string Hostname { get; set; } = string.Empty;
     public string CommandType { get; set; } = string.Empty; // "LOCK" | "UNLOCK" | "ALERT_READ" | "SHUTDOWN" | "CANCEL_SHUTDOWN"
     public bool Success { get; set; } = true;
     public string Detail { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Ảnh chụp trạng thái khóa của Agent tại thời điểm tạo ACK (chỉ có nghĩa với LOCK/UNLOCK).
+    /// Null khi Agent cũ hoặc lệnh không liên quan tới khóa. Server chưa áp trường này vào registry
+    /// (đó là T7); hiện chỉ mang trên wire để không phải đổi hợp đồng lần nữa.
+    /// </summary>
+    public bool? CurrentLocked { get; set; }
+
     public long TimestampUnixMs { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 }
 

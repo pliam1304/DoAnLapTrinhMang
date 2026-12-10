@@ -1014,6 +1014,134 @@ public sealed class PendingAckLedgerTests
         finally { await StopServerAsync(server); }
     }
 
+    // ---------------------------------------------------------------------------------------------------
+    // P2d2/T2 — cổng attempt. Entry của ledger là một lần gửi cụ thể; ACK phải khớp đúng lần gửi đó.
+    // ---------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Ack_AttemptMismatch_IsRejectedBeforeSideEffectsAndDoesNotConsumeType()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var (server, port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("attempt-gate");
+            await WaitUntilAsync(() => registry.GetById("attempt-gate")?.IsTcpConnected == true, "handshake");
+            Assert.Equal(1, await server.SendLockInputCommandAsync("attempt-gate", true, "khoa", "tester"));
+            string id = await peer.ReadCommandIdAsync(PacketType.CmdLockInput, WaitTimeout);
+
+            // ACK "của lần gửi khác" (attempt 1) không thuộc entry attempt 0 đang sống.
+            await peer.SendAckAsync(id, "LOCK", "attempt-gate", attempt: 1, detail: "sai-attempt");
+            await BarrierAsync(peer, registry, "attempt-gate");
+
+            Assert.False(registry.GetById("attempt-gate")!.IsLocked);
+            Assert.NotEqual("sai-attempt", registry.GetById("attempt-gate")!.LastAckDetail);
+            Assert.Equal(1, server.LedgerForTest.Count);
+            Assert.Contains(telemetry.GetRecentLogs(80), log => log.Message.Contains("ACK thuộc lần gửi khác"));
+            Assert.Empty(server.GetRecentCommandResults().Where(r => r.CommandId == id));
+
+            // ACK đúng attempt vẫn phải qua: ACK sai attempt không được chiếm mất loại LOCK.
+            await peer.SendAckAsync(id, "LOCK", "attempt-gate", attempt: 0, detail: "dung-attempt");
+            await WaitUntilAsync(() => registry.GetById("attempt-gate")!.IsLocked, "ACK đúng attempt bị chặn");
+            await WaitUntilAsync(() => server.LedgerForTest.Count == 0, "entry chưa được gỡ");
+
+            PendingCommandResult result = Assert.Single(server.GetRecentCommandResults().Where(r => r.CommandId == id));
+            Assert.Equal(PendingCommandResultKind.Acknowledged, result.Kind);
+            Assert.Equal(0, result.Attempt);
+            Assert.Equal("dung-attempt", result.Detail);
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    [Fact]
+    public async Task Ack_StaleAttempt_AfterRetryRegistered_IsWrongAttemptAndCurrentAttemptWins()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var (server, port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("attempt-retry");
+            await WaitUntilAsync(() => registry.GetById("attempt-retry")?.IsTcpConnected == true, "handshake");
+
+            // Không có endpoint retry ở gói này, nên entry attempt 1 được đăng ký qua đúng ledger với
+            // phiên thật — cùng đường mà T3/T5 sẽ dùng, không dựng lại logic của ledger.
+            ClientSession session = server.SessionForTest("attempt-retry")!;
+            var retrySpec = new PendingCommandSpec(
+                "cmd-retry",
+                new[] { "LOCK" },
+                TimeSpan.FromMinutes(1),
+                attempt: 1);
+            Assert.True(server.LedgerForTest.TryRegister(session, retrySpec));
+
+            var stale = new AckResponsePayload
+            {
+                CommandId = "cmd-retry",
+                ClientId = "attempt-retry",
+                CommandType = "LOCK",
+                Success = true,
+                Attempt = 0,
+                Detail = "ack-cu"
+            };
+            Assert.Equal(PendingAckOutcome.WrongAttempt, server.LedgerForTest.TryAccept(session, stale));
+            Assert.Equal(1, server.LedgerForTest.Count);
+            Assert.Empty(server.GetRecentCommandResults().Where(r => r.CommandId == "cmd-retry"));
+
+            var current = new AckResponsePayload
+            {
+                CommandId = "cmd-retry",
+                ClientId = "attempt-retry",
+                CommandType = "LOCK",
+                Success = true,
+                Attempt = 1,
+                Detail = "ack-moi"
+            };
+            Assert.Equal(PendingAckOutcome.Accepted, server.LedgerForTest.TryAccept(session, current));
+
+            PendingCommandResult result = Assert.Single(
+                server.GetRecentCommandResults().Where(r => r.CommandId == "cmd-retry"));
+            Assert.Equal(1, result.Attempt);
+            Assert.Equal(PendingCommandResultKind.Acknowledged, result.Kind);
+            Assert.Equal("ack-moi", result.Detail);
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    [Fact]
+    public async Task Retry_RegistersOnlyAfterLiveAttemptEnds_AndNeverTwoAttemptsAtOnce()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var (server, port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("attempt-live");
+            await WaitUntilAsync(() => registry.GetById("attempt-live")?.IsTcpConnected == true, "handshake");
+
+            Assert.Equal(1, await server.SendLockInputCommandAsync("attempt-live", true, "khoa", "tester"));
+            string id = await peer.ReadCommandIdAsync(PacketType.CmdLockInput, WaitTimeout);
+            ClientSession session = server.SessionForTest("attempt-live")!;
+
+            var retrySpec = new PendingCommandSpec(id, new[] { "LOCK" }, TimeSpan.FromMinutes(1), attempt: 1);
+
+            // Entry attempt 0 còn sống: không được đăng ký attempt 1 (hai attempt cùng sống = hai nghĩa cho một khóa).
+            Assert.False(server.LedgerForTest.TryRegister(session, retrySpec));
+            Assert.Equal(1, server.LedgerForTest.Count);
+
+            await peer.SendAckAsync(id, "LOCK", "attempt-live", attempt: 0, detail: "xong");
+            await WaitUntilAsync(() => server.LedgerForTest.Count == 0, "entry cũ chưa kết thúc");
+
+            // Sau khi entry cũ kết thúc thì attempt kế tiếp đăng ký được, vẫn chỉ một entry.
+            Assert.True(server.LedgerForTest.TryRegister(session, retrySpec));
+            Assert.Equal(1, server.LedgerForTest.Count);
+        }
+        finally { await StopServerAsync(server); }
+    }
+
     /// <summary>
     /// Barrier: gửi một ScreenFrame thật rồi chờ server xử lý xong, để mọi ACK gửi trước đó
     /// (cùng stream TCP) chắc chắn đã đi qua nhánh xử lý. Không dùng PONG bịa vì PONG phải khớp

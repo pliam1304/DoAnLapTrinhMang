@@ -226,11 +226,13 @@ internal sealed class Peer : IAsyncDisposable
         string clientId,
         bool success = true,
         string detail = "ack",
-        string hostname = "TEST-PC")
+        string hostname = "TEST-PC",
+        int attempt = 0)
     {
         return SendJsonAsync(PacketType.Ack, new AckResponsePayload
         {
             CommandId = commandId,
+            Attempt = attempt,
             ClientId = clientId,
             Hostname = hostname,
             CommandType = commandType,

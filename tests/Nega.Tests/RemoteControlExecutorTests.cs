@@ -685,6 +685,114 @@ public sealed class RemoteControlExecutorTests
         Assert.Null(executor.ShutdownRemainingSeconds);
     }
 
+    /// <summary>
+    /// P2d2/T1: ACK phải echo đúng attempt của lệnh (Server đối chiếu theo số lần gửi) và LOCK/UNLOCK
+    /// phải mang ảnh chụp trạng thái khóa tại thời điểm ACK. Đi qua executor thật, không dựng ACK tay.
+    /// </summary>
+    [Fact]
+    public async Task Lock_AckEchoesAttemptAndCurrentLockSnapshot()
+    {
+        var acks = new List<AckResponsePayload>();
+        var executor = CreateExecutor(ack =>
+        {
+            acks.Add(ack);
+            return Task.CompletedTask;
+        });
+
+        await executor.ExecuteLockCommandAsync(new LockInputPayload
+        {
+            CommandId = "lock-attempt",
+            Locked = true,
+            Attempt = 3
+        });
+        Assert.Equal(3, acks[^1].Attempt);
+        Assert.Equal("LOCK", acks[^1].CommandType);
+        Assert.True(acks[^1].CurrentLocked);
+
+        await executor.ExecuteLockCommandAsync(new LockInputPayload
+        {
+            CommandId = "unlock-attempt",
+            Locked = false,
+            Attempt = 4
+        });
+        Assert.Equal(4, acks[^1].Attempt);
+        Assert.Equal("UNLOCK", acks[^1].CommandType);
+        Assert.False(acks[^1].CurrentLocked);
+    }
+
+    [Fact]
+    public async Task ShutdownAndCancel_AckEchoesAttempt()
+    {
+        var clock = new FakeClock();
+        var delay = new ManualDelay();
+        var acks = new List<AckResponsePayload>();
+        var executor = CreateExecutor(
+            ack =>
+            {
+                acks.Add(ack);
+                return Task.CompletedTask;
+            },
+            clock,
+            delay: delay.DelayAsync);
+
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = "sd-attempt",
+            Action = "shutdown",
+            DelaySeconds = 30,
+            DryRun = true,
+            Attempt = 5
+        });
+        await delay.FirstStarted.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(5, acks[^1].Attempt);
+        Assert.Equal("SHUTDOWN", acks[^1].CommandType);
+        Assert.Null(acks[^1].CurrentLocked);
+
+        await executor.ExecuteShutdownCommandAsync(new ShutdownCommandPayload
+        {
+            CommandId = "sd-cancel-attempt",
+            Action = "cancel",
+            DryRun = true,
+            Attempt = 6
+        });
+        Assert.Equal(6, acks[^1].Attempt);
+        Assert.Equal("CANCEL_SHUTDOWN", acks[^1].CommandType);
+    }
+
+    [Fact]
+    public async Task Alert_AckEchoesAttempt()
+    {
+        var delay = new ManualDelay();
+        var read = new TaskCompletionSource<AckResponsePayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executor = CreateExecutor(
+            ack =>
+            {
+                if (ack.CommandType == "ALERT_READ")
+                {
+                    read.TrySetResult(ack);
+                }
+
+                return Task.CompletedTask;
+            },
+            delay: delay.DelayAsync);
+
+        executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
+        {
+            AlertId = "al-attempt",
+            Title = "T",
+            Message = "M",
+            RequireAck = true,
+            Attempt = 7
+        });
+
+        await delay.FirstStarted.WaitAsync(TimeSpan.FromSeconds(5));
+        delay.Release(0);
+
+        AckResponsePayload ack = await read.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(7, ack.Attempt);
+        Assert.Null(ack.CurrentLocked);
+    }
+
     private static RemoteControlExecutor CreateExecutor(
         Func<AckResponsePayload, Task> ack,
         FakeClock? clock = null,

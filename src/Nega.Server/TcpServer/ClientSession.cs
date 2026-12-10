@@ -368,13 +368,14 @@ public sealed class ClientSession : IAsyncDisposable
                         string reason = outcome switch
                         {
                             PendingAckOutcome.WrongSession => "lệnh thuộc phiên khác",
+                            PendingAckOutcome.WrongAttempt => "ACK thuộc lần gửi khác",
                             PendingAckOutcome.WrongType => "loại ACK không thuộc lệnh",
                             PendingAckOutcome.Duplicate => "ACK lặp cho cùng lệnh",
                             _ => "không có lệnh nào đang chờ tương ứng"
                         };
                         _telemetry.AddLog(
                             "TCP",
-                            $"Từ chối ACK từ {ClientId}: {reason} (CommandId '{ack.CommandId}', loại '{ack.CommandType}')");
+                            $"Từ chối ACK từ {ClientId}: {reason} (CommandId '{ack.CommandId}', loại '{ack.CommandType}', attempt {ack.Attempt})");
                         break;
                     }
 

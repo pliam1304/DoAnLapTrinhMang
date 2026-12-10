@@ -76,6 +76,24 @@ public static class ServerApiEndpoints
     private static bool IsHost(ActiveSessionInfo? session) =>
         session is not null && session.Role == "Host";
 
+    /// <summary>
+    /// Hình dạng JSON của một kết quả lệnh trong /api/overview. Tách khỏi lambda để test kiểm được hợp
+    /// đồng field (đặc biệt <c>attempt</c>) mà không phải dựng HTTP host trong bộ test.
+    /// Lịch sử có thể có nhiều bản ghi cùng CommandId (các lần gửi khác nhau), nên nơi tiêu thụ phải
+    /// đối chiếu theo cặp (CommandId, attempt), không theo CommandId đơn lẻ.
+    /// </summary>
+    internal static object ToCommandResultDto(PendingCommandResult r) => new
+    {
+        r.CommandId,
+        r.ClientId,
+        kind = r.Kind.ToString(),
+        r.CommandType,
+        r.Detail,
+        observedAckTypes = r.ObservedAckTypes,
+        r.CompletedAtUtc,
+        r.Attempt
+    };
+
     public static void MapNegaApi(this WebApplication app)
     {
         // 0. Kiểm tra trạng thái đăng nhập & vai trò hiện tại
@@ -251,16 +269,7 @@ public static class ServerApiEndpoints
                     hasFrame = w.LatestJpegFrame is { Length: > 0 }
                 }),
                 alerts = telemetry.GetAlertSummaries(),
-                commandResults = tcpServer.GetRecentCommandResults(20).Select(r => new
-                {
-                    r.CommandId,
-                    r.ClientId,
-                    kind = r.Kind.ToString(),
-                    r.CommandType,
-                    r.Detail,
-                    observedAckTypes = r.ObservedAckTypes,
-                    r.CompletedAtUtc
-                }),
+                commandResults = tcpServer.GetRecentCommandResults(20).Select(ToCommandResultDto),
                 logs = telemetry.GetRecentLogs(30)
             });
         });

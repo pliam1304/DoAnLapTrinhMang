@@ -17,6 +17,12 @@ public enum PendingAckOutcome
     /// <summary>Có lệnh nhưng nó được phát tới một phiên khác — ví dụ phiên đã bị thay thế cùng ClientId.</summary>
     WrongSession,
 
+    /// <summary>
+    /// ACK thuộc một lần gửi khác của cùng lệnh (attempt lệch, cũ hơn hoặc cao hơn). Đây là cổng chặn
+    /// ACK đến muộn của attempt trước khi entry đã được đăng ký lại cho attempt mới.
+    /// </summary>
+    WrongAttempt,
+
     /// <summary>Loại ACK không thuộc lệnh này (LOCK gửi đi nhưng ACK về UNLOCK, …).</summary>
     WrongType,
 
@@ -59,13 +65,15 @@ public sealed class PendingCommandResult
         string? commandType,
         string? detail,
         IReadOnlyList<string> observedAckTypes,
-        DateTimeOffset completedAtUtc)
+        DateTimeOffset completedAtUtc,
+        int attempt = 0)
     {
         CommandId = commandId;
         ClientId = clientId;
         Kind = kind;
         CommandType = commandType;
         Detail = detail;
+        Attempt = attempt;
         ObservedAckTypes = observedAckTypes is { Count: > 0 }
             ? Array.AsReadOnly(observedAckTypes.ToArray())
             : Array.Empty<string>();
@@ -74,6 +82,12 @@ public sealed class PendingCommandResult
 
     /// <summary>ID opaque lấy nguyên từ payload trên wire.</summary>
     public string CommandId { get; }
+
+    /// <summary>
+    /// Lần gửi đã tạo ra kết quả này. Hai bản ghi có thể cùng <see cref="CommandId"/> nếu lệnh được
+    /// gửi lại, nên lịch sử không được coi CommandId là duy nhất.
+    /// </summary>
+    public int Attempt { get; }
 
     public string ClientId { get; }
 
@@ -101,11 +115,17 @@ public sealed class PendingCommandSpec
         string commandId,
         IReadOnlyList<string> expectedAckTypes,
         TimeSpan ttl,
-        string? isTerminal = null)
+        string? isTerminal = null,
+        int attempt = 0)
     {
         if (string.IsNullOrWhiteSpace(commandId))
         {
             throw new ArgumentException("ID lệnh không được rỗng.", nameof(commandId));
+        }
+
+        if (attempt < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(attempt), attempt, "Attempt không được âm.");
         }
 
         if (expectedAckTypes is null || expectedAckTypes.Count == 0)
@@ -127,10 +147,17 @@ public sealed class PendingCommandSpec
         ExpectedAckTypes = expectedAckTypes;
         Ttl = ttl;
         IsTerminal = isTerminal;
+        Attempt = attempt;
     }
 
     /// <summary>ID opaque lấy nguyên từ payload trên wire — không đổi casing.</summary>
     public string CommandId { get; }
+
+    /// <summary>
+    /// Lần gửi mà entry này đang chờ ACK. ACK có attempt khác bị từ chối trước khi được ghi nhận loại,
+    /// nên ACK của lần gửi trước không thể "tiêu thụ" loại ACK hợp lệ của lần gửi hiện tại.
+    /// </summary>
+    public int Attempt { get; }
 
     /// <summary>Các loại ACK được coi là thuộc lệnh này (ví dụ SHUTDOWN và SHUTDOWN_COMPLETED).</summary>
     public IReadOnlyList<string> ExpectedAckTypes { get; }
@@ -154,6 +181,8 @@ public sealed class PendingCommandSpec
 /// * ClientId so không phân biệt hoa/thường (khớp quy tắc dictionary của server); CommandId so
 ///   phân biệt hoa/thường vì nó là opaque.
 /// * Mỗi loại ACK mong đợi chỉ được chấp nhận một lần cho mỗi lệnh; đủ bộ loại thì entry bị gỡ.
+/// * ACK chỉ khớp khi cùng attempt với entry; khóa sống vẫn là (ClientId, CommandId) nên không có
+///   hai attempt cùng tồn tại cho một lệnh.
 /// * Sổ chỉ giữ tham chiếu phiên, không giữ trạng thái nghiệp vụ.
 /// * Deadline dùng đồng hồ đơn điệu khi chạy production; kết quả cuối được ghi đúng một lần và
 ///   lịch sử kết quả có trần dung lượng.
@@ -352,6 +381,13 @@ public sealed class PendingCommandLedger
             {
                 // Phiên thay thế cùng ClientId không được thừa hưởng lệnh của phiên cũ.
                 outcome = PendingAckOutcome.WrongSession;
+            }
+            else if (ack.Attempt != entry.Spec.Attempt)
+            {
+                // ACK của lần gửi khác không thuộc entry này. Phải chặn **trước** khi ghi nhận loại ACK:
+                // nếu không, ACK cũ sẽ chiếm mất loại hợp lệ và ACK thật của attempt đang sống bị coi là
+                // Duplicate — tức là mất xác nhận đúng vì một gói lạc.
+                outcome = PendingAckOutcome.WrongAttempt;
             }
             else if (!entry.Expected.Contains(ack.CommandType))
             {
@@ -615,7 +651,8 @@ public sealed class PendingCommandLedger
             commandType,
             detail,
             observed,
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow,
+            entry.Spec.Attempt);
 
         long completedAt = _clock();
         _results.Enqueue((result, completedAt));
