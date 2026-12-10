@@ -535,9 +535,10 @@ Targeted **1/1 pass**. Trạng thái **CHỜ REVIEW**; T5 endpoint chưa mở.
 ## SUB-05R / P2d2 F2-01 — lifecycle reservation (10/12/2026)
 
 Review độc lập `1438e71` tái hiện close giữa precheck và `TryRegister`; đã sửa bằng lifecycle lease
-synchronous trên `ClientSession`. `Close` flip closed non-blocking, coordinator recheck ngay tại điểm
-linearization trước registration; close trong policy recheck không tiêu attempt. Close sau điểm đó để
-reservation thắng và cleanup `SessionLost` của phiên sở hữu pending; không giữ lock qua await/socket.
+synchronous trên `ClientSession` và check sát insert. Seam chặn sau check đầu, chờ `Close` +
+`RemoveForSession` hoàn tất rồi resume; coordinator từ chối trước registration, không tạo orphan/tiêu
+attempt. Close sau check sát insert để reservation thắng và cleanup `SessionLost` của phiên sở hữu
+pending; không giữ lock qua await/socket.
 Regression **1/1 pass**, full suite **212/212 pass, 35 s**, `git diff --check` sạch. **CHỜ REVIEW**;
 T5 endpoint chưa mở.
 
