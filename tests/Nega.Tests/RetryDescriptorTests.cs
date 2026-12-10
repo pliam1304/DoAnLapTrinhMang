@@ -16,6 +16,95 @@ namespace Nega.Tests;
 public sealed class RetryDescriptorTests
 {
     [Fact]
+    public void RetryPolicy_DecidesMissingKindAndCapacityWithoutMutation()
+    {
+        RetryDecision missing = RetryDecisionPolicy.Decide(
+            null, false, false, "LOCK", null, TimeSpan.Zero, TimeSpan.FromMinutes(10));
+
+        Assert.Equal(RetryDecisionOutcome.MissingDescriptor, missing.Outcome);
+        Assert.Equal(RetryCapacityState.Available, missing.Capacity);
+    }
+
+    [Fact]
+    public async Task RetryPolicy_AllowedCoalescedAndHorizonUseOriginalAttempt()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var (server, port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("t4-policy");
+            await WaitUntilAsync(() => registry.GetById("t4-policy")?.IsTcpConnected == true, "handshake");
+            Assert.Equal(1, await server.SendLockInputCommandAsync("t4-policy", true, "t4"));
+            LockInputPayload sent = (await peer.ReadUntilTypeAsync(PacketType.CmdLockInput, WaitTimeout))!
+                .DeserializeJson<LockInputPayload>()!;
+            RetryDescriptor descriptor = server.RetryDescriptorsForTest.TryGet("t4-policy", sent.CommandId)!;
+
+            RetryDecision allowed = RetryDecisionPolicy.Decide(
+                descriptor, false, false, "LOCK", descriptor.Fingerprint,
+                TimeSpan.FromMinutes(9), TimeSpan.FromMinutes(10));
+            RetryDecision coalesced = RetryDecisionPolicy.Decide(
+                descriptor, true, false, "LOCK", descriptor.Fingerprint,
+                TimeSpan.Zero, TimeSpan.FromMinutes(10));
+            RetryDecision horizon = RetryDecisionPolicy.Decide(
+                descriptor, false, false, "LOCK", descriptor.Fingerprint,
+                TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(10));
+            RetryDecision deniedAttempts = RetryDecisionPolicy.Decide(
+                descriptor, false, true, "LOCK", descriptor.Fingerprint,
+                TimeSpan.Zero, TimeSpan.FromMinutes(10), maxAttempts: 1);
+
+            Assert.Equal(RetryDecisionOutcome.Allowed, allowed.Outcome);
+            Assert.Equal(RetryDecisionOutcome.CoalescedPending, coalesced.Outcome);
+            Assert.Equal(RetryCapacityState.PendingExists, coalesced.Capacity);
+            Assert.Equal(RetryDecisionOutcome.DeniedHorizon, horizon.Outcome);
+            Assert.Equal(RetryDecisionOutcome.DeniedAttempts, deniedAttempts.Outcome);
+            Assert.Equal(RetryCapacityState.Full, deniedAttempts.Capacity);
+            Assert.Equal(0, descriptor.Attempt);
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    [Fact]
+    public async Task RetryPolicy_CachesFinalAndDeniesKindAndAttempts()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var (server, port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("t4-final");
+            await WaitUntilAsync(() => registry.GetById("t4-final")?.IsTcpConnected == true, "handshake");
+            Assert.Equal(1, await server.SendLockInputCommandAsync("t4-final", true, "t4"));
+            LockInputPayload sent = (await peer.ReadUntilTypeAsync(PacketType.CmdLockInput, WaitTimeout))!
+                .DeserializeJson<LockInputPayload>()!;
+            RetryDescriptor descriptor = server.RetryDescriptorsForTest.TryGet("t4-final", sent.CommandId)!;
+            var final = new PendingCommandResult(
+                sent.CommandId, descriptor.ClientId, PendingCommandResultKind.Acknowledged,
+                "LOCK", "ok", Array.Empty<string>(), DateTimeOffset.UtcNow)
+            { Registration = descriptor.Registration };
+            Assert.True(server.RetryDescriptorsForTest.TryAttachResult(final));
+
+            RetryDecision cached = RetryDecisionPolicy.Decide(
+                descriptor, false, false, "LOCK", descriptor.Fingerprint,
+                TimeSpan.Zero, TimeSpan.FromMinutes(10));
+            RetryDecision deniedKind = RetryDecisionPolicy.Decide(
+                descriptor, false, false, "SHUTDOWN", descriptor.Fingerprint,
+                TimeSpan.Zero, TimeSpan.FromMinutes(10));
+            RetryDecision deniedPayload = RetryDecisionPolicy.Decide(
+                descriptor, false, false, "LOCK", "different-fingerprint",
+                TimeSpan.Zero, TimeSpan.FromMinutes(10));
+
+            Assert.Equal(RetryDecisionOutcome.CachedFinal, cached.Outcome);
+            Assert.Same(final, cached.CachedResult);
+            Assert.Equal(RetryDecisionOutcome.DeniedKind, deniedKind.Outcome);
+            Assert.Equal(RetryDecisionOutcome.DeniedKind, deniedPayload.Outcome);
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    [Fact]
     public async Task LockSend_StoresDescriptorWithWirePayloadTargetAndActor()
     {
         var registry = new WorkstationRegistry();
