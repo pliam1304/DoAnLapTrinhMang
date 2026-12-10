@@ -456,3 +456,10 @@ targeted **19/19 pass**, full suite **201/201 pass, 34 s**. **CHỜ REVIEW**. T5
 `RemoteControlExecutor` đã cập nhật reply attempt đơn điệu, duplicate LOCK/UNLOCK trả snapshot fail-safe hiện
 tại, duplicate ALERT không tạo task/popup thứ hai, rejection LOCK mang `CurrentLocked`, attempt âm bị chặn.
 Targeted **28/28 pass**, watchdog/lifecycle **40/40 pass**, full suite **205/205 pass, 35 s**. **CHỜ REVIEW**. T5 endpoint và T7 registry chưa mở.
+
+## SUB-03 / P2d2 T7 — registry/telemetry theo snapshot ACK (10/12/2026)
+
+`WorkstationRegistry` áp `CurrentLocked` từ ACK LOCK/UNLOCK kể cả `Success=false`; ACK legacy null chỉ
+fallback khi success. Ledger gate giữ side effect ngoài ACK đúng client/session/command/type/attempt; UDP
+ordering không được tuyên bố realtime/global vì chưa có epoch. Targeted **34/34 pass**; full suite **207/207 pass, 35 s**.
+**CHỜ REVIEW**. T5/T8 chưa mở.

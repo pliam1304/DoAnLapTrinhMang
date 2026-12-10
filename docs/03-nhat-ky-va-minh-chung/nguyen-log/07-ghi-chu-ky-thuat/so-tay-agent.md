@@ -557,3 +557,10 @@ fail-safe authoritative; duplicate ALERT không tạo task/popup thứ hai; runn
 `ReplyAttempt`, ACK hoàn tất dùng attempt mới nhất; attempt âm bị chặn trước tác động; rejection LOCK mang
 `CurrentLocked`. Targeted **28/28 pass**, Agent watchdog/lifecycle **40/40 pass**, full suite **205/205 pass,
 35 s**. Review còn chờ; T5/T7 chưa mở.
+
+### SUB-03 / P2d2 T7 — registry/telemetry theo snapshot ACK (10/12/2026)
+
+Codex subagent **GPT-5.6 Luna** cập nhật registry: `CurrentLocked` là snapshot authoritative cho LOCK/UNLOCK
+kể cả failure; Agent cũ null chỉ fallback khi success. ACK sai gate không chạm registry/telemetry; UDP/TCP
+ordering không được tuyên bố hội tụ vì chưa có epoch/sequence. Targeted **34/34 pass**; full suite **207/207 pass,
+35 s**; review còn chờ. T5 chỉ sau review T4+T6+T7.

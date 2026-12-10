@@ -7,7 +7,7 @@ title: Hợp đồng ACK replay và retry (P2d2)
 
 Ngày: 10/12/2026. Mốc đối chiếu: `f6f1c95` (OC-07/P2d1 đã được nghiệm thu loopback).
 
-**Trạng thái: thiết kế CHỜ REVIEW (chưa được review toàn bộ). T1–T2 đã nghiệm thu loopback (Codex, `8caf06a`/`f85a7d1`, 182/182). T3 đã triển khai ở WB-10R, chờ review lại; T4 đã triển khai policy thuần ở SUB-01; T6 đã triển khai Agent duplicate/snapshot ở SUB-02; T4/T6 CHỜ REVIEW; T5/T7/T8 chưa làm.** P2d2 **không** được đánh dấu hoàn tất và **chưa** nghiệm thu retry end-to-end. Xem §11–§12 cho phần đã làm, các bất nhất đã hiệu chỉnh và giới hạn.
+**Trạng thái: thiết kế CHỜ REVIEW (chưa được review toàn bộ). T1–T2 đã nghiệm thu loopback (Codex, `8caf06a`/`f85a7d1`, 182/182). T3 đã triển khai ở WB-10R, chờ review lại; T4 đã triển khai policy thuần ở SUB-01; T6 đã triển khai Agent duplicate/snapshot ở SUB-02; T7 đã triển khai registry snapshot ở SUB-03; T4/T6/T7 CHỜ REVIEW; T5/T8 chưa làm.** P2d2 **không** được đánh dấu hoàn tất và **chưa** nghiệm thu retry end-to-end. Xem §11–§12 cho phần đã làm, các bất nhất đã hiệu chỉnh và giới hạn.
 
 ## 0. Kết luận điều hành
 
