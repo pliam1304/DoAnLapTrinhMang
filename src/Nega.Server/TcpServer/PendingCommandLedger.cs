@@ -167,6 +167,12 @@ public sealed class PendingCommandLedger
     public const int DefaultResultCapacity = 128;
 
     /// <summary>
+    /// Tuổi tối đa của một bản ghi kết quả. 1 giờ là lựa chọn thiết kế để lịch sử không chỉ hữu hạn
+    /// theo số lượng mà còn theo thời gian; chưa đo nhu cầu vận hành thật.
+    /// </summary>
+    public static readonly TimeSpan DefaultResultRetention = TimeSpan.FromHours(1);
+
+    /// <summary>
     /// Cửa sổ chờ ACK mặc định sau khi lệnh đã tới Agent. Đây không phải tổng hạn của lệnh tắt máy:
     /// caller cộng thêm thời gian countdown (tối đa 300 s) trước khi tạo <see cref="PendingCommandSpec"/>.
     /// Lựa chọn thiết kế, không phải số đo độ trễ LAN.
@@ -175,11 +181,12 @@ public sealed class PendingCommandLedger
 
     private readonly object _gate = new();
     private readonly Dictionary<Key, Entry> _entries = new();
-    private readonly Queue<PendingCommandResult> _results = new();
+    private readonly Queue<(PendingCommandResult Result, long CompletedAt)> _results = new();
     private readonly Func<long> _clock;
     private readonly Func<TimeSpan, long> _durationToClockUnits;
     private readonly bool _monotonic;
     private readonly int _resultCapacity;
+    private readonly long _resultRetentionUnits;
 
     /// <param name="now">
     /// Seam test: nguồn giờ cho deadline. Null dùng <see cref="Stopwatch.GetTimestamp"/> đơn điệu;
@@ -188,7 +195,8 @@ public sealed class PendingCommandLedger
     public PendingCommandLedger(
         int capacity = DefaultCapacity,
         Func<DateTimeOffset>? now = null,
-        int resultCapacity = DefaultResultCapacity)
+        int resultCapacity = DefaultResultCapacity,
+        TimeSpan? resultRetention = null)
     {
         if (capacity < 1)
         {
@@ -198,6 +206,12 @@ public sealed class PendingCommandLedger
         if (resultCapacity < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(resultCapacity), resultCapacity, "Trần lịch sử kết quả phải lớn hơn 0.");
+        }
+
+        TimeSpan retention = resultRetention ?? DefaultResultRetention;
+        if (retention <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(resultRetention), retention, "Tuổi lịch sử kết quả phải lớn hơn 0.");
         }
 
         Capacity = capacity;
@@ -215,6 +229,8 @@ public sealed class PendingCommandLedger
             _durationToClockUnits = ttl => Math.Max(1L, ttl.Ticks);
             _monotonic = false;
         }
+
+        _resultRetentionUnits = _durationToClockUnits(retention);
     }
 
     public int Capacity { get; }
@@ -231,13 +247,16 @@ public sealed class PendingCommandLedger
         }
     }
 
-    /// <summary>Số bản ghi kết quả đang giữ, luôn ≤ <see cref="ResultCapacity"/>.</summary>
+    /// <summary>
+    /// Số bản ghi kết quả đang giữ sau khi bỏ bản ghi quá tuổi; luôn ≤ <see cref="ResultCapacity"/>.
+    /// </summary>
     public int ResultCount
     {
         get
         {
             lock (_gate)
             {
+                PruneResultsLocked(_clock());
                 return _results.Count;
             }
         }
@@ -505,17 +524,19 @@ public sealed class PendingCommandLedger
 
         lock (_gate)
         {
+            PruneResultsLocked(_clock());
+
             if (_results.Count == 0)
             {
                 return Array.Empty<PendingCommandResult>();
             }
 
-            PendingCommandResult[] snapshot = _results.ToArray();
+            (PendingCommandResult Result, long CompletedAt)[] snapshot = _results.ToArray();
             int take = Math.Min(maxCount, snapshot.Length);
             var recent = new List<PendingCommandResult>(take);
             for (int i = snapshot.Length - 1; i >= 0 && recent.Count < take; i--)
             {
-                recent.Add(snapshot[i]);
+                recent.Add(snapshot[i].Result);
             }
 
             return recent;
@@ -596,13 +617,24 @@ public sealed class PendingCommandLedger
             observed,
             DateTimeOffset.UtcNow);
 
-        _results.Enqueue(result);
-        while (_results.Count > _resultCapacity)
+        long completedAt = _clock();
+        _results.Enqueue((result, completedAt));
+        PruneResultsLocked(completedAt);
+
+        return result;
+    }
+
+    /// <summary>
+    /// Bỏ bản ghi quá tuổi hoặc vượt trần dung lượng, cũ nhất trước. Chạy dưới lock của sổ; chỉ
+    /// thao tác trên queue, không gọi ra ngoài.
+    /// </summary>
+    private void PruneResultsLocked(long now)
+    {
+        while (_results.Count > _resultCapacity ||
+               (_results.Count > 0 && now - _results.Peek().CompletedAt >= _resultRetentionUnits))
         {
             _results.Dequeue();
         }
-
-        return result;
     }
 
     /// <summary>Khoá sổ: ClientId không phân biệt hoa/thường, CommandId phân biệt (opaque).</summary>

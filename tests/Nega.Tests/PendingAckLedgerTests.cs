@@ -974,6 +974,46 @@ public sealed class PendingAckLedgerTests
         finally { await StopServerAsync(server); }
     }
 
+    [Fact]
+    public async Task ResultHistory_ExpiresByAge()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var clock = new ManualClock(new DateTimeOffset(2026, 12, 10, 0, 0, 0, TimeSpan.Zero));
+        var (server, port) = await StartServerAsync(
+            registry,
+            telemetry,
+            pendingTtl: TimeSpan.FromMilliseconds(120),
+            ledgerClock: () => clock.Now,
+            resultRetention: TimeSpan.FromSeconds(10));
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("aged-01");
+            await WaitUntilAsync(
+                () => registry.GetById("aged-01")?.IsTcpConnected == true,
+                "phiên chưa đăng ký");
+
+            Assert.Equal(1, await server.SendLockInputCommandAsync("aged-01", true));
+            string commandId = await peer.ReadCommandIdAsync(PacketType.CmdLockInput, WaitTimeout);
+
+            // Đẩy đồng hồ quá TTL: vòng quét thật sẽ gọi ExpireDue ở tick kế tiếp.
+            clock.Advance(TimeSpan.FromMilliseconds(200));
+            await WaitUntilAsync(
+                () => server.GetRecentCommandResults().Any(
+                    r => r.CommandId == commandId && r.Kind == PendingCommandResultKind.Expired),
+                "lệnh chưa hết hạn");
+
+            Assert.Single(server.GetRecentCommandResults());
+            clock.Advance(TimeSpan.FromSeconds(11));
+
+            // Tuổi vượt ngưỡng: cả ảnh chụp API và bộ đếm nội bộ đều không còn bản ghi cũ.
+            Assert.Empty(server.GetRecentCommandResults(10));
+            Assert.Equal(0, server.LedgerForTest.ResultCount);
+        }
+        finally { await StopServerAsync(server); }
+    }
+
     /// <summary>
     /// Barrier: gửi một ScreenFrame thật rồi chờ server xử lý xong, để mọi ACK gửi trước đó
     /// (cùng stream TCP) chắc chắn đã đi qua nhánh xử lý. Không dùng PONG bịa vì PONG phải khớp

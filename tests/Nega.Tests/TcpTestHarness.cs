@@ -27,6 +27,7 @@ internal static class TcpTestHarness
         int dispatchConcurrency = ProtocolConstants.MaxDispatchConcurrency,
         int pendingCapacity = PendingCommandLedger.DefaultCapacity,
         int resultCapacity = PendingCommandLedger.DefaultResultCapacity,
+        TimeSpan? resultRetention = null,
         TimeSpan? pendingTtl = null,
         Func<DateTimeOffset>? ledgerClock = null,
         int pingIntervalMs = 60_000,
@@ -36,7 +37,7 @@ internal static class TcpTestHarness
         // Cổng 0: server giữ cổng OS cấp suốt thời gian test, không có khoảng trống như probe-rồi-đóng.
         // pendingTtl chỉ dùng ở test cần hạn ngắn; sản phẩm dùng DefaultTtl khi không truyền.
         // ledgerClock cho phép đẩy đồng hồ của sổ lệnh mà không chờ countdown thật.
-        // resultCapacity cho phép kiểm lịch sử kết quả có trần hữu hạn.
+        // resultCapacity cho phép kiểm lịch sử kết quả có trần hữu hạn; resultRetention kiểm tuổi.
         // Heartbeat mặc định rất dài ở các test không thuộc OC-03 để PING không chen vào fixture
         // WriteOverride; TcpHeartbeatTests truyền interval/timeout ngắn tường minh.
         var server = new TcpControlServer(
@@ -48,7 +49,7 @@ internal static class TcpTestHarness
             handshakeTimeoutMs,
             sendTimeoutMs,
             dispatchConcurrency,
-            new PendingCommandLedger(pendingCapacity, ledgerClock, resultCapacity),
+            new PendingCommandLedger(pendingCapacity, ledgerClock, resultCapacity, resultRetention),
             pendingTtl,
             pingIntervalMs,
             pongTimeoutMs);
