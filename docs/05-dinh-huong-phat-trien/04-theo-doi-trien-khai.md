@@ -16,7 +16,7 @@ Codex chấp nhận OC-05R4/P2c3 tại `f8299bd` (code `5bbc63e`), full suite đ
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
 | P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b hoàn thành sau review độc lập 53/53 pass (`84d7ec6`). P1c hoàn thành sau review độc lập tại `3344735` (67/67 pass, loopback macOS) |
-| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1/P2c2 hoàn thành; Codex 133/133 tại `d24f86e`. OC-05 → OC-05R → OC-05R2 → OC-05R3 → OC-05R4 → OC-06 → OC-06R: **164/164 pass** (gồm integration Agent↔TcpControlServer thật), **CHỜ REVIEW**. Retry/ACK replay còn lại |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1/P2c2 hoàn thành; Codex 133/133 tại `d24f86e`. OC-05 → OC-05R → OC-05R2 → OC-05R3 → OC-05R4 → OC-06 → OC-06R: **164/164 pass** (gồm integration Agent↔TcpControlServer thật), **đã nghiệm thu loopback** ngày 10/12/2026. OC-07/P2d1: **170/170 pass**, **CHỜ REVIEW**. Retry/ACK replay còn lại |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
 | P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
@@ -360,7 +360,7 @@ Base `ba79f7a`; P2c3 đã được Codex nghiệm thu. Code/test `8d53198`; docs
 
 ## OC-06R — Reset backoff theo traffic trải qua khoảng ổn định (09/12/2026)
 
-Base `c282869`; Codex chạy độc lập **163/163 pass** (35 s) nhưng P2c4 **chưa nghiệm thu**. Code/test `30457a2`; docs commit riêng. Chi tiết + mutation: `nguyen-log/04-kiem-thu/2026-12-09-oc-06r.md`.
+Base `c282869`; code/test `30457a2`; docs `7012267`. Codex review độc lập tại `7012267` ngày **10/12/2026**: **164/164 pass**, **35 s** — **đã nghiệm thu P2c4 trong phạm vi loopback**. Chi tiết + mutation: `nguyen-log/04-kiem-thu/2026-12-09-oc-06r.md`; kết luận review: `nguyen-log/04-kiem-thu/2026-12-10-review-oc-06r.md`.
 
 - **Finding tái hiện.** OC-06 chỉ xét `HasValidInbound` + tuổi từ inbound đầu ≥ 10 s. Phiên nhận một PING rồi im tới watchdog 15 s vẫn có tuổi > 10 s nên reset. Regression Agent thật + fake framed server, healthy-duration 50 ms < liveness 400 ms: trước sửa delay `100/100`, kỳ vọng `100/200`.
 - **Sửa gốc.** Lưu `FirstValidInboundTicks` và `LastValidInboundTicks` của chính phiên; healthy chỉ khi `Last - First >= HealthySessionMinDuration`. Một packet rồi im có span 0, không reset; traffic hợp lệ trải qua ngưỡng vẫn reset. Không tính bằng tuổi phiên/tổng cleanup. Seam test đổi sang `SessionSpanForTest`.
@@ -368,5 +368,17 @@ Base `c282869`; Codex chạy độc lập **163/163 pass** (35 s) nhưng P2c4 **
 - **Giữ nguyên.** Stop hủy ngay; fail-safe/watchdog độc lập trong backoff; endpoint atomic; jitter/cap; integration Server restart.
 - **Bằng chứng.** Regression **đỏ trước sửa**, **xanh 3/3 lần** sau sửa; 7 test backoff **7/7**; targeted **65/65** (35 s); full **164/164** (35 s), TRX `oc06r-final-green.trx`; build 0 warning/0 error. Mutation **M1** (mọi inbound hợp lệ reset, bỏ span) **đỏ** đúng `100/100` thay vì `100/200`.
 - **Giới hạn.** Loopback máy đơn; thời gian test rút ngắn 50/400 ms; policy span đầu–cuối là quyết định thiết kế chưa đo traffic thật; chưa LAN/Windows/30 máy/TLS/UI/OS thật/benchmark/retry/ACK replay. `graphify` vẫn không dùng được → rà caller thủ công.
+- **Nghiệm thu.** Codex review độc lập tại `7012267` ngày **10/12/2026**: **164/164 pass**, **35 s**, phạm vi loopback. **P2c4 đã nghiệm thu.**
+
+## OC-07 — ACK timeout chủ động và kết quả lệnh hữu hạn (10/12/2026)
+
+Base `7012267`; code/test `4969879`; docs commit riêng. Chi tiết + mutation: `nguyen-log/04-kiem-thu/2026-12-10-oc-07.md`.
+
+- **Vấn đề.** `PurgeExpired` chỉ chạy khi có `TryRegister`/`TryAccept`; phòng không phát lệnh mới thì pending không bao giờ hết hạn. Server cũng chỉ có `sentCount` (ghi socket), chưa có kết quả cuối của từng lệnh.
+- **Sửa.** Deadline đơn điệu (`Stopwatch` production, seam UTC ticks cho test); vòng hết hạn thuộc `TcpControlServer`, poll ≤100 ms, gọi `ExpireDue()` dù không có traffic; CTS liên kết Stop, Cancel + await trước khi đóng phiên. Kết quả `Acknowledged`/`AckFailed`/`Expired`/`SessionLost`/`WriteFailed`, lịch sử trần 128, `/api/overview` trả 20; log `ACK-TIMEOUT`/`ACK-LOST`/`ACK-WRITE` ngoài lock.
+- **Semantics.** ACK thất bại là kết quả cuối (không chờ completion); timeout chỉ là kết quả xử lý lệnh, **không** đổi registry hay suy ra trạng thái OS/Agent chưa thực thi. Entry kết thúc đúng một lần dưới lock + kiểm tra identity; phiên cũ không xoá entry mới. `sentCount` giữ nghĩa số lần ghi socket, đã ghi XML doc.
+- **Giữ nguyên.** Gate ID/type/ClientId/session, TTL shutdown bao countdown, Stop/race semantics, không retry/ACK replay, không đổi wire/UI.
+- **Bằng chứng.** 6 test hành vi mới **6/6** (lặp 3/3); ledger **23/23** (lặp 3/3); full **170/170** (34 s), TRX `oc07-final.trx`; build 0 warning/0 error. Mutation M1 (bỏ `ExpireDue`), M2 (không gỡ entry), M4 (bỏ `!ack.Success`), M5 (bỏ trần lịch sử) đều **đỏ đúng chỗ**.
+- **Giới hạn.** Loopback macOS; TTL test 120–200 ms; poll 100 ms/trần 128 là quyết định thiết kế chưa đo LAN/30 máy; chưa chứng minh mọi interleaving, chưa TLS/UI/OS thật/benchmark/retry/ACK replay. `graphify` vẫn không dùng được → rà caller thủ công.
 
 **CHỜ REVIEW** — không push/merge/amend.
