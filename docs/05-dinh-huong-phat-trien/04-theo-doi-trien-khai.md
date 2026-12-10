@@ -541,6 +541,20 @@ reservation thắng và cleanup `SessionLost` của phiên sở hữu pending; k
 Regression **1/1 pass**, full suite **212/212 pass, 35 s**, `git diff --check` sạch. **CHỜ REVIEW**;
 T5 endpoint chưa mở.
 
+## Review độc lập SUB-05R (10/12/2026)
+
+Review tại `c5cdfc7`/`2197c22`: lifecycle lease serialize retry callers và final closed recheck xử lý
+được close trước recheck. Tuy nhiên `Close` không lấy lease; final `IsClosedForRetry` và
+`PendingCommandLedger.TryRegister` chưa cùng synchronization point. Ledger `_gate` bảo vệ
+`TryRegister`/`RemoveForSession` khi close đã vào đường cleanup (barrier chứng minh không còn pending),
+nhưng chưa có seam/proof cho thread bị preempt sau final check trước lời gọi insert, cũng chưa có
+stop gate chung với descriptor `Clear`.
+
+Đã bổ sung concurrent-reserve, close/ledger barrier và capacity-vs-pending regressions; targeted
+**4/4 pass**, full suite độc lập **214/214 pass, 34 s**. F2 policy/capacity đạt primitive scope,
+nhưng lifecycle/Stop **chưa đủ evidence để chuyển T5**. Chi tiết:
+`nguyen-log/04-kiem-thu/2026-12-10-review-sub-05r-01.md`.
+
 ## Review độc lập SUB-05/F2 (10/12/2026)
 
 Review tại `6f0ca26`/`1682511`/`7741ad7` tái hiện finding F2-01: `TryReserve` chỉ kiểm

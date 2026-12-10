@@ -148,6 +148,132 @@ public sealed class RetryDescriptorTests
     }
 
     [Fact]
+    public async Task RetryReservation_CloseDuringLedgerInsert_CleanupLeavesNoPendingOrphan()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var clock = new ManualClock(new DateTimeOffset(2026, 12, 10, 8, 0, 0, TimeSpan.Zero));
+        using var ledgerEntered = new ManualResetEventSlim();
+        using var releaseLedger = new ManualResetEventSlim();
+        int barrierEnabled = 0;
+        int ledgerCalls = 0;
+        var (server, port) = await StartServerAsync(
+            registry,
+            telemetry,
+            pendingTtl: TimeSpan.FromSeconds(30),
+            ledgerClock: () =>
+            {
+                if (Volatile.Read(ref barrierEnabled) != 0
+                    && Interlocked.Increment(ref ledgerCalls) == 2)
+                {
+                    ledgerEntered.Set();
+                    releaseLedger.Wait();
+                }
+
+                return clock.UtcNow;
+            },
+            retryElapsed: () => clock.Elapsed,
+            retryUtcNow: () => clock.UtcNow);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("reserve-insert");
+            await WaitUntilAsync(() => registry.GetById("reserve-insert")?.IsTcpConnected == true, "handshake");
+
+            ClientSession session = server.SessionForTest("reserve-insert")!;
+            Assert.Equal(1, await server.SendLockInputCommandAsync("reserve-insert", true));
+            LockInputPayload sent = (await peer.ReadUntilTypeAsync(PacketType.CmdLockInput, WaitTimeout))!
+                .DeserializeJson<LockInputPayload>()!;
+            clock.Advance(TimeSpan.FromSeconds(31));
+            PendingCommandResult expired = Assert.Single(server.LedgerForTest.ExpireDue());
+            Assert.True(server.RetryDescriptorsForTest.TryAttachResult(expired));
+            RetryDescriptor original = server.RetryDescriptorsForTest.TryGet("reserve-insert", sent.CommandId)!;
+
+            var packet = PacketEnvelope.FromJson(
+                PacketType.CmdLockInput,
+                new LockInputPayload { CommandId = sent.CommandId, Attempt = 1, Locked = true });
+            var spec = new PendingCommandSpec(sent.CommandId, new[] { "LOCK" }, TimeSpan.FromSeconds(5), "LOCK", 1);
+            var seed = new RetryDescriptorSeed(original.Family, original.Fingerprint, original.Actor);
+            Volatile.Write(ref ledgerCalls, 0);
+            Volatile.Write(ref barrierEnabled, 1);
+            Task<RetryReservationOutcome> reserve = Task.Run(() =>
+            {
+                RetryReservationOutcome outcome = server.RetryReservationsForTest.TryReserve(
+                    session, packet, spec, seed, out _, out _, out _);
+                return outcome;
+            });
+
+            Assert.True(ledgerEntered.Wait(TimeSpan.FromSeconds(5)), "reservation không tới ledger insert barrier");
+            session.Close();
+            releaseLedger.Set();
+
+            RetryReservationOutcome outcome = await reserve.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Contains(outcome, new[]
+            {
+                RetryReservationOutcome.Reserved,
+                RetryReservationOutcome.ReservationLost
+            });
+            Assert.Equal(0, server.LedgerForTest.Count);
+        }
+        finally
+        {
+            releaseLedger.Set();
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
+    public async Task RetryReservation_CapacityFullDoesNotConsumeAttempt_WhilePendingStillCoalesces()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var clock = new ManualClock(new DateTimeOffset(2026, 12, 10, 8, 0, 0, TimeSpan.Zero));
+        var (server, port) = await StartServerAsync(
+            registry,
+            telemetry,
+            pendingCapacity: 1,
+            pendingTtl: TimeSpan.FromSeconds(30),
+            ledgerClock: () => clock.UtcNow,
+            expiryPollInterval: TimeSpan.FromHours(1));
+        try
+        {
+            await using Peer targetPeer = await Peer.ConnectAsync(port);
+            await targetPeer.SendHandshakeAsync("reserve-cap-target");
+            await WaitUntilAsync(() => registry.GetById("reserve-cap-target")?.IsTcpConnected == true, "target handshake");
+            await using Peer fullPeer = await Peer.ConnectAsync(port);
+            await fullPeer.SendHandshakeAsync("reserve-cap-full");
+            await WaitUntilAsync(() => registry.GetById("reserve-cap-full")?.IsTcpConnected == true, "full handshake");
+
+            ClientSession targetSession = server.SessionForTest("reserve-cap-target")!;
+            Assert.Equal(1, await server.SendLockInputCommandAsync("reserve-cap-target", true));
+            LockInputPayload first = (await targetPeer.ReadUntilTypeAsync(PacketType.CmdLockInput, WaitTimeout))!
+                .DeserializeJson<LockInputPayload>()!;
+            clock.Advance(TimeSpan.FromSeconds(31));
+            PendingCommandResult expired = Assert.Single(server.LedgerForTest.ExpireDue());
+            Assert.True(server.RetryDescriptorsForTest.TryAttachResult(expired));
+            RetryDescriptor descriptor = server.RetryDescriptorsForTest.TryGet("reserve-cap-target", first.CommandId)!;
+
+            Assert.Equal(1, await server.SendLockInputCommandAsync("reserve-cap-full", true));
+            await fullPeer.ReadUntilTypeAsync(PacketType.CmdLockInput, WaitTimeout);
+            Assert.Equal(1, server.LedgerForTest.Count);
+
+            var packet = PacketEnvelope.FromJson(
+                PacketType.CmdLockInput,
+                new LockInputPayload { CommandId = first.CommandId, Attempt = 1, Locked = true });
+            var spec = new PendingCommandSpec(first.CommandId, new[] { "LOCK" }, TimeSpan.FromSeconds(5), "LOCK", 1);
+            var seed = new RetryDescriptorSeed(descriptor.Family, descriptor.Fingerprint, descriptor.Actor);
+            RetryReservationOutcome outcome = server.RetryReservationsForTest.TryReserve(
+                targetSession, packet, spec, seed, out RetryDescriptor? advanced, out _, out _);
+
+            Assert.Equal(RetryReservationOutcome.CapacityFull, outcome);
+            Assert.Null(advanced);
+            Assert.Equal(0, descriptor.Attempt);
+            Assert.Equal(1, server.LedgerForTest.Count);
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    [Fact]
     public void RetryPolicy_DecidesMissingKindAndCapacityWithoutMutation()
     {
         RetryDecision missing = RetryDecisionPolicy.Decide(
