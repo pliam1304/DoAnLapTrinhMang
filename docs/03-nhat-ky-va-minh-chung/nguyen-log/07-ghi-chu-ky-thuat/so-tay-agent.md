@@ -114,7 +114,8 @@ title: Sổ tay bàn giao và kinh nghiệm cho agent
 - WB-05 / P2a: deadline gửi (chờ lock + ghi frame) và dispatch có concurrency hữu hạn, **đã được Codex chấp nhận** tại `ba3dfb7` (chạy độc lập 79/79 pass). WB-05R bổ sung bằng chứng trần dispatch và huỷ khi đang chạy.
 - WB-06 / P2b1: pending ledger + cổng ACK, **98/98 pass**, **CHỜ REVIEW** (OC-01 đã sửa ACK theo action, TTL countdown và ownership ledger; commit `7a89cac`). Mutation S/U/V của WB-06 và W/X/X2/Y/Z của OC-01 đỏ đúng test. Chưa chuyển P2b2 (ACK timeout/retry/idempotency).
 - WB-09 / P2d2 T1–T2: `attempt` trên wire + cổng attempt của ledger, **182/182 pass**, **đã nghiệm thu loopback** (Codex, `8caf06a`/`f85a7d1`). Base `1dcc55b`.
-- WB-10 / P2d2 T3: sổ descriptor retry 128/10 phút, **193/193 pass**, **CHỜ REVIEW**. Base `f85a7d1`. T4–T8 (quyết định retry, API retry, Agent snapshot, registry theo snapshot) **chưa làm**; không bật retry.
+- WB-10 / P2d2 T3: sổ descriptor retry 128/10 phút, 193/193 pass nhưng **CHƯA NGHIỆM THU** — Codex review `8b98492`/`bfac55` nêu R1–R3. Base `f85a7d1`.
+- WB-10R / P2d2 T3: sửa R1–R3 (đồng hồ đơn điệu tách UTC audit; kết quả ghép theo registration; không mất terminal trong cửa sổ đăng ký), **198/198 pass, 34 s**, **CHỜ REVIEW LẠI**. T4–T8 **chưa làm**; không bật retry.
 - Việc tiếp theo (chưa làm): P2d2 T4–T8 — quyết định retry, `POST /api/control/retry`, Agent snapshot/duplicate, registry theo `CurrentLocked`, integration + log `ACK-RETRY`/`ACK-STALE`/`ACK-SNAPSHOT`. **T5 phải sau cả T6 và T7.** Chỉ bắt đầu sau khi T3 được duyệt.
 - Thay đổi có sẵn cần giữ: nhật ký `01-tien-trinh/nhat-ky-lam-viec.md`, `docs/index.md`, thư mục tài liệu hướng phát triển và `.workbuddy-ai/memory/2026-12-06.md`. Kiểm tra lại status vì danh sách có thể đổi.
 
@@ -516,10 +517,26 @@ Chi tiết + mutation: `04-kiem-thu/2026-12-10-wb-10.md`. Base `f85a7d1`, code/t
 
 **Tuổi tính từ lần phát đầu, đọc không gia hạn.** `TryGet`/`Count` được prune (bỏ entry quá tuổi) nhưng tuyệt đối không chạm mốc thời gian; biên dùng `>=` và phải có test đúng mốc 10:00 (mutation `>` đỏ 2 test).
 
-**Kết quả ghép theo attempt + phiên, ghi một lần.** Vòng hết hạn chạy theo đồng hồ nên không còn `ClientSession` — nhận `null` và ghép theo danh tính + attempt, đã ghi `shortcut` trong code. Đừng "sửa" bằng cách giữ session trong `PendingCommandResult`: kết quả lịch sử sống 1 giờ, sẽ giữ phiên đã đóng quá lâu.
+**Kết quả ghép theo registration của entry nguồn, ghi một lần.** (Hiệu chỉnh WB-10R/R2 — đoạn cũ nói "theo attempt + phiên" và chấp nhận `session: null`, **sai**.) `TryAccept`/`TryRegister` purge **toàn cục**, nên một lần gọi log của máy A có thể chứa kết quả hết hạn của máy B; truyền `this` sẽ từ chối kết quả của B và mất vĩnh viễn vì ledger đã gỡ entry. Mỗi entry có `PendingCommandRegistration`; kết quả mang registration đó; attach chỉ so registration. Đừng "sửa" bằng cách giữ `ClientSession` trong `PendingCommandResult`: kết quả lịch sử sống 1 giờ, sẽ giữ phiên đã đóng quá lâu — registration là token nhẹ, không giữ phiên.
 
 **Stop phải đóng sổ một chiều.** `Clear()` sau khi phiên đã đóng (để `SessionLost` kịp ghép) và đặt cờ đóng để `TryAdd` trả null — nếu chỉ `Clear()` thì một lần phát đang chạy có thể tạo lại descriptor cho instance đã dừng.
 
 **F2 chốt lại: T5 sau cả T6 và T7.** Echo `Attempt` chỉ làm ACK khớp lần gửi; retry LOCK/UNLOCK còn cần `CurrentLocked` được **áp** vào registry (T7), nếu không thì retry sau fail-safe vẫn để `IsLocked=true`.
 
 **Retry là cải tiến nội bộ**, không phải yêu cầu giảng viên — đừng ghi vào phần bắt buộc môn học.
+
+### WB-10R / P2d2 T3 — sửa R1–R3 sau review (10/12/2026)
+
+Chi tiết + bảng đỏ/xanh: `04-kiem-thu/2026-12-10-wb-10r.md`; review: `04-kiem-thu/2026-12-10-review-wb-10.md`.
+
+**`DateTimeOffset.UtcNow` không phải đồng hồ đơn điệu.** Đừng viết "dùng đồng hồ đơn điệu" khi code gọi UTC. TTL và thứ tự eviction phải dùng `Stopwatch`/elapsed; UTC chỉ là mốc audit/hiển thị. Tách hai seam (`Func<TimeSpan>` và `Func<DateTimeOffset>`) để test chứng minh UTC nhảy lùi/tiến **không** đổi vòng đời. Regression phải đảo cả thứ tự UTC, không chỉ kiểm TTL — nếu không, lỗi eviction lọt.
+
+**Danh tính kết quả phải lấy từ entry nguồn, không từ caller đang log.** `TryAccept` và `TryRegister` purge **toàn cục**: danh sách trả ra có thể chứa kết quả của máy khác. Một `TryAttachResult(session, result)` với `session = this` sẽ từ chối kết quả của máy kia và mất vĩnh viễn vì entry đã bị gỡ. Dùng token registration (generation) trên entry; kết quả mang token; attach so token. Token nhẹ hơn `ClientSession` và phân biệt được hai lần đăng ký cùng `(ClientId, CommandId, attempt)` sau evict/reinsert.
+
+**Cửa sổ `TryRegister` → `TryAdd` là thật.** Entry có thể kết thúc (close/expiry/write-fail) trước khi descriptor được tạo. Đừng chỉ dựa vào attach: ghi terminal lên registration trong `FinalizeLocked`, và `TryAdd` copy `registration.Terminal` khi tạo descriptor. Test bằng seam `AfterRegisterOverride` chạy đúng cửa sổ — **không** dùng sleep để chờ race.
+
+**Test "không xảy ra" cần tất định.** Để chứng minh ACK của A purge entry của B (thay vì vòng hết hạn purge trước), hạ `expiryPollInterval` xuống 1 giờ bằng tham số constructor. Vòng hết hạn là tham số vận hành thật, không phải hack test; đừng dựa vào "loopback nhanh nên ACK thắng".
+
+**Phục hồi mutation phải làm mới mtime.** `cp` bản backup giữ mtime cũ hơn DLL đã build từ mutation ⇒ MSBuild bỏ qua biên dịch và test chạy trên code mutation. Sau khi phục hồi: `touch` file (hoặc `cp -p` từ bản mới) rồi `dotnet build --no-incremental` trước khi tin kết quả. Một lần full suite đã báo đỏ giả vì đúng lỗi này.
+
+**`TryAdd` không phải API "làm mới" descriptor.** Khi key còn sống, `TryAdd` trả descriptor cũ (giữ registration cũ). T4/T5 retry phải cập nhật descriptor hiện có (attempt, registration, reset terminal) bằng API riêng; nếu chỉ gọi `TryAdd` lần nữa, kết quả của attempt mới sẽ không ghép được.

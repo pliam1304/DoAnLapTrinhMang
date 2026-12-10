@@ -7,7 +7,7 @@ title: Hợp đồng ACK replay và retry (P2d2)
 
 Ngày: 10/12/2026. Mốc đối chiếu: `f6f1c95` (OC-07/P2d1 đã được nghiệm thu loopback).
 
-**Trạng thái: thiết kế CHỜ REVIEW (chưa được review toàn bộ). T1–T2 đã nghiệm thu loopback (Codex, `8caf06a`/`f85a7d1`, 182/182). T3 đã triển khai ở WB-10, CHỜ REVIEW. T4–T8 chưa làm.** P2d2 **không** được đánh dấu hoàn tất và **chưa** nghiệm thu retry end-to-end. Xem §11–§12 cho phần đã làm, các bất nhất đã hiệu chỉnh và giới hạn.
+**Trạng thái: thiết kế CHỜ REVIEW (chưa được review toàn bộ). T1–T2 đã nghiệm thu loopback (Codex, `8caf06a`/`f85a7d1`, 182/182). T3 đã triển khai ở WB-10 nhưng CHƯA nghiệm thu; WB-10R đã sửa R1–R3, chờ review lại. T4–T8 chưa làm.** P2d2 **không** được đánh dấu hoàn tất và **chưa** nghiệm thu retry end-to-end. Xem §11–§12 cho phần đã làm, các bất nhất đã hiệu chỉnh và giới hạn.
 
 ## 0. Kết luận điều hành
 
@@ -283,15 +283,17 @@ Vì sao T5 phải sau **cả** T6 và T7 (hiệu chỉnh WB-10): echo `Attempt` 
 
 **Việc:** registry bounded 128 entry/10 phút, lưu packet type + payload chuẩn hóa + fingerprint + family + actor + lastAttempt + terminal result; prune theo tuổi/dung lượng; xoá khi Server stop.
 
-**Chốt khi triển khai (WB-10):**
+**Chốt khi triển khai (WB-10, hiệu chỉnh WB-10R):**
 
 - **Thời điểm tạo:** sau khi `TryRegister` của ledger thành công và **trước** khi ghi socket. Lệnh bị từ chối đăng ký (trùng key/sổ đầy) thì **không** có descriptor vì chưa từng phát; lệnh ghi hỏng thì **có** descriptor với kết quả cuối `WriteFailed` — đúng R3 (WriteFailed được phép retry).
 - **Không bao giờ chặn lệnh:** registry đầy/đóng/không đủ chỗ chỉ làm mất khả năng retry tương lai; `TryAdd` trả null và dispatcher vẫn ghi frame.
 - **Đầy thì đẩy entry cũ nhất** (theo mốc phát đầu), không từ chối lệnh mới và **không** đụng sổ pending hay kết quả lệnh đang chạy.
 - **Payload:** bản sao byte đã ghi lên wire ở lần phát đầu (`PacketEnvelope.Payload` copy), không giữ tham chiếu mảng mutable; đọc trả bản sao nữa.
 - **Actor:** username của phiên API gọi lệnh (`ServerApiEndpoints` truyền `session.Username`), mặc định `"host"` cho lời gọi nội bộ. Không suy ra từ handshake Agent, không bịa.
-- **Liên kết kết quả:** chỉ ghép khi cùng `attempt` và (khi nguồn còn giữ phiên) đúng phiên; kết quả cuối ghi **một lần**. Vòng hết hạn chạy theo đồng hồ nên không còn phiên — ghép theo danh tính + attempt, đã ghi rõ là `shortcut`.
+- **Đồng hồ (hiệu chỉnh WB-10R/R1):** tuổi và thứ tự eviction dùng **đồng hồ đơn điệu** (`Stopwatch` production; seam `Func<TimeSpan>`), **không** dùng UTC. `FirstSentAtUtc` chỉ là mốc audit/hiển thị. Bản WB-10 dùng `DateTimeOffset.UtcNow` cho TTL/eviction và gọi đó là đơn điệu — **sai**, đã sửa.
+- **Liên kết kết quả (hiệu chỉnh WB-10R/R2–R3):** mỗi entry có `PendingCommandRegistration` (generation); kết quả mang registration của entry nguồn và chỉ ghép khi `ReferenceEquals(descriptor.Registration, result.Registration)`. **Không** suy danh tính từ caller đang log: `TryAccept`/`TryRegister` purge toàn cục nên một lần log có thể chứa kết quả hết hạn của máy khác. Descriptor tạo muộn trong cửa sổ `TryRegister`→`TryAdd` đọc `registration.Terminal` để không mất kết quả cuối. Bản WB-10 ghép theo attempt + phiên và coi `session: null` là chấp nhận được — **sai**, đã sửa.
 - **Đóng sổ:** `Clear()` khi Stop là một chiều; sau đó `TryAdd` luôn trả null nên callback/lần phát còn chạy không tạo lại descriptor.
+- **Ràng buộc cho T4:** `TryAdd` giữ descriptor cũ khi key còn sống (tăng attempt là việc của T4). Vì descriptor bám registration, retry đăng ký lại cùng key **không** được dựa vào `TryAdd` để làm mới descriptor; T4 phải cập nhật descriptor hiện có (attempt, registration, reset terminal) bằng API riêng.
 
 **Acceptance:**
 - Trần/tuổi/eviction có test; descriptor evict ⇒ retry bị từ chối.
@@ -384,7 +386,7 @@ Vì sao T5 phải sau **cả** T6 và T7 (hiệu chỉnh WB-10): echo `Attempt` 
 
 - Baseline OC-07/P2d1: **171/171 pass, 35 s** tại `f6f1c95`, nghiệm thu loopback ngày 10/12/2026. Chi tiết: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-oc-07.md`; kết luận review: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-review-oc-07.md`.
 - T1–T2 (WB-09): **182/182 pass, 35 s**, build 0 warning/0 error, loopback macOS; đã nghiệm thu (`../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-review-wb-09.md`). Chi tiết + mutation: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-wb-09.md`.
-- T3 (WB-10): **193/193 pass, 35 s**, build 0 warning/0 error, loopback macOS; **CHỜ REVIEW**. Chi tiết + mutation: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-wb-10.md`. T4–T8 **chưa có code/test**.
+- T3 (WB-10 → WB-10R): WB-10 **chưa nghiệm thu** (review `8b98492`/`bfac55`, 193/193 nhưng có R1–R3). WB-10R sửa xong: **198/198 pass, 34 s**, build 0 warning/0 error, `git diff --check` sạch, loopback macOS; **CHỜ REVIEW LẠI**. Chi tiết + mutation/red: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-wb-10r.md`; review: `2026-12-10-review-wb-10.md`; bản WB-10 giữ làm lịch sử: `2026-12-10-wb-10.md`. T4–T8 **chưa có code/test**.
 - Tài liệu liên quan: `01-khao-sat-hien-trang-workbuddy.md` (mục 0.3, `IsLocked` không đồng bộ sau fail-safe), `04-theo-doi-trien-khai.md` (tracker).
 
 ## 11. Trạng thái triển khai T1–T2 (WB-09, đã nghiệm thu loopback 10/12/2026)
@@ -423,31 +425,53 @@ T3 descriptor registry, T4 quyết định retry, T5 endpoint retry, T6 snapshot
 
 Loopback macOS, cổng 0, capture simulated; TTL/attempt test dùng seam đồng hồ nội bộ; chưa LAN/Windows/30 máy/TLS/UI/OS thật/benchmark. Projection `/api/overview` được kiểm ở tầng DTO + serialize camelCase, **không** qua HTTP host thật (bộ test hiện không dựng host; chạy app thật sẽ bind UDP/TCP và bật simulator). Graphify vẫn không dùng được (binary chưa cài, repo không có `graphify-out/`, skill thuộc dự án khác) → rà call site thủ công.
 
-## 12. Trạng thái triển khai T3 (WB-10, CHỜ REVIEW 10/12/2026)
+## 12. Trạng thái triển khai T3 (WB-10 + WB-10R, CHƯA NGHIỆM THU — chờ review lại 10/12/2026)
 
 ### 12.1. Đã làm
 
 | Hạng mục | Nơi sửa |
 |---|---|
-| `RetryDescriptor` (payload copy, fingerprint, family, actor, attempt, kết quả cuối) + `RetryDescriptorRegistry` (128/10 phút, evict cũ nhất, `Clear` một chiều) | `src/Nega.Server/TcpServer/RetryDescriptorRegistry.cs` |
-| Tạo descriptor trong `SendOneAsync` sau `TryRegister`, trước write; ghép `WriteFailed`; ghép kết quả hết hạn; `Clear` khi Stop; fingerprint canonical | `src/Nega.Server/TcpServer/TcpControlServer.cs` |
-| Ghép kết quả ACK/`SessionLost` vào descriptor theo phiên | `src/Nega.Server/TcpServer/ClientSession.cs` |
+| `RetryDescriptor` (payload copy, fingerprint, family, actor, attempt, kết quả cuối, registration) + `RetryDescriptorRegistry` (128/10 phút, evict cũ nhất, `Clear` một chiều) | `src/Nega.Server/TcpServer/RetryDescriptorRegistry.cs` |
+| Đồng hồ: `FirstSentAtElapsed` (Stopwatch, TTL/ordering) tách khỏi `FirstSentAtUtc` (audit); seam `Func<TimeSpan>` + `Func<DateTimeOffset>` | `RetryDescriptorRegistry.cs` |
+| `PendingCommandRegistration` (generation) trên mỗi entry; `PendingCommandResult.Registration`; terminal ghi lên registration | `src/Nega.Server/TcpServer/PendingCommandLedger.cs` |
+| Tạo descriptor trong `SendOneAsync` sau `TryRegister`, trước write; copy terminal khi descriptor tạo muộn; seam `AfterRegisterOverride`; ghép `WriteFailed`; `Clear` khi Stop; fingerprint canonical; `expiryPollInterval` | `src/Nega.Server/TcpServer/TcpControlServer.cs` |
+| Ghép kết quả ACK/`SessionLost`/`Expired` theo registration của result, không theo caller | `ClientSession.cs`, `TcpControlServer.cs` |
 | Seed cho LOCK/UNLOCK/ALERT; `seed: null` cho SHUTDOWN/CANCEL | `TcpControlServer.Send*CommandAsync` |
 
-**Không** thêm endpoint retry, không tự gửi lại, không đổi wire/framing, không đổi hành vi phát lệnh: descriptor là bản ghi phụ, sai/thiếu chỉ làm retry tương lai không khả dụng.
+**Không** thêm endpoint retry, không tự gửi lại, không đổi wire/framing, không đổi hành vi phát lệnh:
+descriptor là bản ghi phụ, sai/thiếu chỉ làm retry tương lai không khả dụng.
 
 ### 12.2. Quyết định đã chốt
 
 - Danh tính `(ClientId, CommandId)`: broadcast tạo một descriptor cho **mỗi** máy, cùng `CommandId` khác `ClientId`.
 - Tuổi tính từ **lần phát đầu**, đọc không gia hạn; biên dùng `>=` (đúng 10 phút là hết hạn).
-- Đầy 128 thì đẩy entry cũ nhất; **không** xoá pending, **không** đổi kết quả lệnh đang chạy.
+- Tuổi và eviction dùng **đồng hồ đơn điệu**; UTC chỉ audit. (Hiệu chỉnh WB-10R/R1 — bản WB-10 dùng UTC.)
+- Đầy 128 thì đẩy entry cũ nhất theo elapsed; **không** xoá pending, **không** đổi kết quả lệnh đang chạy.
 - Payload là bản sao byte trên wire; `PayloadSnapshot` trả bản sao mỗi lần đọc.
 - `Actor` lấy từ tham số `actorUsername` của lệnh (nguồn: `session.Username` ở API; `"host"` cho lời gọi nội bộ).
-- Kết quả cuối ghi một lần, chỉ khi cùng attempt và đúng phiên; vòng hết hạn ghép theo danh tính + attempt (đã ghi `shortcut` trong code).
+- Kết quả cuối ghi một lần, chỉ khi **cùng registration** với entry nguồn. Attempt được bảo đảm gián tiếp
+  vì mỗi entry chỉ có một attempt. (Hiệu chỉnh WB-10R/R2 — bản WB-10 ghép theo attempt + phiên.)
+- Descriptor tạo muộn trong cửa sổ `TryRegister`→`TryAdd` đọc `registration.Terminal`, không treo "đang chờ".
+  (Bổ sung WB-10R/R3.)
 
 ### 12.3. Giới hạn của T3
 
 - Descriptor giữ tham chiếu `ClientSession` để T4 biết retry đi tới phiên nào; phiên đã đóng vẫn được giữ theo descriptor tối đa 10 phút (tối đa 128 object).
-- Chưa có caller production nào tạo attempt > 0, nên phần "attempt cũ không ghi đè" được kiểm bằng API registry (T5 sẽ là caller thật).
+- Chưa có caller production nào tạo attempt > 0, nên phần "generation cũ không ghi đè" được kiểm bằng API registry với registration thật từ ledger (T5 sẽ là caller thật).
 - Descriptor **không** phải nguồn sự thật: không có nó thì lệnh vẫn chạy và vẫn có kết quả trong lịch sử; chỉ retry là không khả dụng.
 - Chưa kiểm tải 128 entry đồng thời trên LAN thật; trần/tuổi là lựa chọn thiết kế.
+- **Ràng buộc T4:** `TryAdd` giữ descriptor cũ khi key còn sống; retry phải cập nhật descriptor hiện có
+  (attempt, registration, terminal) bằng API riêng, không dựa vào `TryAdd`.
+
+### 12.4. Hiệu chỉnh WB-10R (giữ lịch sử)
+
+1. **R1 — "đồng hồ đơn điệu" là sai.** WB-10 dùng `DateTimeOffset.UtcNow` cho TTL/eviction và báo cáo ghi
+   là đơn điệu. WB-10R tách `FirstSentAtElapsed` (Stopwatch) khỏi `FirstSentAtUtc` (audit) và thêm
+   regression UTC nhảy lùi/tiến.
+2. **R2 — mất ownership khi ghép kết quả.** WB-10 truyền `this` cho cả danh sách `finalized` toàn cục của
+   `TryAccept`, nên kết quả hết hạn của máy B bị từ chối vì caller là A và mất vĩnh viễn. WB-10R dùng
+   `PendingCommandRegistration` của entry nguồn; `TryAttachResult` không còn nhận tham số phiên.
+3. **R3 — mất terminal trong cửa sổ đăng ký.** WB-10 không có liên kết giữa entry và descriptor tạo muộn.
+   WB-10R copy `registration.Terminal` khi `TryAdd` và có seam `AfterRegisterOverride` để kiểm tất định.
+
+Bằng chứng đỏ/xanh và giới hạn: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-wb-10r.md`.
