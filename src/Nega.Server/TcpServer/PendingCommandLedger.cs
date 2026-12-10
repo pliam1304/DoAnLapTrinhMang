@@ -255,6 +255,9 @@ public sealed class PendingCommandLedger
     private readonly int _resultCapacity;
     private readonly long _resultRetentionUnits;
 
+    /// <summary>Test seam: invoked under the ledger gate after lifecycle check and before insertion.</summary>
+    internal Action<ClientSession>? BeforeInsertOverride { get; set; }
+
     /// <param name="now">
     /// Seam test: nguồn giờ cho deadline. Null dùng <see cref="Stopwatch.GetTimestamp"/> đơn điệu;
     /// truyền vào thì deadline tính bằng UTC ticks của nguồn đó (dùng cho ManualClock trong test).
@@ -392,6 +395,14 @@ public sealed class PendingCommandLedger
 
         lock (_gate)
         {
+            // Lifecycle check is part of the same linearization point as insertion. Close flips this
+            // bit before cleanup takes this gate; a close after this check is owned by RemoveForSession.
+            if (session.IsClosedForRetry)
+            {
+                expired = Array.Empty<PendingCommandResult>();
+                return false;
+            }
+
             long now = _clock();
             List<PendingCommandResult>? completed = FinalizeExpiredLocked(now);
 
@@ -404,6 +415,8 @@ public sealed class PendingCommandLedger
                 expired = completed is { Count: > 0 } ? completed : Array.Empty<PendingCommandResult>();
                 return false;
             }
+
+            BeforeInsertOverride?.Invoke(session);
 
             var entry = new Entry(session, spec, now + _durationToClockUnits(spec.Ttl));
             _entries[key] = entry;

@@ -125,15 +125,13 @@ public sealed class RetryReservationCoordinator
 
             BeforeRegisterOverride?.Invoke(session);
 
-            // The seam represents the real close/cleanup schedule after the first check. Recheck at the
-            // actual insert boundary so cleanup cannot be followed by a new orphan registration.
-            if (session.IsClosedForRetry)
-            {
-                return RetryReservationOutcome.SessionUnavailable;
-            }
-
             if (!_ledger.TryRegister(session, spec, out registration, out finalized))
             {
+                if (session.IsClosedForRetry)
+                {
+                    return RetryReservationOutcome.SessionUnavailable;
+                }
+
                 return _ledger.ClassifyRegistration(session, spec) switch
                 {
                     PendingRegistrationAvailability.PendingExists => RetryReservationOutcome.CoalescedPending,
