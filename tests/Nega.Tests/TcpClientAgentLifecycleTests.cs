@@ -679,6 +679,59 @@ public sealed class TcpClientAgentLifecycleTests
     }
 
     [Fact]
+    public async Task DuplicateRunningAfterReconnect_ReplyMustReachNewSession()
+    {
+        await using var server = new FakeServer();
+        using var stopCts = new CancellationTokenSource();
+        TcpClientAgent agent = CreateAgent(server.Port);
+        Task runTask = agent.RunAsync(stopCts.Token);
+
+        try
+        {
+            ServerPeer first = await server.AcceptAsync(AgentWait, "kết nối đầu");
+            await ReadHandshakeAndInitialFrameAsync(first, "agent-lifecycle");
+
+            // ALERT chạy nền; duplicate retry tới phiên mới cập nhật ReplyAttempt trong dedup record.
+            await first.SendJsonAsync(PacketType.CmdAlert,
+                new EmergencyAlertPayload
+                {
+                    AlertId = "running-retry-reconnect",
+                    Title = "retry",
+                    Message = "đang chạy",
+                    RequireAck = true,
+                    Attempt = 0
+                }, AgentWait);
+            first.Close();
+
+            ServerPeer second = await server.AcceptAsync(AgentWait, "reconnect phiên mới");
+            await ReadHandshakeAndInitialFrameAsync(second, "agent-lifecycle");
+            await second.SendJsonAsync(PacketType.CmdAlert,
+                new EmergencyAlertPayload
+                {
+                    AlertId = "running-retry-reconnect",
+                    Title = "retry",
+                    Message = "đang chạy",
+                    RequireAck = true,
+                    Attempt = 1
+                }, AgentWait);
+
+            // Hợp đồng T23 yêu cầu ACK hoàn tất mang attempt mới nhất và về phiên retry.
+            PacketEnvelope ackPacket = await ReadUntilAsync(
+                second,
+                p => p.Type == PacketType.Ack
+                    && p.DeserializeJson<AckResponsePayload>()?.CommandId == "running-retry-reconnect",
+                "ACK duplicate running trên phiên mới",
+                TimeSpan.FromSeconds(6));
+            AckResponsePayload ack = ackPacket.DeserializeJson<AckResponsePayload>()!;
+            Assert.Equal(1, ack.Attempt);
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stopCts, runTask);
+        }
+    }
+
+    [Fact]
     public void ReconnectDelay_SequenceReachesCap_JitterBounded_NoOverflow()
     {
         TcpClientAgent agent = CreateAgent(GetUnusedLoopbackPort());

@@ -463,3 +463,20 @@ Targeted **28/28 pass**, watchdog/lifecycle **40/40 pass**, full suite **205/205
 fallback khi success. Ledger gate giữ side effect ngoài ACK đúng client/session/command/type/attempt; UDP
 ordering không được tuyên bố realtime/global vì chưa có epoch. Targeted **34/34 pass**; full suite **207/207 pass, 35 s**.
 **CHỜ REVIEW**. T5/T8 chưa mở.
+
+## Review độc lập SUB-01/T4 + SUB-02/T6 + SUB-03/T7 (10/12/2026)
+
+Codex review độc lập tại `9007e62`: full suite trước regression **207/207 pass, 34 s**;
+targeted T4/T6/T7/ledger **81/81 pass** (19 + 28 + 7 + 27). Review giữ nguyên trạng thái
+**CHỜ REVIEW**, chưa mở T5.
+
+- **F1 cần xử lý trước T5:** duplicate đang chạy qua reconnect có thể nâng `ReplyAttempt`
+  nhưng task nền giữ callback phiên cũ, nên ACK attempt mới không tới phiên retry. Regression
+  `TcpClientAgentLifecycleTests.DuplicateRunningAfterReconnect_ReplyMustReachNewSession`
+  tái hiện đỏ (timeout 7 s). Chi tiết: `nguyen-log/04-kiem-thu/2026-12-10-review-sub-01-03.md`.
+- **F2 là precondition atomic:** T4 chỉ trả policy/capacity observation; chưa reserve/advance
+  attempt và `RetryDescriptor` chưa có API cập nhật generation/phiên. Không coi `Allowed` là
+  đã reserve; T5 cần primitive atomic chung với ledger.
+- T7 snapshot/stale/failed ACK đúng trên gate accepted/unit-harness, nhưng **chưa có integration
+  Agent thật + TcpControlServer thật** cho LOCK → fail-safe → retry → ACK `CurrentLocked=false`
+  → registry false. Hai test T7 mới không phải bằng chứng end-to-end.
