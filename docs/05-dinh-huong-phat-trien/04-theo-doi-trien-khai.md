@@ -512,6 +512,7 @@ này. Targeted **7/7 pass**; full suite độc lập **210/210 pass, 34 s**.
 
 Integration F3 vẫn chứng minh registry `true` stale sau fail-safe rồi `false` sau retry
 `CurrentLocked=false`/`AckFailed`, nhưng đăng ký retry còn qua `LedgerForTest` vì T5 endpoint
-chưa có. T4 pure policy chưa có reservation/advance atomic; đề xuất task F2 primitive atomic
+chưa có. SHUTDOWN/CANCEL vẫn ngoài retry policy; duplicate không handoff, không mở rộng retry
+shutdown ngoài phạm vi. T4 pure policy chưa có reservation/advance atomic; đề xuất task F2 primitive atomic
 nhỏ tiếp theo. **Đóng F1/T6/F3/T7 trong scope loopback; T5 vẫn CHỜ F2 và endpoint thật.**
 Chi tiết: `nguyen-log/04-kiem-thu/2026-12-10-review-sub-04r-01.md`.
