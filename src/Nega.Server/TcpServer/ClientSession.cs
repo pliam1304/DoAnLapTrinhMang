@@ -25,6 +25,7 @@ public sealed class ClientSession : IAsyncDisposable
     private readonly Func<HandshakePayload, ClientSession, CancellationToken, Task> _onHandshake;
     private readonly Action<ClientSession> _onClosed;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly object _retryLifecycleGate = new();
     private readonly int _sendTimeoutMs;
     private readonly int _pingIntervalMs;
     private readonly int _pongTimeoutMs;
@@ -55,6 +56,36 @@ public sealed class ClientSession : IAsyncDisposable
     public string RemoteIp { get; }
 
     internal bool IsClosedForRetry => Volatile.Read(ref _closed) != 0;
+
+    /// <summary>
+    /// Serializes retry callers while the reservation point is evaluated. Close flips the lifecycle bit
+    /// without waiting, so a close during policy evaluation is observed before registration; a close
+    /// after the final check means the reservation linearized first and normal SessionLost cleanup owns it.
+    /// </summary>
+    internal IDisposable? TryEnterRetryReservation()
+    {
+        Monitor.Enter(_retryLifecycleGate);
+        if (Volatile.Read(ref _closed) != 0)
+        {
+            Monitor.Exit(_retryLifecycleGate);
+            return null;
+        }
+
+        return new RetryLifecycleLease(_retryLifecycleGate);
+    }
+
+    private sealed class RetryLifecycleLease : IDisposable
+    {
+        private object? _gate;
+
+        public RetryLifecycleLease(object gate) => _gate = gate;
+
+        public void Dispose()
+        {
+            object? gate = Interlocked.Exchange(ref _gate, null);
+            if (gate is not null) Monitor.Exit(gate);
+        }
+    }
 
     /// <summary>
     /// Test seam: thay bước ghi frame (đang giữ write lock) để kiểm chứng hạn gửi, lỗi ghi và peer chậm

@@ -56,7 +56,13 @@ public sealed class RetryReservationCoordinator
         registration = null;
         finalized = Array.Empty<PendingCommandResult>();
 
-        if (session.IsClosedForRetry || session.ClientId is not { Length: > 0 } clientId)
+        if (session.ClientId is not { Length: > 0 } clientId)
+        {
+            return RetryReservationOutcome.SessionUnavailable;
+        }
+
+        using IDisposable? lifecycle = session.TryEnterRetryReservation();
+        if (lifecycle is null)
         {
             return RetryReservationOutcome.SessionUnavailable;
         }
@@ -105,6 +111,13 @@ public sealed class RetryReservationCoordinator
             if (spec.Attempt != descriptor.Attempt + 1)
             {
                 return RetryReservationOutcome.DeniedAttempts;
+            }
+
+            // This is the reservation linearization check. Close flips the session lifecycle bit
+            // without waiting, so a close observed here cannot leave a ledger entry behind.
+            if (session.IsClosedForRetry)
+            {
+                return RetryReservationOutcome.SessionUnavailable;
             }
 
             if (!_ledger.TryRegister(session, spec, out registration, out finalized))
