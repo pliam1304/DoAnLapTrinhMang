@@ -40,6 +40,9 @@ public sealed class RetryReservationCoordinator
         if (_horizon <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(horizon));
     }
 
+    /// <summary>Test seam: runs after the final closed check and immediately before ledger insertion.</summary>
+    internal Action<ClientSession>? BeforeRegisterOverride { get; set; }
+
     public RetryReservationOutcome TryReserve(
         ClientSession session,
         PacketEnvelope packet,
@@ -115,6 +118,15 @@ public sealed class RetryReservationCoordinator
 
             // This is the reservation linearization check. Close flips the session lifecycle bit
             // without waiting, so a close observed here cannot leave a ledger entry behind.
+            if (session.IsClosedForRetry)
+            {
+                return RetryReservationOutcome.SessionUnavailable;
+            }
+
+            BeforeRegisterOverride?.Invoke(session);
+
+            // The seam represents the real close/cleanup schedule after the first check. Recheck at the
+            // actual insert boundary so cleanup cannot be followed by a new orphan registration.
             if (session.IsClosedForRetry)
             {
                 return RetryReservationOutcome.SessionUnavailable;

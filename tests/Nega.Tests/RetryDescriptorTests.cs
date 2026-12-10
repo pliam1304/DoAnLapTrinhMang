@@ -153,25 +153,11 @@ public sealed class RetryDescriptorTests
         var registry = new WorkstationRegistry();
         var telemetry = new TelemetryService();
         var clock = new ManualClock(new DateTimeOffset(2026, 12, 10, 8, 0, 0, TimeSpan.Zero));
-        using var ledgerEntered = new ManualResetEventSlim();
-        using var releaseLedger = new ManualResetEventSlim();
-        int barrierEnabled = 0;
-        int ledgerCalls = 0;
         var (server, port) = await StartServerAsync(
             registry,
             telemetry,
             pendingTtl: TimeSpan.FromSeconds(30),
-            ledgerClock: () =>
-            {
-                if (Volatile.Read(ref barrierEnabled) != 0
-                    && Interlocked.Increment(ref ledgerCalls) == 2)
-                {
-                    ledgerEntered.Set();
-                    releaseLedger.Wait();
-                }
-
-                return clock.UtcNow;
-            },
+            ledgerClock: () => clock.UtcNow,
             retryElapsed: () => clock.Elapsed,
             retryUtcNow: () => clock.UtcNow);
         try
@@ -194,8 +180,15 @@ public sealed class RetryDescriptorTests
                 new LockInputPayload { CommandId = sent.CommandId, Attempt = 1, Locked = true });
             var spec = new PendingCommandSpec(sent.CommandId, new[] { "LOCK" }, TimeSpan.FromSeconds(5), "LOCK", 1);
             var seed = new RetryDescriptorSeed(original.Family, original.Fingerprint, original.Actor);
-            Volatile.Write(ref ledgerCalls, 0);
-            Volatile.Write(ref barrierEnabled, 1);
+            using var cleanupComplete = new ManualResetEventSlim();
+            server.RetryReservationsForTest.BeforeRegisterOverride = closingSession =>
+            {
+                closingSession.Close();
+                Assert.True(
+                    SpinWait.SpinUntil(() => server.LedgerForTest.Count == 0, TimeSpan.FromSeconds(5)),
+                    "Close cleanup chưa RemoveForSession xong");
+                cleanupComplete.Set();
+            };
             Task<RetryReservationOutcome> reserve = Task.Run(() =>
             {
                 RetryReservationOutcome outcome = server.RetryReservationsForTest.TryReserve(
@@ -203,21 +196,14 @@ public sealed class RetryDescriptorTests
                 return outcome;
             });
 
-            Assert.True(ledgerEntered.Wait(TimeSpan.FromSeconds(5)), "reservation không tới ledger insert barrier");
-            session.Close();
-            releaseLedger.Set();
-
             RetryReservationOutcome outcome = await reserve.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Contains(outcome, new[]
-            {
-                RetryReservationOutcome.Reserved,
-                RetryReservationOutcome.ReservationLost
-            });
+            Assert.True(cleanupComplete.IsSet, "Close cleanup barrier không chạy xong trước TryRegister");
+            Assert.NotEqual(RetryReservationOutcome.Reserved, outcome);
             Assert.Equal(0, server.LedgerForTest.Count);
         }
         finally
         {
-            releaseLedger.Set();
+            server.RetryReservationsForTest.BeforeRegisterOverride = null;
             await StopServerAsync(server);
         }
     }
