@@ -7,7 +7,7 @@ title: Hợp đồng ACK replay và retry (P2d2)
 
 Ngày: 10/12/2026. Mốc đối chiếu: `f6f1c95` (OC-07/P2d1 đã được nghiệm thu loopback).
 
-**Trạng thái: thiết kế CHỜ REVIEW (chưa được review toàn bộ). T1–T2 đã nghiệm thu loopback (Codex, `8caf06a`/`f85a7d1`, 182/182). T3 đã triển khai ở WB-10 nhưng CHƯA nghiệm thu; WB-10R đã sửa R1–R3, chờ review lại. T4–T8 chưa làm.** P2d2 **không** được đánh dấu hoàn tất và **chưa** nghiệm thu retry end-to-end. Xem §11–§12 cho phần đã làm, các bất nhất đã hiệu chỉnh và giới hạn.
+**Trạng thái: thiết kế CHỜ REVIEW (chưa được review toàn bộ). T1–T2 đã nghiệm thu loopback (Codex, `8caf06a`/`f85a7d1`, 182/182). T3 đã triển khai ở WB-10R, chờ review lại; T4 đã triển khai policy thuần ở SUB-01 và CHỜ REVIEW; T5–T8 chưa làm.** P2d2 **không** được đánh dấu hoàn tất và **chưa** nghiệm thu retry end-to-end. Xem §11–§12 cho phần đã làm, các bất nhất đã hiệu chỉnh và giới hạn.
 
 ## 0. Kết luận điều hành
 
@@ -302,7 +302,7 @@ Vì sao T5 phải sau **cả** T6 và T7 (hiệu chỉnh WB-10): echo `Attempt` 
 
 ### T4 — Quyết định retry
 
-**Việc:** hàm thuần/quyết định trả `Allowed`, `CoalescedPending`, `CachedFinal`, `DeniedKind`, `DeniedHorizon`, `DeniedAttempts`, `MissingDescriptor`; không ghi socket khi denied.
+**Đã triển khai SUB-01:** `RetryDecisionPolicy` là hàm thuần trả `Allowed`, `CoalescedPending`, `CachedFinal`, `DeniedKind`, `DeniedHorizon`, `DeniedAttempts`, `MissingDescriptor`; không ghi socket khi denied. `RetryCapacityState` tách `PendingExists` và `Full`; policy chưa reserve/advance attempt.
 
 **Acceptance:**
 - Bảng policy §3 được mã hóa thành test: LOCK/UNLOCK/ALERT allowed; SHUTDOWN/CANCEL denied.
@@ -386,7 +386,7 @@ Vì sao T5 phải sau **cả** T6 và T7 (hiệu chỉnh WB-10): echo `Attempt` 
 
 - Baseline OC-07/P2d1: **171/171 pass, 35 s** tại `f6f1c95`, nghiệm thu loopback ngày 10/12/2026. Chi tiết: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-oc-07.md`; kết luận review: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-review-oc-07.md`.
 - T1–T2 (WB-09): **182/182 pass, 35 s**, build 0 warning/0 error, loopback macOS; đã nghiệm thu (`../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-review-wb-09.md`). Chi tiết + mutation: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-wb-09.md`.
-- T3 (WB-10 → WB-10R): WB-10 **chưa nghiệm thu** (review `8b98492`/`bfac55`, 193/193 nhưng có R1–R3). WB-10R sửa xong: **198/198 pass, 34 s**, build 0 warning/0 error, `git diff --check` sạch, loopback macOS; **CHỜ REVIEW LẠI**. Chi tiết + mutation/red: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-wb-10r.md`; review: `2026-12-10-review-wb-10.md`; bản WB-10 giữ làm lịch sử: `2026-12-10-wb-10.md`. T4–T8 **chưa có code/test**.
+- T3 (WB-10 → WB-10R): WB-10 **chưa nghiệm thu** (review `8b98492`/`bfacb55`, 193/193 nhưng có R1–R3). WB-10R sửa xong: **198/198 pass, 34 s**, build 0 warning/0 error, `git diff --check` sạch, loopback macOS; **CHỜ REVIEW LẠI**. T4 SUB-01: targeted **19/19 pass**, **CHỜ REVIEW**; T5–T8 chưa có code. Chi tiết T3: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-wb-10r.md`; T4: `2026-12-10-t4.md`.
 - Tài liệu liên quan: `01-khao-sat-hien-trang-workbuddy.md` (mục 0.3, `IsLocked` không đồng bộ sau fail-safe), `04-theo-doi-trien-khai.md` (tracker).
 
 ## 11. Trạng thái triển khai T1–T2 (WB-09, đã nghiệm thu loopback 10/12/2026)

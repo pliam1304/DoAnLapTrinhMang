@@ -8,7 +8,7 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 
 ## Cập nhật review mới nhất — 10/12/2026
 
-Codex chấp nhận OC-07/P2d1 tại `f6f1c95` (code `2988a6b`), full suite độc lập **171/171 pass, 35 s**, phạm vi loopback. Trước đó OC-06R/P2c4 được chấp nhận tại `7012267` (code `30457a2`), **164/164 pass, 35 s**. Các nhãn CHỜ REVIEW OC-05R4/OC-06R/OC-07 bên dưới là lịch sử đã được cập nhật bởi kết luận này. P2 còn retry/ACK replay: OC-08/P2d2 là **thiết kế chưa review toàn bộ**; **T1–T2 đã nghiệm thu loopback** (WB-09, code `8caf06a`, docs `f85a7d1`, Codex chạy độc lập **182/182 pass, 35 s**, `git diff --check` sạch); **T3 chưa nghiệm thu** — Codex review WB-10 tại `8b98492`/`bfac55` (193/193 nhưng có R1–R3), **WB-10R đã sửa R1–R3 và chờ review lại**; T4–T8 **chưa làm**. **Chưa nghiệm thu retry end-to-end.** Chưa nghiệm thu Windows/LAN/30 máy. Chi tiết: `nguyen-log/04-kiem-thu/2026-12-10-review-oc-07.md`, `2026-12-10-review-wb-09.md`, `2026-12-10-review-wb-10.md`, `2026-12-10-wb-10r.md`.
+Codex chấp nhận OC-07/P2d1 tại `f6f1c95` (code `2988a6b`), full suite độc lập **171/171 pass, 35 s**, phạm vi loopback. Trước đó OC-06R/P2c4 được chấp nhận tại `7012267` (code `30457a2`), **164/164 pass, 35 s**. Các nhãn CHỜ REVIEW OC-05R4/OC-06R/OC-07 bên dưới là lịch sử đã được cập nhật bởi kết luận này. P2 còn retry/ACK replay: OC-08/P2d2 là **thiết kế chưa review toàn bộ**; **T1–T2 đã nghiệm thu loopback** (WB-09, code `8caf06a`, docs `f85a7d1`, Codex chạy độc lập **182/182 pass, 35 s**, `git diff --check` sạch); **T3 chưa nghiệm thu** — Codex review WB-10 tại `8b98492`/`bfacb55` (193/193 nhưng có R1–R3), **WB-10R đã sửa R1–R3 và chờ review lại**; T4–T8 **chưa làm**. **Chưa nghiệm thu retry end-to-end.** Chưa nghiệm thu Windows/LAN/30 máy. Chi tiết: `nguyen-log/04-kiem-thu/2026-12-10-review-oc-07.md`, `2026-12-10-review-wb-09.md`, `2026-12-10-review-wb-10.md`, `2026-12-10-wb-10r.md`.
 
 ## Phase và cổng hoàn thành
 
@@ -428,11 +428,11 @@ Base `f85a7d1`. Phạm vi: **chỉ T3** — registry lưu bằng chứng của l
 - **Giới hạn.** Loopback macOS; chưa LAN/Windows/30 máy/TLS/UI/OS thật/benchmark; descriptor giữ tham chiếu phiên (tối đa 128 object, tối đa 10 phút); chưa có caller production tạo attempt > 0 nên phần "attempt cũ không ghi đè" kiểm bằng API registry; `graphify` vẫn không dùng được (binary chưa cài, repo không có `graphify-out/`, skill thuộc dự án khác) → rà call site thủ công.
 - **Retry vẫn là cải tiến nội bộ**, không phải yêu cầu giảng viên (F04 chỉ yêu cầu alert + đếm `ALERT_READ`).
 
-**CHƯA NGHIỆM THU** — Codex review `8b98492`/`bfac55`: 193/193 pass, 35 s, `git diff --check` sạch, nhưng có R1–R3 (xem `nguyen-log/04-kiem-thu/2026-12-10-review-wb-10.md`). WB-10R sửa các finding này; T4–T8 vẫn chưa mở.
+**CHƯA NGHIỆM THU** — Codex review `8b98492`/`bfacb55`: 193/193 pass, 35 s, `git diff --check` sạch, nhưng có R1–R3 (xem `nguyen-log/04-kiem-thu/2026-12-10-review-wb-10.md`). WB-10R sửa các finding này; T4–T8 vẫn chưa mở.
 
 ## WB-10R / P2d2 T3 — sửa R1–R3 sau review (10/12/2026)
 
-Base `bfac55`. Chỉ sửa ba finding; **không** mở T4–T8, không đổi wire, không endpoint retry.
+Base `bfacb55`. Chỉ sửa ba finding; **không** mở T4–T8, không đổi wire, không endpoint retry.
 
 - **R1 — đồng hồ.** `RetryDescriptor` giữ `FirstSentAtUtc` (audit) **và** `FirstSentAtElapsed` (đơn điệu). `RetryDescriptorRegistry` nhận hai seam độc lập: `Func<TimeSpan>` (mặc định `Stopwatch.GetElapsedTime`) và `Func<DateTimeOffset>` (audit). TTL/eviction chỉ dùng elapsed. Regression: UTC lùi 1 giờ/tiến 2 ngày không đổi TTL; eviction theo elapsed dù UTC đảo thứ tự.
 - **R2 — danh tính kết quả.** Thêm `PendingCommandRegistration` cho mỗi lần đăng ký; `PendingCommandResult.Registration`; `TryAttachResult(result)` bỏ tham số phiên và chỉ ghép khi `ReferenceEquals(descriptor.Registration, result.Registration)`. Rà 5 đường ACK/register/expiry/close/write-fail. Regression: ACK ở A làm expire B ⇒ descriptor B vẫn `Expired`; kết quả cũ sau evict/reinsert cùng key/attempt không ghép.
@@ -442,4 +442,11 @@ Base `bfac55`. Chỉ sửa ba finding; **không** mở T4–T8, không đổi wi
 - **Ràng buộc T4.** `TryAdd` giữ descriptor cũ khi key còn sống; retry phải cập nhật descriptor hiện có (attempt/registration/terminal) bằng API riêng, không dựa vào `TryAdd`.
 - **Giới hạn.** Loopback macOS; chưa LAN/Windows/30 máy/TLS/UI/OS thật/benchmark; chưa có caller production tạo attempt > 0; graphify vẫn không dùng được.
 
-**CHỜ REVIEW LẠI** — không push/merge/amend; T4–T8 chưa mở.
+**CHỜ REVIEW LẠI** — không push/merge/amend; T4 đã triển khai quyết định thuần ở SUB-01, T5–T8 chưa mở.
+
+## SUB-01 / P2d2 T4 — quyết định retry (10/12/2026)
+
+`RetryDecisionPolicy` trả đúng bảy outcome của hợp đồng: `Allowed`, `CoalescedPending`, `CachedFinal`,
+`DeniedKind`, `DeniedHorizon`, `DeniedAttempts`, `MissingDescriptor`; có `RetryCapacityState` riêng để
+phân biệt pending tồn tại với sổ đầy. Policy thuần, không socket/endpoint, không consume attempt. Test
+targeted **19/19 pass**; full suite chờ chạy. **CHỜ REVIEW**. T5–T8 chưa mở.

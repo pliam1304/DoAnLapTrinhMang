@@ -537,6 +537,15 @@ Chi tiết + bảng đỏ/xanh: `04-kiem-thu/2026-12-10-wb-10r.md`; review: `04-
 
 **Test "không xảy ra" cần tất định.** Để chứng minh ACK của A purge entry của B (thay vì vòng hết hạn purge trước), hạ `expiryPollInterval` xuống 1 giờ bằng tham số constructor. Vòng hết hạn là tham số vận hành thật, không phải hack test; đừng dựa vào "loopback nhanh nên ACK thắng".
 
-**Phục hồi mutation phải làm mới mtime.** `cp` bản backup giữ mtime cũ hơn DLL đã build từ mutation ⇒ MSBuild bỏ qua biên dịch và test chạy trên code mutation. Sau khi phục hồi: `touch` file (hoặc `cp -p` từ bản mới) rồi `dotnet build --no-incremental` trước khi tin kết quả. Một lần full suite đã báo đỏ giả vì đúng lỗi này.
+**Phục hồi mutation cần kiểm tra trạng thái build.** Trong một lần phục hồi, file có mtime cũ hơn DLL hiện có và build incremental không biên dịch lại; đã dùng `touch` + `dotnet build --no-incremental`. Đây là hiện tượng của lần chạy đó, chưa đủ chứng cứ để khẳng định chung `cp`/mtime luôn khiến MSBuild bỏ qua rebuild.
 
 **`TryAdd` không phải API "làm mới" descriptor.** Khi key còn sống, `TryAdd` trả descriptor cũ (giữ registration cũ). T4/T5 retry phải cập nhật descriptor hiện có (attempt, registration, reset terminal) bằng API riêng; nếu chỉ gọi `TryAdd` lần nữa, kết quả của attempt mới sẽ không ghép được.
+
+### SUB-01 / P2d2 T4 — quyết định retry (10/12/2026)
+
+Codex subagent **GPT-5.6 Luna** triển khai `RetryDecisionPolicy` thuần: bảy outcome theo hợp đồng, policy
+LOCK/UNLOCK/ALERT, cache kết quả cuối, horizon 10 phút từ elapsed phát đầu, tối đa 3 attempt và fingerprint
+không đổi. `RetryCapacityState` là metadata riêng (`Available`/`PendingExists`/`Full`), không giả vờ là
+reservation. Không endpoint, socket, Agent snapshot hay registry mutation; caller tương lai phải reserve và
+cập nhật descriptor dưới semantics atomic của ledger. Targeted **19/19 pass**; full suite là bước bắt buộc
+trước nghiệm thu.
