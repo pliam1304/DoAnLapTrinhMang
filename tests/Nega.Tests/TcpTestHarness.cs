@@ -236,7 +236,8 @@ internal sealed class Peer : IAsyncDisposable
         bool success = true,
         string detail = "ack",
         string hostname = "TEST-PC",
-        int attempt = 0)
+        int attempt = 0,
+        bool? currentLocked = null)
     {
         return SendJsonAsync(PacketType.Ack, new AckResponsePayload
         {
@@ -246,7 +247,8 @@ internal sealed class Peer : IAsyncDisposable
             Hostname = hostname,
             CommandType = commandType,
             Success = success,
-            Detail = detail
+            Detail = detail,
+            CurrentLocked = currentLocked
         });
     }
 

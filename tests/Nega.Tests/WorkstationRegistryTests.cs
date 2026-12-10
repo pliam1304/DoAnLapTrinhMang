@@ -6,6 +6,57 @@ namespace Nega.Tests;
 public sealed class WorkstationRegistryTests
 {
     [Fact]
+    public void AckSnapshot_UpdatesLockStateEvenWhenCommandFailed()
+    {
+        var registry = new WorkstationRegistry();
+        registry.UpsertFromTcpHandshake(new HandshakePayload
+        {
+            ClientId = "snapshot-ack",
+            Hostname = "SNAPSHOT",
+            IsSimulated = true
+        }, "127.0.0.1");
+        WorkstationState state = registry.GetById("snapshot-ack")!;
+        state.IsLocked = true;
+
+        registry.UpdateAckState(new AckResponsePayload
+        {
+            ClientId = "snapshot-ack",
+            CommandType = "LOCK",
+            Success = false,
+            CurrentLocked = false,
+            Detail = "fail-safe đã mở"
+        });
+
+        Assert.False(state.IsLocked);
+        Assert.Equal("fail-safe đã mở", state.LastAckDetail);
+    }
+
+    [Fact]
+    public void AckLegacyNullSnapshot_FallsBackOnlyForSuccessfulCommand()
+    {
+        var registry = new WorkstationRegistry();
+        registry.UpsertFromTcpHandshake(new HandshakePayload
+        {
+            ClientId = "legacy-ack",
+            Hostname = "LEGACY",
+            IsSimulated = true
+        }, "127.0.0.1");
+        WorkstationState state = registry.GetById("legacy-ack")!;
+
+        registry.UpdateAckState(new AckResponsePayload
+        {
+            ClientId = "legacy-ack", CommandType = "LOCK", Success = true, CurrentLocked = null
+        });
+        Assert.True(state.IsLocked);
+
+        registry.UpdateAckState(new AckResponsePayload
+        {
+            ClientId = "legacy-ack", CommandType = "LOCK", Success = false, CurrentLocked = null
+        });
+        Assert.True(state.IsLocked);
+    }
+
+    [Fact]
     public void UpsertFromUdpDiscovery_RegistersNewAndUpdatesExisting()
     {
         var registry = new WorkstationRegistry();

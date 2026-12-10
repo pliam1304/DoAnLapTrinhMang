@@ -475,7 +475,8 @@ public sealed class PendingAckLedgerTests
             string commandId = await peer.ReadCommandIdAsync(PacketType.CmdLockInput, WaitTimeout);
 
             // ACK hợp lệ về danh tính nhưng Agent báo thực thi thất bại: không được bật IsLocked.
-            await peer.SendAckAsync(commandId, "LOCK", "fail-01", success: false, detail: "không khóa được");
+            registry.GetById("fail-01")!.IsLocked = true;
+            await peer.SendAckAsync(commandId, "LOCK", "fail-01", success: false, detail: "không khóa được", currentLocked: false);
             await BarrierAsync(peer, registry, "fail-01");
 
             WorkstationState state = registry.GetById("fail-01")!;

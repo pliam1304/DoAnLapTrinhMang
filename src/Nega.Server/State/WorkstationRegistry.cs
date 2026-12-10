@@ -189,9 +189,13 @@ public sealed class WorkstationRegistry
         state.LastSeenUtc = DateTimeOffset.UtcNow;
         state.LastAckDetail = ack.Detail;
 
-        // ACK Success=false là Agent báo thực thi thất bại: vẫn ghi nhận liên lạc và chi tiết, nhưng
-        // không được suy ra trạng thái thành công (khóa đã bật, máy đang chờ tắt, …).
-        if (ack.Success)
+        // CurrentLocked là snapshot authoritative từ Agent, kể cả khi Success=false (ví dụ LOCK cũ
+        // đã bị fail-safe mở). Agent cũ gửi null nên chỉ khi Success=true mới fallback theo command type.
+        if (ack.CommandType is "LOCK" or "UNLOCK" && ack.CurrentLocked is { } snapshot)
+        {
+            state.IsLocked = snapshot;
+        }
+        else if (ack.Success)
         {
             switch (ack.CommandType)
             {
