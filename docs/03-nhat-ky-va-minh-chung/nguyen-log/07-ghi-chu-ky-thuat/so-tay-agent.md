@@ -547,5 +547,5 @@ Codex subagent **GPT-5.6 Luna** triển khai `RetryDecisionPolicy` thuần: bả
 LOCK/UNLOCK/ALERT, cache kết quả cuối, horizon 10 phút từ elapsed phát đầu, tối đa 3 attempt và fingerprint
 không đổi. `RetryCapacityState` là metadata riêng (`Available`/`PendingExists`/`Full`), không giả vờ là
 reservation. Không endpoint, socket, Agent snapshot hay registry mutation; caller tương lai phải reserve và
-cập nhật descriptor dưới semantics atomic của ledger. Targeted **19/19 pass**; full suite là bước bắt buộc
-trước nghiệm thu.
+cập nhật descriptor dưới semantics atomic của ledger. Targeted **19/19 pass**; full suite **201/201 pass,
+34 s** sau bổ sung ledger classification.

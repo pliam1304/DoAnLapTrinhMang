@@ -449,4 +449,4 @@ Base `bfacb55`. Chỉ sửa ba finding; **không** mở T4–T8, không đổi w
 `RetryDecisionPolicy` trả đúng bảy outcome của hợp đồng: `Allowed`, `CoalescedPending`, `CachedFinal`,
 `DeniedKind`, `DeniedHorizon`, `DeniedAttempts`, `MissingDescriptor`; có `RetryCapacityState` riêng để
 phân biệt pending tồn tại với sổ đầy. Policy thuần, không socket/endpoint, không consume attempt. Test
-targeted **19/19 pass**; full suite chờ chạy. **CHỜ REVIEW**. T5–T8 chưa mở.
+targeted **19/19 pass**, full suite **201/201 pass, 34 s**. **CHỜ REVIEW**. T5–T8 chưa mở.
