@@ -487,3 +487,17 @@ targeted T4/T6/T7/ledger **81/81 pass** (19 + 28 + 7 + 27). Review giữ nguyên
 - T7 snapshot/stale/failed ACK đúng trên gate accepted/unit-harness, nhưng **chưa có integration
   Agent thật + TcpControlServer thật** cho LOCK → fail-safe → retry → ACK `CurrentLocked=false`
   → registry false. Hai test T7 mới không phải bằng chứng end-to-end.
+
+## Review độc lập SUB-04 (10/12/2026)
+
+Review tại `7a0def8`/`98777ba`: F3 loopback Agent thật + `TcpControlServer` thật đạt **1/1**;
+targeted handoff phiên mới/F3/shutdown **3/3**. Regression bổ sung phát hiện F1 chưa đóng:
+packet phiên cũ cùng `Attempt` vẫn có thể reclaim `ReplyCallback`, và các đường gửi đọc
+`ReplyAttempt`/callback bằng hai lock riêng, chưa có snapshot tuple nguyên tử. Full suite độc lập
+**209 pass, 1 fail / 210** (failure là regression `Alert_SameAttemptFromOldSessionCannotReclaimNewOwner`).
+
+F3 nay assert rõ registry stale `true` sau Agent fail-safe trước retry, rồi `false` sau ACK
+`CurrentLocked=false`/`AckFailed`; tuy nhiên attempt 1 vẫn đăng ký qua `LedgerForTest` vì chưa
+có T5 endpoint. SHUTDOWN/CANCEL tiếp tục không có descriptor và duplicate không handoff.
+F2 reservation/advance atomic vẫn ngoài phạm vi và chưa triển khai. **CHỜ REVIEW LẠI**, T5
+chưa mở. Chi tiết: `nguyen-log/04-kiem-thu/2026-12-10-review-sub-04-01.md`.

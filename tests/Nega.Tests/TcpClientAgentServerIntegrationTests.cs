@@ -161,6 +161,9 @@ public sealed class TcpClientAgentServerIntegrationTests
             await TcpTestHarness.WaitUntilAsync(
                 () => !agent.ControlExecutor.IsLocked, "Agent chưa fail-safe unlock", TimeSpan.FromSeconds(5));
             Assert.False(agent.ControlExecutor.IsLocked);
+            Assert.True(
+                registry.GetById(ClientId)!.IsLocked,
+                "Registry phải còn stale locked trước khi retry cung cấp snapshot false");
 
             (secondServer, int restartedPort) = await TcpTestHarness.StartServerAsync(
                 registry, telemetry, maxConnections: 4, pingIntervalMs: 1_000, pongTimeoutMs: 2_000, port: port);

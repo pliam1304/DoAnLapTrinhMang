@@ -892,6 +892,68 @@ public sealed class RemoteControlExecutorTests
         Assert.Equal(2, reply.Attempt);
     }
 
+    [Fact]
+    public async Task Alert_SameAttemptFromOldSessionCannotReclaimNewOwner()
+    {
+        var delay = new ManualDelay();
+        var oldAcks = new List<AckResponsePayload>();
+        var newAcks = new List<AckResponsePayload>();
+        var ackObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Func<AckResponsePayload, Task> oldCallback = ack =>
+        {
+            oldAcks.Add(ack);
+            ackObserved.TrySetResult();
+            return Task.CompletedTask;
+        };
+        Func<AckResponsePayload, Task> newCallback = ack =>
+        {
+            newAcks.Add(ack);
+            ackObserved.TrySetResult();
+            return Task.CompletedTask;
+        };
+        Func<AckResponsePayload, Task> currentCallback = oldCallback;
+        var executor = new RemoteControlExecutor(
+            "sim", "SIM", true, oldCallback,
+            delayAsync: delay.DelayAsync,
+            ackCallbackProvider: () => currentCallback);
+
+        executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
+        {
+            AlertId = "owner-handoff",
+            Title = "T",
+            Message = "M",
+            RequireAck = true,
+            Attempt = 0
+        });
+        await delay.FirstStarted.WaitAsync(TimeSpan.FromSeconds(5));
+
+        currentCallback = newCallback;
+        executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
+        {
+            AlertId = "owner-handoff",
+            Title = "T",
+            Message = "M",
+            RequireAck = true,
+            Attempt = 1
+        });
+
+        // Packet from the old session arrives after handoff with the same attempt.
+        currentCallback = oldCallback;
+        executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
+        {
+            AlertId = "owner-handoff",
+            Title = "T",
+            Message = "M",
+            RequireAck = true,
+            Attempt = 1
+        });
+
+        delay.Release(0);
+        await ackObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(oldAcks);
+        Assert.Equal(1, Assert.Single(newAcks).Attempt);
+    }
+
     private static RemoteControlExecutor CreateExecutor(
         Func<AckResponsePayload, Task> ack,
         FakeClock? clock = null,
