@@ -44,7 +44,9 @@ public sealed class TcpControlServer : BackgroundService
 
     // Vòng hết hạn chủ động thuộc vòng đời Server: không phụ thuộc traffic mới. Poll 100 ms là
     // lựa chọn thiết kế cho quy mô phòng máy nhỏ, chưa đo tải; deadline trong ledger vẫn đơn điệu.
-    private static readonly TimeSpan ExpiryPollInterval = TimeSpan.FromMilliseconds(100);
+    // Là tham số constructor (không phải hằng) để test R2 hạ được tần suất vòng này và để vận hành chỉnh.
+    private static readonly TimeSpan DefaultExpiryPollInterval = TimeSpan.FromMilliseconds(100);
+    private readonly TimeSpan _expiryPollInterval;
     private Task? _expiryLoop;
 
     // Chỉ một phiên hiện hành cho mỗi ClientId; _sessionGate giữ dictionary phiên và trạng thái registry luôn khớp nhau.
@@ -71,7 +73,8 @@ public sealed class TcpControlServer : BackgroundService
         TimeSpan? pendingTtl = null,
         int pingIntervalMs = ProtocolConstants.TcpPingIntervalMs,
         int pongTimeoutMs = ProtocolConstants.TcpPongTimeoutMs,
-        RetryDescriptorRegistry? retryDescriptors = null)
+        RetryDescriptorRegistry? retryDescriptors = null,
+        TimeSpan? expiryPollInterval = null)
     {
         if (maxConnections < 1)
         {
@@ -119,6 +122,12 @@ public sealed class TcpControlServer : BackgroundService
         if (_pendingTtl <= TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(pendingTtl), _pendingTtl, "Hạn sổ lệnh phải lớn hơn 0.");
+        }
+
+        _expiryPollInterval = expiryPollInterval ?? DefaultExpiryPollInterval;
+        if (_expiryPollInterval <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(expiryPollInterval), _expiryPollInterval, "Chu kỳ vòng hết hạn phải lớn hơn 0.");
         }
     }
 
@@ -223,7 +232,7 @@ public sealed class TcpControlServer : BackgroundService
 
     /// <summary>
     /// Vòng hết hạn chủ động. Chạy dù không có traffic mới; mỗi vòng lấy deadline gần nhất từ ledger
-    /// (đồng hồ đơn điệu) nhưng không ngủ quá <see cref="ExpiryPollInterval"/> để entry mới có hạn
+    /// (đồng hồ đơn điệu) nhưng không ngủ quá <see cref="_expiryPollInterval"/> để entry mới có hạn
     /// ngắn vẫn được xử lý đúng lúc. Log được ghi ngoài lock của ledger.
     /// </summary>
     private async Task CommandExpiryLoopAsync(CancellationToken ct)
@@ -232,10 +241,10 @@ public sealed class TcpControlServer : BackgroundService
         {
             while (!ct.IsCancellationRequested)
             {
-                TimeSpan wait = _ledger.TimeUntilNextExpiry() ?? ExpiryPollInterval;
-                if (wait > ExpiryPollInterval)
+                TimeSpan wait = _ledger.TimeUntilNextExpiry() ?? _expiryPollInterval;
+                if (wait > _expiryPollInterval)
                 {
-                    wait = ExpiryPollInterval;
+                    wait = _expiryPollInterval;
                 }
                 else if (wait < TimeSpan.Zero)
                 {
@@ -258,8 +267,9 @@ public sealed class TcpControlServer : BackgroundService
         {
             PendingCommandResult result = results[i];
 
-            // Vòng hết hạn chạy theo đồng hồ nên không còn giữ phiên: ghép theo danh tính + attempt.
-            _retryDescriptors.TryAttachResult(null, result);
+            // Danh sách này có thể chứa kết quả của **máy khác** (purge toàn cục của TryRegister), nên
+            // ghép theo registration của chính result — không suy từ caller/phiên đang log.
+            _retryDescriptors.TryAttachResult(result);
 
             if (result.Kind != PendingCommandResultKind.Expired)
             {
@@ -294,6 +304,13 @@ public sealed class TcpControlServer : BackgroundService
 
     /// <summary>Test seam: vòng hết hạn chủ động, để chứng minh Stop đã cancel + await nó.</summary>
     internal Task? ExpiryLoopForTest => _expiryLoop;
+
+    /// <summary>
+    /// Test seam: chạy **ngay sau** khi pending được đăng ký và **trước** khi descriptor retry được tạo.
+    /// Cửa sổ này là thật trong sản phẩm (close/expiry/write-fail của luồng khác có thể chen vào), nhưng
+    /// không thể tái hiện tất định bằng sleep. Null trong sản phẩm — không đổi hành vi khi không đặt.
+    /// </summary>
+    internal Action<ClientSession, PendingCommandSpec>? AfterRegisterOverride { get; set; }
 
     /// <summary>
     /// Ảnh chụp kết quả lệnh gần nhất (mới nhất trước), tối đa <paramref name="maxCount"/>.
@@ -639,7 +656,11 @@ public sealed class TcpControlServer : BackgroundService
         {
             // Đăng ký **trước** write và chỉ khi target đã tới lượt: ACK có thể về trước khi
             // await SendPacketAsync trả về, nên đăng ký sau sẽ làm mất ACK đến nhanh.
-            if (!_ledger.TryRegister(session, spec, out IReadOnlyList<PendingCommandResult> expired))
+            if (!_ledger.TryRegister(
+                session,
+                spec,
+                out PendingCommandRegistration? registration,
+                out IReadOnlyList<PendingCommandResult> expired))
             {
                 LogExpiredResults(expired);
                 _telemetry.AddLog(
@@ -651,12 +672,17 @@ public sealed class TcpControlServer : BackgroundService
             LogExpiredResults(expired);
             registered = true;
 
+            // Cửa sổ thật giữa đăng ký pending và tạo descriptor: close/expiry/write-fail của luồng khác
+            // có thể kết thúc entry ngay tại đây. Descriptor tạo sau vẫn phải thấy terminal (đọc từ
+            // registration), nếu không nó treo "đang chờ" dù ledger đã kết thúc.
+            AfterRegisterOverride?.Invoke(session, spec);
+
             // Descriptor tạo sau khi pending đã đăng ký và **trước** khi ghi: lệnh ghi hỏng vẫn có bản ghi
             // để retry (WriteFailed là kết quả được phép retry), còn lệnh bị từ chối đăng ký thì không có
             // descriptor vì nó chưa từng được phát. Sổ descriptor đầy/đóng không bao giờ chặn lệnh.
             if (seed is { } descriptorSeed)
             {
-                _retryDescriptors.TryAdd(session, packet, spec, descriptorSeed);
+                _retryDescriptors.TryAdd(session, packet, spec, descriptorSeed, registration!);
             }
 
             sent = await session.SendPacketAsync(packet, ct).ConfigureAwait(false);
@@ -677,8 +703,8 @@ public sealed class TcpControlServer : BackgroundService
                 if (failed is not null)
                 {
                     // Kết quả WriteFailed là kết quả của attempt này; ghép vào descriptor để T4 biết
-                    // trạng thái cuối mà không phải suy từ log.
-                    _retryDescriptors.TryAttachResult(session, failed);
+                    // trạng thái cuối mà không phải suy từ log. Danh tính lấy từ result (registration).
+                    _retryDescriptors.TryAttachResult(failed);
                     _telemetry.AddLog(
                         "ACK-WRITE",
                         $"Không ghi được lệnh {failed.CommandId} tới {failed.ClientId}; chưa có xác nhận thực thi.");

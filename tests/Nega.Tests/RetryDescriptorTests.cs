@@ -10,8 +10,8 @@ namespace Nega.Tests;
 /// <summary>
 /// P2d2/T3: sổ descriptor retry. Mọi test đi qua **đường phát lệnh thật** (Server + Peer trên loopback)
 /// để chứng minh descriptor được tạo đúng chỗ, đúng payload và đúng danh tính — không dựng descriptor tay
-/// rồi kiểm lại chính nó. Chỉ phần "thông tin tới muộn" và "đóng sổ" mới gọi thẳng API registry vì chưa có
-/// caller production nào tạo được attempt &gt; 0 (endpoint retry là T5).
+/// rồi kiểm lại chính nó. Chỉ phần "kết quả cũ sau evict/reinsert" mới gọi thẳng API registry vì production
+/// hiện không tạo được hai lần đăng ký cùng (ClientId, CommandId) — chưa có endpoint retry (T5).
 /// </summary>
 public sealed class RetryDescriptorTests
 {
@@ -137,7 +137,11 @@ public sealed class RetryDescriptorTests
         var registry = new WorkstationRegistry();
         var telemetry = new TelemetryService();
         var clock = new ManualClock(new DateTimeOffset(2026, 12, 10, 8, 0, 0, TimeSpan.Zero));
-        var (server, port) = await StartServerAsync(registry, telemetry, retryCapacity: 2, retryClock: () => clock.Now);
+        var (server, port) = await StartServerAsync(
+            registry, telemetry,
+            retryCapacity: 2,
+            retryElapsed: () => clock.Elapsed,
+            retryUtcNow: () => clock.UtcNow);
         try
         {
             await using Peer peer = await Peer.ConnectAsync(port);
@@ -167,7 +171,10 @@ public sealed class RetryDescriptorTests
         var registry = new WorkstationRegistry();
         var telemetry = new TelemetryService();
         var clock = new ManualClock(new DateTimeOffset(2026, 12, 10, 8, 0, 0, TimeSpan.Zero));
-        var (server, port) = await StartServerAsync(registry, telemetry, retryClock: () => clock.Now);
+        var (server, port) = await StartServerAsync(
+            registry, telemetry,
+            retryElapsed: () => clock.Elapsed,
+            retryUtcNow: () => clock.UtcNow);
         try
         {
             await using Peer peer = await Peer.ConnectAsync(port);
@@ -192,7 +199,10 @@ public sealed class RetryDescriptorTests
         var registry = new WorkstationRegistry();
         var telemetry = new TelemetryService();
         var clock = new ManualClock(new DateTimeOffset(2026, 12, 10, 8, 0, 0, TimeSpan.Zero));
-        var (server, port) = await StartServerAsync(registry, telemetry, retryClock: () => clock.Now);
+        var (server, port) = await StartServerAsync(
+            registry, telemetry,
+            retryElapsed: () => clock.Elapsed,
+            retryUtcNow: () => clock.UtcNow);
         try
         {
             await using Peer peer = await Peer.ConnectAsync(port);
@@ -206,6 +216,94 @@ public sealed class RetryDescriptorTests
             // Đọc ở giữa cửa sổ không được gia hạn: mốc vẫn tính từ lần phát đầu.
             clock.Advance(TimeSpan.FromMinutes(5));
             Assert.Null(server.RetryDescriptorsForTest.TryGet("read-01", id));
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    /// <summary>
+    /// R1 (WB-10R): TTL chỉ theo đồng hồ đơn điệu. UTC nhảy lùi/tiến — NTP chỉnh giờ — không được làm
+    /// descriptor sống lâu hơn hay chết sớm; mốc UTC chỉ là audit.
+    /// </summary>
+    [Fact]
+    public async Task UtcJump_DoesNotChangeRetention()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var clock = new ManualClock(new DateTimeOffset(2026, 12, 10, 8, 0, 0, TimeSpan.Zero));
+        var (server, port) = await StartServerAsync(
+            registry, telemetry,
+            retryElapsed: () => clock.Elapsed,
+            retryUtcNow: () => clock.UtcNow);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("utc-01");
+            await WaitUntilAsync(() => registry.GetById("utc-01")?.IsTcpConnected == true, "handshake");
+            string id = await SendLockAndReadIdAsync(server, peer, "utc-01");
+
+            RetryDescriptor descriptor = server.RetryDescriptorsForTest.TryGet("utc-01", id)!;
+            Assert.Equal(clock.UtcNow, descriptor.FirstSentAtUtc);
+
+            clock.Advance(TimeSpan.FromMinutes(10) - TimeSpan.FromSeconds(1));
+
+            // UTC lùi 1 giờ: nếu TTL tính bằng UTC thì descriptor sẽ sống quá 10 phút.
+            clock.JumpUtc(TimeSpan.FromHours(-1));
+            Assert.Equal(1, server.RetryDescriptorsForTest.Count);
+            Assert.NotNull(server.RetryDescriptorsForTest.TryGet("utc-01", id));
+
+            // UTC tiến 2 ngày: nếu TTL tính bằng UTC thì descriptor chết ngay.
+            clock.JumpUtc(TimeSpan.FromDays(2));
+            Assert.Equal(1, server.RetryDescriptorsForTest.Count);
+            Assert.NotNull(server.RetryDescriptorsForTest.TryGet("utc-01", id));
+
+            // Đúng 10:00 theo đồng hồ đơn điệu mới hết hạn.
+            clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.Equal(0, server.RetryDescriptorsForTest.Count);
+            Assert.Null(server.RetryDescriptorsForTest.TryGet("utc-01", id));
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    /// <summary>
+    /// R1 (WB-10R): "cũ nhất" phải theo thứ tự đơn điệu, không theo UTC. Ở đây UTC bị đảo thứ tự so với
+    /// thứ tự phát thật, nên eviction theo UTC sẽ đẩy nhầm máy gửi sau.
+    /// </summary>
+    [Fact]
+    public async Task Eviction_OrdersByMonotonicElapsedNotUtc()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var clock = new ManualClock(new DateTimeOffset(2026, 12, 10, 8, 0, 0, TimeSpan.Zero));
+        var (server, port) = await StartServerAsync(
+            registry, telemetry,
+            retryCapacity: 2,
+            retryElapsed: () => clock.Elapsed,
+            retryUtcNow: () => clock.UtcNow);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("mono-01");
+            await WaitUntilAsync(() => registry.GetById("mono-01")?.IsTcpConnected == true, "handshake");
+
+            string first = await SendLockAndReadIdAsync(server, peer, "mono-01");
+            RetryDescriptor firstDescriptor = server.RetryDescriptorsForTest.TryGet("mono-01", first)!;
+
+            // UTC lùi 1 giờ trước lần phát thứ hai: mốc audit của lần sau nhỏ hơn lần trước.
+            clock.JumpUtc(TimeSpan.FromHours(-1));
+            clock.Advance(TimeSpan.FromSeconds(1));
+            string second = await SendLockAndReadIdAsync(server, peer, "mono-01");
+            RetryDescriptor secondDescriptor = server.RetryDescriptorsForTest.TryGet("mono-01", second)!;
+
+            clock.Advance(TimeSpan.FromSeconds(1));
+            string third = await SendLockAndReadIdAsync(server, peer, "mono-01");
+
+            Assert.True(
+                firstDescriptor.FirstSentAtUtc > secondDescriptor.FirstSentAtUtc,
+                "fixture phải đảo thứ tự UTC để phân biệt với thứ tự đơn điệu");
+
+            Assert.Null(server.RetryDescriptorsForTest.TryGet("mono-01", first));
+            Assert.NotNull(server.RetryDescriptorsForTest.TryGet("mono-01", second));
+            Assert.NotNull(server.RetryDescriptorsForTest.TryGet("mono-01", third));
         }
         finally { await StopServerAsync(server); }
     }
@@ -260,8 +358,12 @@ public sealed class RetryDescriptorTests
         finally { await StopServerAsync(server); }
     }
 
+    /// <summary>
+    /// Kết quả chỉ ghép theo <see cref="PendingCommandRegistration"/> của entry nguồn: kết quả dựng tay
+    /// không có registration thì không ghép, và terminal chỉ ghi một lần.
+    /// </summary>
     [Fact]
-    public async Task Result_AttachesOnlyForSameAttemptAndSession()
+    public async Task Result_AttachesOnceByRegistrationOnly()
     {
         var registry = new WorkstationRegistry();
         var telemetry = new TelemetryService();
@@ -269,13 +371,8 @@ public sealed class RetryDescriptorTests
         try
         {
             await using Peer peer = await Peer.ConnectAsync(port);
-            await using Peer other = await Peer.ConnectAsync(port);
             await peer.SendHandshakeAsync("link-01");
-            await other.SendHandshakeAsync("link-02");
-            await WaitUntilAsync(
-                () => registry.GetById("link-01")?.IsTcpConnected == true &&
-                      registry.GetById("link-02")?.IsTcpConnected == true,
-                "handshake hai máy");
+            await WaitUntilAsync(() => registry.GetById("link-01")?.IsTcpConnected == true, "handshake");
 
             string id = await SendLockAndReadIdAsync(server, peer, "link-01");
             await peer.SendAckAsync(id, "LOCK", "link-01", detail: "da khoa");
@@ -288,35 +385,29 @@ public sealed class RetryDescriptorTests
             Assert.Equal(0, descriptor.Terminal!.Attempt);
             Assert.Equal("da khoa", descriptor.Terminal.Detail);
 
-            ClientSession session = server.SessionForTest("link-01")!;
-            ClientSession otherSession = server.SessionForTest("link-02")!;
-
-            // Thông tin của lần gửi khác (attempt lệch) không được ghi đè kết quả đã có.
-            Assert.False(server.RetryDescriptorsForTest.TryAttachResult(
-                session,
-                new PendingCommandResult(id, "link-01", PendingCommandResultKind.Expired, null, null,
-                    Array.Empty<string>(), DateTimeOffset.UtcNow, attempt: 1)));
-
-            // Kết quả của phiên khác cùng danh tính cũng không được ghép.
-            Assert.False(server.RetryDescriptorsForTest.TryAttachResult(
-                otherSession,
-                new PendingCommandResult(id, "link-01", PendingCommandResultKind.Expired, null, null,
-                    Array.Empty<string>(), DateTimeOffset.UtcNow, attempt: 0)));
-
-            // Kết quả cuối chỉ ghi một lần: lần ghép thứ hai cùng attempt bị từ chối.
-            Assert.False(server.RetryDescriptorsForTest.TryAttachResult(
-                session,
-                new PendingCommandResult(id, "link-01", PendingCommandResultKind.AckFailed, "LOCK", "khac",
-                    Array.Empty<string>(), DateTimeOffset.UtcNow, attempt: 0)));
-
-            Assert.Equal(PendingCommandResultKind.Acknowledged, descriptor.TerminalKind);
+            // Kết quả thứ hai cho cùng registration bị từ chối: terminal ghi một lần.
+            var second = new PendingCommandResult(
+                id, "link-01", PendingCommandResultKind.AckFailed, "LOCK", "khac",
+                Array.Empty<string>(), DateTimeOffset.UtcNow)
+            {
+                Registration = descriptor.Registration
+            };
+            Assert.False(server.RetryDescriptorsForTest.TryAttachResult(second));
             Assert.Equal("da khoa", descriptor.Terminal!.Detail);
+
+            // Kết quả không do sổ sinh ra (không có registration) không được ghép — không suy danh tính
+            // từ caller đang log.
+            var orphan = new PendingCommandResult(
+                id, "link-01", PendingCommandResultKind.Expired, null, null,
+                Array.Empty<string>(), DateTimeOffset.UtcNow);
+            Assert.False(server.RetryDescriptorsForTest.TryAttachResult(orphan));
+            Assert.Equal(PendingCommandResultKind.Acknowledged, descriptor.TerminalKind);
         }
         finally { await StopServerAsync(server); }
     }
 
     [Fact]
-    public async Task Expiry_AttachesExpiredResultWithoutSessionReference()
+    public async Task Expiry_AttachesExpiredResultByRegistration()
     {
         var registry = new WorkstationRegistry();
         var telemetry = new TelemetryService();
@@ -328,10 +419,150 @@ public sealed class RetryDescriptorTests
             await WaitUntilAsync(() => registry.GetById("exp-01")?.IsTcpConnected == true, "handshake");
             string id = await SendLockAndReadIdAsync(server, peer, "exp-01");
 
-            // Vòng hết hạn chạy theo đồng hồ, không còn giữ phiên: vẫn phải ghép đúng theo danh tính + attempt.
+            // Vòng hết hạn chạy theo đồng hồ, không còn giữ phiên: vẫn phải ghép đúng theo registration.
             await WaitUntilAsync(
                 () => server.RetryDescriptorsForTest.TryGet("exp-01", id)?.TerminalKind == PendingCommandResultKind.Expired,
                 "kết quả Expired chưa được ghép vào descriptor");
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    /// <summary>
+    /// R2 (WB-10R): `TryAccept` dọn entry hết hạn **toàn cục**, nên danh sách `finalized` mà phiên A ghi
+    /// log có thể chứa kết quả của máy B. Kết quả phải mang danh tính từ entry nguồn — nếu suy từ phiên
+    /// đang log (A) thì descriptor của B mất `Expired` vĩnh viễn vì ledger đã gỡ entry.
+    /// </summary>
+    [Fact]
+    public async Task AckAtOtherClient_ExpiresPendingDescriptorOfOtherClient()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var clock = new ManualClock(new DateTimeOffset(2026, 12, 10, 8, 0, 0, TimeSpan.Zero));
+        var (server, port) = await StartServerAsync(
+            registry, telemetry,
+            pendingTtl: TimeSpan.FromSeconds(30),
+            ledgerClock: () => clock.UtcNow,
+            expiryPollInterval: TimeSpan.FromHours(1));
+        try
+        {
+            await using Peer peerB = await Peer.ConnectAsync(port);
+            await using Peer peerA = await Peer.ConnectAsync(port);
+            await peerB.SendHandshakeAsync("r2-b");
+            await peerA.SendHandshakeAsync("r2-a");
+            await WaitUntilAsync(
+                () => registry.GetById("r2-b")?.IsTcpConnected == true &&
+                      registry.GetById("r2-a")?.IsTcpConnected == true,
+                "handshake hai máy");
+
+            // B phát trước; A phát sau 20 s nên chỉ B quá hạn khi ACK của A tới.
+            string idB = await SendLockAndReadIdAsync(server, peerB, "r2-b");
+            clock.Advance(TimeSpan.FromSeconds(20));
+            string idA = await SendLockAndReadIdAsync(server, peerA, "r2-a");
+            clock.Advance(TimeSpan.FromSeconds(11));
+
+            await peerA.SendAckAsync(idA, "LOCK", "r2-a", detail: "a xong");
+
+            await WaitUntilAsync(
+                () => server.RetryDescriptorsForTest.TryGet("r2-a", idA)?.TerminalKind is not null,
+                "ACK của A chưa được ghép vào descriptor của A");
+
+            RetryDescriptor descriptorB = server.RetryDescriptorsForTest.TryGet("r2-b", idB)!;
+            Assert.Equal(PendingCommandResultKind.Expired, descriptorB.TerminalKind);
+            Assert.Equal("r2-b", descriptorB.Terminal!.ClientId);
+            Assert.Equal(PendingCommandResultKind.Acknowledged,
+                server.RetryDescriptorsForTest.TryGet("r2-a", idA)!.TerminalKind);
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    /// <summary>
+    /// R2 (WB-10R): kết quả cũ của generation trước không được ghép vào descriptor mới dù cùng
+    /// (ClientId, CommandId, attempt). Production chưa tạo được hai lần đăng ký cùng ID (chưa có retry),
+    /// nên trạng thái này dựng qua API registry với registration thật từ ledger.
+    /// </summary>
+    [Fact]
+    public async Task StaleResult_AfterEvictAndReinsert_DoesNotAttach()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var (server, port) = await StartServerAsync(registry, telemetry, retryCapacity: 1);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("stale-01");
+            await WaitUntilAsync(() => registry.GetById("stale-01")?.IsTcpConnected == true, "handshake");
+
+            string id = await SendLockAndReadIdAsync(server, peer, "stale-01");
+            Assert.NotNull(server.RetryDescriptorsForTest.TryGet("stale-01", id));
+
+            // Trần 1: lệnh khác đẩy descriptor của ID này ra khỏi sổ.
+            await SendLockAndReadIdAsync(server, peer, "stale-01");
+            Assert.Null(server.RetryDescriptorsForTest.TryGet("stale-01", id));
+
+            // Kết thúc entry cũ (WriteFailed) để có thể đăng ký lại đúng ID; kết quả là của generation 1.
+            ClientSession session = server.SessionForTest("stale-01")!;
+            PendingCommandResult stale = server.LedgerForTest.Remove(session, id)!;
+            Assert.Equal(PendingCommandResultKind.WriteFailed, stale.Kind);
+            Assert.Equal(0, stale.Attempt);
+
+            // Generation 2: cùng ClientId/CommandId/attempt nhưng registration khác.
+            var payload = new LockInputPayload
+            {
+                CommandId = id,
+                Locked = true,
+                Message = "lan hai",
+                FailSafeUnlockSeconds = ProtocolConstants.FailSafeAutoUnlockSeconds
+            };
+            var spec = new PendingCommandSpec(id, new[] { "LOCK" }, TimeSpan.FromSeconds(30));
+            var packet = PacketEnvelope.FromJson(PacketType.CmdLockInput, payload);
+            Assert.True(server.LedgerForTest.TryRegister(
+                session, spec, out PendingCommandRegistration? registration, out _));
+            RetryDescriptor current = server.RetryDescriptorsForTest.TryAdd(
+                session, packet, spec, new RetryDescriptorSeed("LOCK", "fp", "gv"), registration!)!;
+            Assert.NotNull(current);
+            Assert.Null(current.Terminal);
+
+            // Kết quả của generation 1 không được ghép vào descriptor của generation 2.
+            Assert.False(server.RetryDescriptorsForTest.TryAttachResult(stale));
+            Assert.Null(current.Terminal);
+        }
+        finally { await StopServerAsync(server); }
+    }
+
+    /// <summary>
+    /// R3 (WB-10R): entry có thể kết thúc **giữa** `TryRegister` và `TryAdd` (close/expiry/write-fail của
+    /// luồng khác). Descriptor tạo sau phải đọc được terminal từ registration thay vì treo "đang chờ" mãi.
+    /// Seam chạy đúng cửa sổ đó — không dùng sleep để chờ race.
+    /// </summary>
+    [Fact]
+    public async Task FinalizeBetweenRegisterAndDescriptor_DoesNotLoseTerminal()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var (server, port) = await StartServerAsync(registry, telemetry);
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("r3-01");
+            await WaitUntilAsync(() => registry.GetById("r3-01")?.IsTcpConnected == true, "handshake");
+
+            string? finalizedId = null;
+            server.AfterRegisterOverride = (session, spec) =>
+            {
+                // Đúng việc close/write-fail làm với entry: gỡ entry và ghi kết quả cuối.
+                PendingCommandResult? result = server.LedgerForTest.Remove(session, spec.CommandId);
+                Assert.NotNull(result);
+                Assert.Equal(PendingCommandResultKind.WriteFailed, result!.Kind);
+                finalizedId = result.CommandId;
+            };
+
+            Assert.Equal(1, await server.SendLockInputCommandAsync("r3-01", true));
+            Assert.NotNull(finalizedId);
+
+            RetryDescriptor descriptor = server.RetryDescriptorsForTest.TryGet("r3-01", finalizedId!)!;
+            Assert.NotNull(descriptor);
+            Assert.Equal(PendingCommandResultKind.WriteFailed, descriptor.TerminalKind);
+            Assert.Equal(0, server.LedgerForTest.Count);
         }
         finally { await StopServerAsync(server); }
     }
@@ -351,6 +582,8 @@ public sealed class RetryDescriptorTests
             await WaitUntilAsync(() => registry.GetById("stop-01")?.IsTcpConnected == true, "handshake");
             string id = await SendLockAndReadIdAsync(server, peer, "stop-01");
             ClientSession session = server.SessionForTest("stop-01")!;
+            PendingCommandRegistration registration =
+                server.RetryDescriptorsForTest.TryGet("stop-01", id)!.Registration;
             Assert.Equal(1, server.RetryDescriptorsForTest.Count);
 
             await StopServerAsync(server);
@@ -363,7 +596,7 @@ public sealed class RetryDescriptorTests
             var packet = PacketEnvelope.FromJson(PacketType.CmdLockInput, new LockInputPayload { CommandId = id });
             var spec = new PendingCommandSpec(id, new[] { "LOCK" }, TimeSpan.FromMinutes(1));
             Assert.Null(server.RetryDescriptorsForTest.TryAdd(
-                session, packet, spec, new RetryDescriptorSeed("LOCK", "fp", "gv")));
+                session, packet, spec, new RetryDescriptorSeed("LOCK", "fp", "gv"), registration));
             Assert.Equal(0, server.RetryDescriptorsForTest.Count);
 
             // Instance mới không thừa hưởng descriptor của instance trước.
@@ -391,15 +624,28 @@ public sealed class RetryDescriptorTests
         return await peer.ReadCommandIdAsync(PacketType.CmdLockInput, WaitTimeout);
     }
 
-    /// <summary>Đồng hồ điều khiển được cho tuổi descriptor: kiểm biên 10 phút mà không chờ thật.</summary>
+    /// <summary>
+    /// Hai đồng hồ tách rời: <see cref="Elapsed"/> là đồng hồ đơn điệu cho TTL/eviction,
+    /// <see cref="UtcNow"/> chỉ là mốc audit và có thể nhảy riêng để chứng minh TTL không phụ thuộc UTC.
+    /// </summary>
     private sealed class ManualClock
     {
-        private long _unixMs;
+        private long _elapsedTicks;
+        private long _utcTicks;
 
-        public ManualClock(DateTimeOffset start) => _unixMs = start.ToUnixTimeMilliseconds();
+        public ManualClock(DateTimeOffset start) => _utcTicks = start.UtcTicks;
 
-        public DateTimeOffset Now => DateTimeOffset.FromUnixTimeMilliseconds(Interlocked.Read(ref _unixMs));
+        public TimeSpan Elapsed => TimeSpan.FromTicks(Interlocked.Read(ref _elapsedTicks));
 
-        public void Advance(TimeSpan delta) => Interlocked.Add(ref _unixMs, (long)delta.TotalMilliseconds);
+        public DateTimeOffset UtcNow => new(Interlocked.Read(ref _utcTicks), TimeSpan.Zero);
+
+        public void Advance(TimeSpan delta)
+        {
+            Interlocked.Add(ref _elapsedTicks, delta.Ticks);
+            Interlocked.Add(ref _utcTicks, delta.Ticks);
+        }
+
+        /// <summary>Chỉnh riêng UTC như NTP — không đụng đồng hồ đơn điệu.</summary>
+        public void JumpUtc(TimeSpan delta) => Interlocked.Add(ref _utcTicks, delta.Ticks);
     }
 }

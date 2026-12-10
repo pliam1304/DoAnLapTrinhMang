@@ -212,8 +212,10 @@ public sealed class ClientSession : IAsyncDisposable
             PendingCommandResult result = results[i];
 
             // Ghép kết quả cuối vào descriptor retry (nếu có) trước khi log: descriptor chỉ là bằng chứng
-            // cho retry tương lai, không thay đổi kết quả hay trạng thái nghiệp vụ.
-            _retryDescriptors.TryAttachResult(this, result);
+            // cho retry tương lai, không thay đổi kết quả hay trạng thái nghiệp vụ. Danh tính lấy từ chính
+            // result (registration của entry nguồn) — danh sách `finalized` của TryAccept có thể chứa kết
+            // quả hết hạn của **máy khác**, nên không được suy từ `this`.
+            _retryDescriptors.TryAttachResult(result);
 
             switch (result.Kind)
             {

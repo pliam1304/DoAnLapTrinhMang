@@ -33,14 +33,18 @@ internal static class TcpTestHarness
         int pingIntervalMs = 60_000,
         int pongTimeoutMs = 60_000,
         int port = 0,
-        Func<DateTimeOffset>? retryClock = null,
+        Func<TimeSpan>? retryElapsed = null,
         int retryCapacity = RetryDescriptorRegistry.DefaultCapacity,
-        TimeSpan? retryRetention = null)
+        TimeSpan? retryRetention = null,
+        Func<DateTimeOffset>? retryUtcNow = null,
+        TimeSpan? expiryPollInterval = null)
     {
         // Cổng 0: server giữ cổng OS cấp suốt thời gian test, không có khoảng trống như probe-rồi-đóng.
         // pendingTtl chỉ dùng ở test cần hạn ngắn; sản phẩm dùng DefaultTtl khi không truyền.
         // ledgerClock cho phép đẩy đồng hồ của sổ lệnh mà không chờ countdown thật.
         // resultCapacity cho phép kiểm lịch sử kết quả có trần hữu hạn; resultRetention kiểm tuổi.
+        // retryElapsed là đồng hồ đơn điệu của descriptor; retryUtcNow chỉ là mốc audit (UTC nhảy không
+        // được đổi TTL/eviction). expiryPollInterval hạ tần suất vòng hết hạn để test R2 tất định.
         // Heartbeat mặc định rất dài ở các test không thuộc OC-03 để PING không chen vào fixture
         // WriteOverride; TcpHeartbeatTests truyền interval/timeout ngắn tường minh.
         var server = new TcpControlServer(
@@ -56,7 +60,8 @@ internal static class TcpTestHarness
             pendingTtl,
             pingIntervalMs,
             pongTimeoutMs,
-            new RetryDescriptorRegistry(retryCapacity, retryClock, retryRetention));
+            new RetryDescriptorRegistry(retryCapacity, retryElapsed, retryRetention, retryUtcNow),
+            expiryPollInterval);
         await server.StartAsync(CancellationToken.None);
         return (server, server.BoundPort);
     }

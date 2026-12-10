@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Nega.Common.Protocol;
 
 namespace Nega.Server.TcpServer;
@@ -18,8 +19,9 @@ public readonly record struct RetryDescriptorSeed(string Family, string Fingerpr
 /// Bất biến:
 /// * Payload là **bản sao** của đúng byte đã ghi lên wire tại lần phát đầu; registry không giữ tham chiếu
 ///   tới mảng của <see cref="PacketEnvelope"/> và không ai sửa được bản trong registry.
-/// * <see cref="Attempt"/> là lần gửi gần nhất đã đăng ký; kết quả chỉ được ghép khi cùng attempt, nên
-///   thông tin tới muộn của lần gửi trước không ghi đè bản mới.
+/// * Kết quả chỉ được ghép khi cùng <see cref="Registration"/> — tức đúng **lần đăng ký** đã sinh ra
+///   descriptor, không chỉ đúng ClientId/CommandId/attempt. Thông tin tới muộn của generation trước
+///   không ghi đè bản mới, kể cả sau evict/reinsert cùng key.
 /// * Kết quả cuối chỉ ghi một lần: kết quả đầu tiên thắng, lần ghép sau bị từ chối.
 /// * Descriptor **không** phải nguồn sự thật của lệnh đang chạy — sổ pending và lịch sử kết quả mới là.
 ///   Mất descriptor chỉ làm retry tương lai không khả dụng.
@@ -33,7 +35,9 @@ public sealed class RetryDescriptor
         RetryDescriptorSeed seed,
         int attempt,
         byte[] payload,
-        DateTimeOffset firstSentAtUtc)
+        DateTimeOffset firstSentAtUtc,
+        TimeSpan firstSentAtElapsed,
+        PendingCommandRegistration registration)
     {
         Session = session;
         ClientId = session.ClientId ?? string.Empty;
@@ -45,6 +49,8 @@ public sealed class RetryDescriptor
         Attempt = attempt;
         Payload = payload;
         FirstSentAtUtc = firstSentAtUtc;
+        FirstSentAtElapsed = firstSentAtElapsed;
+        Registration = registration;
     }
 
     /// <summary>Phiên đã nhận lệnh. T4 dùng để biết còn phiên nào để retry tới; có thể đã đóng.</summary>
@@ -67,8 +73,20 @@ public sealed class RetryDescriptor
     /// <summary>Lần gửi gần nhất đã đăng ký cho descriptor này (0 = lần đầu).</summary>
     public int Attempt { get; }
 
-    /// <summary>Mốc phát đầu tiên; tuổi descriptor tính từ đây và **không** gia hạn khi đọc.</summary>
+    /// <summary>
+    /// Mốc phát đầu theo **UTC** — chỉ để hiển thị/audit. Tuổi và thứ tự eviction **không** dùng mốc này
+    /// vì UTC có thể nhảy (NTP chỉnh giờ); xem <see cref="FirstSentAtElapsed"/>.
+    /// </summary>
     public DateTimeOffset FirstSentAtUtc { get; }
+
+    /// <summary>
+    /// Mốc phát đầu theo đồng hồ **đơn điệu** của registry. Tuổi descriptor và thứ tự "cũ nhất" tính từ
+    /// đây, nên chỉnh UTC không làm descriptor sống lâu hơn hay chết sớm.
+    /// </summary>
+    internal TimeSpan FirstSentAtElapsed { get; }
+
+    /// <summary>Registration của entry đã sinh ra descriptor; kết quả chỉ ghép khi trùng chính xác.</summary>
+    internal PendingCommandRegistration Registration { get; }
 
     /// <summary>Kết quả cuối đã ghép, null khi lệnh còn đang chờ. Ghi một lần dưới lock của registry.</summary>
     public PendingCommandResult? Terminal { get; internal set; }
@@ -91,9 +109,13 @@ public sealed class RetryDescriptor
 ///
 /// Bất biến:
 /// * Trần cứng và tuổi hữu hạn; tuổi tính từ lần phát đầu, đọc không gia hạn.
-/// * Đầy thì đẩy entry **cũ nhất** ra; không bao giờ từ chối lệnh đang phát vì sổ đầy.
+/// * Tuổi và thứ tự eviction dùng **đồng hồ đơn điệu** (`Stopwatch` khi chạy production); UTC chỉ là mốc
+///   audit. Chỉnh UTC lùi/tiến không đổi TTL hay thứ tự "cũ nhất".
+/// * Đầy thì đẩy entry **cũ nhất**; không bao giờ từ chối lệnh đang phát vì sổ đầy.
 /// * Danh tính theo (ClientId, CommandId): broadcast tới nhiều máy tạo nhiều descriptor riêng, cùng
 ///   CommandId nhưng khác ClientId.
+/// * Kết quả cuối ghép theo <see cref="PendingCommandRegistration"/> của entry nguồn, không theo caller
+///   đang ghi log — một lần log có thể chứa kết quả hết hạn của máy khác.
 /// * Không giữ descriptor cho lệnh không được retry (SHUTDOWN/CANCEL_SHUTDOWN) — đường phát tự không tạo.
 /// * <see cref="Clear"/> là một chiều: sau khi Server dừng, callback nền không tạo lại descriptor.
 /// </summary>
@@ -110,18 +132,24 @@ public sealed class RetryDescriptorRegistry
 
     private readonly object _gate = new();
     private readonly Dictionary<Key, RetryDescriptor> _entries = new();
-    private readonly Func<DateTimeOffset> _clock;
+    private readonly Func<TimeSpan> _elapsed;
+    private readonly Func<DateTimeOffset> _utcNow;
     private readonly TimeSpan _retention;
     private bool _closed;
 
-    /// <param name="now">
-    /// Seam test: nguồn giờ cho tuổi descriptor. Null dùng <see cref="DateTimeOffset.UtcNow"/>.
-    /// Không dùng đồng hồ đơn điệu vì descriptor cần mốc hiển thị/audit; seam cho phép kiểm biên 10 phút.
+    /// <param name="elapsed">
+    /// Seam test: đồng hồ **đơn điệu** cho tuổi/thứ tự, tính bằng thời gian trôi từ mốc registry tạo.
+    /// Null dùng <see cref="Stopwatch.GetElapsedTime(long)"/> từ mốc chụp trong constructor.
+    /// </param>
+    /// <param name="utcNow">
+    /// Seam test: mốc UTC chỉ để audit/hiển thị. **Không** tham gia TTL hay eviction, nên đồng hồ này
+    /// nhảy lùi/tiến cũng không đổi vòng đời descriptor.
     /// </param>
     public RetryDescriptorRegistry(
         int capacity = DefaultCapacity,
-        Func<DateTimeOffset>? now = null,
-        TimeSpan? retention = null)
+        Func<TimeSpan>? elapsed = null,
+        TimeSpan? retention = null,
+        Func<DateTimeOffset>? utcNow = null)
     {
         if (capacity < 1)
         {
@@ -136,7 +164,18 @@ public sealed class RetryDescriptorRegistry
 
         Capacity = capacity;
         _retention = effectiveRetention;
-        _clock = now ?? (() => DateTimeOffset.UtcNow);
+
+        if (elapsed is null)
+        {
+            long origin = Stopwatch.GetTimestamp();
+            _elapsed = () => Stopwatch.GetElapsedTime(origin);
+        }
+        else
+        {
+            _elapsed = elapsed;
+        }
+
+        _utcNow = utcNow ?? (static () => DateTimeOffset.UtcNow);
     }
 
     public int Capacity { get; }
@@ -150,7 +189,7 @@ public sealed class RetryDescriptorRegistry
         {
             lock (_gate)
             {
-                PruneLocked(_clock());
+                PruneLocked(_elapsed());
                 return _entries.Count;
             }
         }
@@ -161,15 +200,21 @@ public sealed class RetryDescriptorRegistry
     /// (Server đang/đã dừng) hoặc khi đã có descriptor cùng danh tính — cả hai đều không phải lỗi phát lệnh.
     /// Không bao giờ ném và không bao giờ chặn lệnh: mất descriptor chỉ làm retry tương lai không khả dụng.
     /// </summary>
+    /// <param name="registration">
+    /// Registration của entry pending vừa đăng ký. Descriptor bám vào chính registration này, không phải
+    /// (ClientId, CommandId): gửi lại cùng ID sau evict là generation khác và không được thừa hưởng kết quả cũ.
+    /// </param>
     public RetryDescriptor? TryAdd(
         ClientSession session,
         PacketEnvelope packet,
         PendingCommandSpec spec,
-        RetryDescriptorSeed seed)
+        RetryDescriptorSeed seed,
+        PendingCommandRegistration registration)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(packet);
         ArgumentNullException.ThrowIfNull(spec);
+        ArgumentNullException.ThrowIfNull(registration);
 
         if (session.ClientId is not { Length: > 0 } clientId)
         {
@@ -183,8 +228,8 @@ public sealed class RetryDescriptorRegistry
                 return null;
             }
 
-            DateTimeOffset now = _clock();
-            PruneLocked(now);
+            TimeSpan elapsed = _elapsed();
+            PruneLocked(elapsed);
 
             var key = new Key(clientId, spec.CommandId);
             if (_entries.TryGetValue(key, out RetryDescriptor? existing))
@@ -206,7 +251,15 @@ public sealed class RetryDescriptorRegistry
                 seed,
                 spec.Attempt,
                 packet.Payload.ToArray(),
-                now);
+                _utcNow(),
+                elapsed,
+                registration)
+            {
+                // Entry có thể đã kết thúc trong cửa sổ giữa TryRegister và TryAdd (close/expiry/write fail).
+                // Kết quả cuối đã nằm trên registration, nên descriptor tạo muộn vẫn thấy terminal thay vì
+                // treo "đang chờ" mãi. Trường hợp attach chạy sau khi descriptor tồn tại thì ghép bình thường.
+                Terminal = registration.Terminal
+            };
 
             _entries.Add(key, descriptor);
             return descriptor;
@@ -214,38 +267,35 @@ public sealed class RetryDescriptorRegistry
     }
 
     /// <summary>
-    /// Ghép kết quả cuối vào descriptor nếu nó thuộc đúng lần phát: cùng attempt và (khi còn giữ được phiên)
-    /// đúng phiên. Kết quả của attempt cũ, của phiên khác, hoặc khi đã có kết quả cuối đều bị bỏ qua.
+    /// Ghép kết quả cuối vào descriptor nếu nó thuộc **đúng lần đăng ký** đã sinh ra descriptor. Kết quả
+    /// của generation khác (kể cả cùng ClientId/CommandId/attempt sau evict/reinsert), kết quả không do sổ
+    /// sinh ra, hoặc descriptor đã có kết quả cuối đều bị bỏ qua.
     /// </summary>
-    /// <param name="session">
-    /// Phiên đã sinh ra kết quả; null khi nguồn gọi không còn giữ phiên (vòng hết hạn chạy theo đồng hồ).
-    /// </param>
-    public bool TryAttachResult(ClientSession? session, PendingCommandResult result)
+    /// <remarks>
+    /// Không nhận tham số phiên: danh tính lấy từ <see cref="PendingCommandResult.Registration"/>, nên
+    /// caller đang ghi log là ai không ảnh hưởng. Đây là điều kiện đủ cho "đúng attempt" vì mỗi entry
+    /// mang đúng một attempt cố định.
+    /// </remarks>
+    public bool TryAttachResult(PendingCommandResult result)
     {
         ArgumentNullException.ThrowIfNull(result);
 
-        if (result.ClientId is not { Length: > 0 })
+        PendingCommandRegistration? registration = result.Registration;
+        if (registration is null || result.ClientId is not { Length: > 0 })
         {
             return false;
         }
 
         lock (_gate)
         {
-            PruneLocked(_clock());
+            PruneLocked(_elapsed());
 
             if (!_entries.TryGetValue(new Key(result.ClientId, result.CommandId), out RetryDescriptor? descriptor))
             {
                 return false;
             }
 
-            // shortcut: vòng hết hạn không còn giữ phiên nên chỉ ghép theo danh tính + attempt; ledger đã
-            // chặn ACK sai phiên trước khi sinh kết quả. Nâng cấp khi kết quả mang được định danh phiên.
-            if (session is not null && !ReferenceEquals(descriptor.Session, session))
-            {
-                return false;
-            }
-
-            if (result.Attempt != descriptor.Attempt || descriptor.Terminal is not null)
+            if (!ReferenceEquals(descriptor.Registration, registration) || descriptor.Terminal is not null)
             {
                 return false;
             }
@@ -265,7 +315,7 @@ public sealed class RetryDescriptorRegistry
 
         lock (_gate)
         {
-            PruneLocked(_clock());
+            PruneLocked(_elapsed());
             return _entries.TryGetValue(new Key(clientId, commandId), out RetryDescriptor? descriptor)
                 ? descriptor
                 : null;
@@ -285,7 +335,7 @@ public sealed class RetryDescriptorRegistry
         }
     }
 
-    private void PruneLocked(DateTimeOffset now)
+    private void PruneLocked(TimeSpan now)
     {
         if (_entries.Count == 0)
         {
@@ -295,7 +345,8 @@ public sealed class RetryDescriptorRegistry
         List<Key>? expired = null;
         foreach (KeyValuePair<Key, RetryDescriptor> pair in _entries)
         {
-            if (now - pair.Value.FirstSentAtUtc >= _retention)
+            // Đồng hồ đơn điệu: hiệu số không âm và không bị UTC nhảy làm sai.
+            if (now - pair.Value.FirstSentAtElapsed >= _retention)
             {
                 (expired ??= new List<Key>()).Add(pair.Key);
             }
@@ -316,12 +367,12 @@ public sealed class RetryDescriptorRegistry
     private void EvictOldestLocked()
     {
         Key? oldestKey = null;
-        DateTimeOffset oldest = DateTimeOffset.MaxValue;
+        TimeSpan oldest = TimeSpan.MaxValue;
         foreach (KeyValuePair<Key, RetryDescriptor> pair in _entries)
         {
-            if (pair.Value.FirstSentAtUtc < oldest)
+            if (pair.Value.FirstSentAtElapsed < oldest)
             {
-                oldest = pair.Value.FirstSentAtUtc;
+                oldest = pair.Value.FirstSentAtElapsed;
                 oldestKey = pair.Key;
             }
         }

@@ -104,6 +104,33 @@ public sealed class PendingCommandResult
 
     /// <summary>Thời điểm ghi kết quả, chỉ để hiển thị; deadline dùng đồng hồ đơn điệu bên dưới.</summary>
     public DateTimeOffset CompletedAtUtc { get; }
+
+    /// <summary>
+    /// Registration của đúng entry đã sinh kết quả — danh tính thật để ghép kết quả với descriptor.
+    /// Không suy từ caller đang ghi log: một lần ghi log có thể nhận kết quả hết hạn của **máy khác**, và
+    /// cùng (ClientId, CommandId, Attempt) vẫn có thể là hai lần đăng ký khác nhau sau evict/reinsert.
+    /// Null với kết quả dựng tay ngoài sổ (test hợp đồng DTO).
+    /// </summary>
+    internal PendingCommandRegistration? Registration { get; init; }
+}
+
+/// <summary>
+/// Định danh một **lần đăng ký** pending (một generation), không phải một lệnh và không phải một phiên.
+/// Mỗi lần <see cref="PendingCommandLedger.TryRegister"/> thành công tạo một registration mới; gửi lại cùng
+/// (ClientId, CommandId) sau khi entry cũ kết thúc là registration khác. Kết quả cuối mang registration của
+/// entry nguồn, nên nơi ghép không phải suy danh tính từ caller.
+/// </summary>
+public sealed class PendingCommandRegistration
+{
+    private static long s_nextId;
+
+    internal PendingCommandRegistration() => Id = Interlocked.Increment(ref s_nextId);
+
+    /// <summary>Số thứ tự tăng dần, chỉ để phân biệt các generation trong log/test.</summary>
+    public long Id { get; }
+
+    /// <summary>Kết quả cuối của đúng generation này; ghi một lần dưới lock của sổ.</summary>
+    internal PendingCommandResult? Terminal { get; set; }
 }
 
 /// <summary>
@@ -184,6 +211,8 @@ public sealed class PendingCommandSpec
 /// * ACK chỉ khớp khi cùng attempt với entry; khóa sống vẫn là (ClientId, CommandId) nên không có
 ///   hai attempt cùng tồn tại cho một lệnh.
 /// * Sổ chỉ giữ tham chiếu phiên, không giữ trạng thái nghiệp vụ.
+/// * Mỗi entry có một <see cref="PendingCommandRegistration"/> riêng; kết quả cuối mang registration của
+///   entry nguồn nên nơi ghép không phải suy danh tính từ caller đang ghi log.
 /// * Deadline dùng đồng hồ đơn điệu khi chạy production; kết quả cuối được ghi đúng một lần và
 ///   lịch sử kết quả có trần dung lượng.
 /// </summary>
@@ -298,19 +327,23 @@ public sealed class PendingCommandLedger
     /// caller phải <b>từ chối gửi</b> thay vì gửi mà không theo dõi được ACK.
     /// </summary>
     public bool TryRegister(ClientSession session, PendingCommandSpec spec)
-        => TryRegister(session, spec, out _);
+        => TryRegister(session, spec, out PendingCommandRegistration? _, out IReadOnlyList<PendingCommandResult> _);
 
     /// <summary>
-    /// Như <see cref="TryRegister(ClientSession, PendingCommandSpec)"/>; trả thêm các entry đã hết hạn
-    /// được dọn trong cùng lần khóa để caller ghi log ngoài lock.
+    /// Như <see cref="TryRegister(ClientSession, PendingCommandSpec)"/>; trả thêm registration của entry vừa
+    /// tạo (danh tính để descriptor retry bám vào) và các entry đã hết hạn được dọn trong cùng lần khóa để
+    /// caller ghi log ngoài lock.
     /// </summary>
     public bool TryRegister(
         ClientSession session,
         PendingCommandSpec spec,
+        out PendingCommandRegistration? registration,
         out IReadOnlyList<PendingCommandResult> expired)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(spec);
+
+        registration = null;
 
         string? clientId = session.ClientId;
         if (string.IsNullOrEmpty(clientId))
@@ -334,7 +367,9 @@ public sealed class PendingCommandLedger
                 return false;
             }
 
-            _entries[key] = new Entry(session, spec, now + _durationToClockUnits(spec.Ttl));
+            var entry = new Entry(session, spec, now + _durationToClockUnits(spec.Ttl));
+            _entries[key] = entry;
+            registration = entry.Registration;
             expired = completed is { Count: > 0 } ? completed : Array.Empty<PendingCommandResult>();
             return true;
         }
@@ -652,7 +687,14 @@ public sealed class PendingCommandLedger
             detail,
             observed,
             DateTimeOffset.UtcNow,
-            entry.Spec.Attempt);
+            entry.Spec.Attempt)
+        {
+            Registration = entry.Registration
+        };
+
+        // Ghi terminal lên registration **trước** khi trả kết quả: descriptor retry có thể được tạo sau
+        // thời điểm này (cửa sổ giữa TryRegister và TryAdd) và phải đọc được kết quả cuối, không mất.
+        entry.Registration.Terminal = result;
 
         long completedAt = _clock();
         _results.Enqueue((result, completedAt));
@@ -704,6 +746,7 @@ public sealed class PendingCommandLedger
         {
             Session = session;
             Spec = spec;
+            Registration = new PendingCommandRegistration();
             Expected = new HashSet<string>(spec.ExpectedAckTypes, StringComparer.Ordinal);
             Seen = new HashSet<string>(StringComparer.Ordinal);
             ExpiresAt = expiresAt;
@@ -712,6 +755,9 @@ public sealed class PendingCommandLedger
         public ClientSession Session { get; }
 
         public PendingCommandSpec Spec { get; }
+
+        /// <summary>Danh tính của đúng lần đăng ký này; kết quả cuối mang theo để ghép chính xác.</summary>
+        public PendingCommandRegistration Registration { get; }
 
         public HashSet<string> Expected { get; }
 
