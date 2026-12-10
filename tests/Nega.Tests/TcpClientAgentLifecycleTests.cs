@@ -657,9 +657,17 @@ public sealed class TcpClientAgentLifecycleTests
             ServerPeer second = await server.AcceptAsync(AgentWait, "kết nối sau reconnect");
             await ReadHandshakeAndInitialFrameAsync(second, "agent-lifecycle");
 
-            // Cùng ID/nội dung sau reconnect: executor còn nhớ nên không chạy lại, không gửi ACK thứ hai.
+            // Cùng ID/nội dung sau reconnect: executor còn nhớ nên không chạy lại, nhưng trả snapshot hiện tại.
             await second.SendJsonAsync(PacketType.CmdLockInput, command, AgentWait);
-            await AssertNoAckAsync(second, "dedup-survive", TimeSpan.FromMilliseconds(700));
+            PacketEnvelope duplicateAck = await ReadUntilAsync(
+                second,
+                p => p.Type == PacketType.Ack
+                    && string.Equals(p.DeserializeJson<AckResponsePayload>()?.CommandId, "dedup-survive", StringComparison.Ordinal),
+                "ACK snapshot duplicate sau reconnect",
+                AgentWait);
+            AckResponsePayload snapshot = duplicateAck.DeserializeJson<AckResponsePayload>()!;
+            Assert.True(snapshot.Success);
+            Assert.True(snapshot.CurrentLocked);
 
             Assert.True(agent.ControlExecutor.IsLocked);
             Assert.True(agent.IsConnected);

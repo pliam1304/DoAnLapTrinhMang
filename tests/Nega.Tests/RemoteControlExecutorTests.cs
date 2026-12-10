@@ -281,12 +281,12 @@ public sealed class RemoteControlExecutorTests
         // Duplicate lệnh khóa cũ sau lệnh mở khóa mới: không được áp lại khóa.
         await executor.ExecuteLockCommandAsync(new LockInputPayload { CommandId = "lock-1", Locked = true });
         Assert.False(executor.IsLocked);
-        Assert.Equal(2, acks.Count);
+        Assert.Equal(3, acks.Count);
 
         clock.Advance(TimeSpan.FromMinutes(10) + TimeSpan.FromSeconds(1));
         await executor.ExecuteLockCommandAsync(new LockInputPayload { CommandId = "lock-1", Locked = true });
         Assert.True(executor.IsLocked);
-        Assert.Equal(3, acks.Count);
+        Assert.Equal(4, acks.Count);
     }
 
     [Fact]
@@ -547,7 +547,7 @@ public sealed class RemoteControlExecutorTests
 
         executor.ExecuteEmergencyAlert(alert);
         Assert.Equal(1, delay.Count);
-        Assert.Single(acks);
+        Assert.Equal(2, acks.Count);
     }
 
     [Fact]
@@ -791,6 +791,105 @@ public sealed class RemoteControlExecutorTests
         AckResponsePayload ack = await read.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(7, ack.Attempt);
         Assert.Null(ack.CurrentLocked);
+    }
+
+    [Fact]
+    public async Task Lock_DuplicateAfterFailSafe_ReturnsCurrentSnapshotWithoutRelocking()
+    {
+        bool locked = false;
+        var acks = new List<AckResponsePayload>();
+        var executor = new RemoteControlExecutor(
+            "sim", "SIM", true,
+            ack => { acks.Add(ack); return Task.CompletedTask; },
+            onLockApplied: cmd => locked = cmd.Locked,
+            isLockedProvider: () => locked);
+
+        await executor.ExecuteLockCommandAsync(new LockInputPayload
+        {
+            CommandId = "retry-lock", Locked = true, Attempt = 0
+        });
+        locked = false; // authoritative fail-safe snapshot changed after the original success
+
+        await executor.ExecuteLockCommandAsync(new LockInputPayload
+        {
+            CommandId = "retry-lock", Locked = true, Attempt = 1
+        });
+
+        Assert.False(locked);
+        Assert.Equal(2, acks.Count);
+        Assert.False(acks[^1].Success);
+        Assert.False(acks[^1].CurrentLocked);
+        Assert.Equal(1, acks[^1].Attempt);
+    }
+
+    [Fact]
+    public async Task DuplicateStaleAttempt_DoesNotRelabelNewerReply()
+    {
+        var acks = new List<AckResponsePayload>();
+        var executor = CreateExecutor(ack =>
+        {
+            acks.Add(ack);
+            return Task.CompletedTask;
+        });
+
+        await executor.ExecuteLockCommandAsync(new LockInputPayload
+        {
+            CommandId = "attempt-order", Locked = true, Attempt = 2
+        });
+        await executor.ExecuteLockCommandAsync(new LockInputPayload
+        {
+            CommandId = "attempt-order", Locked = true, Attempt = 1
+        });
+
+        Assert.Equal(2, acks[^1].Attempt);
+        Assert.True(acks[^1].CurrentLocked);
+    }
+
+    [Fact]
+    public async Task InvalidNegativeAttempt_IsRejectedBeforeLockAndCarriesSnapshot()
+    {
+        var acks = new List<AckResponsePayload>();
+        var executor = CreateExecutor(ack =>
+        {
+            acks.Add(ack);
+            return Task.CompletedTask;
+        });
+
+        RemoteControlExecutor.CommandDisposition result = await executor.ExecuteLockCommandAsync(
+            new LockInputPayload { CommandId = "negative", Locked = true, Attempt = -1 });
+
+        Assert.Equal(RemoteControlExecutor.CommandDisposition.Rejected, result);
+        Assert.False(executor.IsLocked);
+        Assert.Single(acks);
+        Assert.False(acks[0].Success);
+        Assert.False(acks[0].CurrentLocked);
+        Assert.Equal(0, acks[0].Attempt);
+    }
+
+    [Fact]
+    public async Task Alert_DuplicateRunningUsesNewestAttemptOnce()
+    {
+        var delay = new ManualDelay();
+        var acks = new List<AckResponsePayload>();
+        var completed = new TaskCompletionSource<AckResponsePayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executor = CreateExecutor(
+            ack => { acks.Add(ack); completed.TrySetResult(ack); return Task.CompletedTask; },
+            delay: delay.DelayAsync);
+
+        executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
+        {
+            AlertId = "alert-attempt-order", Title = "T", Message = "M", Attempt = 2, RequireAck = true
+        });
+        await delay.FirstStarted.WaitAsync(TimeSpan.FromSeconds(5));
+        executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
+        {
+            AlertId = "alert-attempt-order", Title = "T", Message = "M", Attempt = 1, RequireAck = true
+        });
+        delay.Release(0);
+
+        AckResponsePayload reply = await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Single(acks);
+        Assert.Equal(2, reply.Attempt);
     }
 
     private static RemoteControlExecutor CreateExecutor(

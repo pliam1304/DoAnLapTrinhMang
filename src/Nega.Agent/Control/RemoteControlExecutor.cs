@@ -133,9 +133,10 @@ public sealed class RemoteControlExecutor
 
     private sealed class CommandRecord
     {
-        public CommandRecord(string fingerprint)
+        public CommandRecord(string fingerprint, int attempt)
         {
             Fingerprint = fingerprint;
+            ReplyAttempt = attempt;
         }
 
         public string Fingerprint { get; }
@@ -143,6 +144,9 @@ public sealed class RemoteControlExecutor
         public bool Running { get; set; } = true;
 
         public DateTimeOffset? CompletedAt { get; set; }
+
+        // Monotonic reply generation: stale duplicates must not relabel a newer ACK.
+        public int ReplyAttempt { get; set; }
     }
 
     private enum DedupDecision
@@ -173,16 +177,22 @@ public sealed class RemoteControlExecutor
     public async Task<CommandDisposition> ExecuteLockCommandAsync(LockInputPayload cmd)
     {
         string actionName = cmd.Locked ? "LOCK" : "UNLOCK";
+        if (!IsValidAttempt(cmd.Attempt))
+        {
+            await SendInvalidAttemptAsync(cmd.CommandId, actionName, "Lệnh khóa/mở khóa", IsLocked).ConfigureAwait(false);
+            return CommandDisposition.Rejected;
+        }
+
         if (string.IsNullOrWhiteSpace(cmd.CommandId))
         {
             // ID explicit-invalid không được thực thi ngoài sổ: không có khóa thì không thể chống lặp,
             // và tự sinh ID sẽ che mất payload lỗi của phía phát.
-            await SendInvalidIdAsync(cmd.CommandId, actionName, "Lệnh khóa/mở khóa", cmd.Attempt).ConfigureAwait(false);
+            await SendInvalidIdAsync(cmd.CommandId, actionName, "Lệnh khóa/mở khóa", cmd.Attempt, IsLocked).ConfigureAwait(false);
             return CommandDisposition.Rejected;
         }
 
         var key = new CommandKey(CommandFamily.Lock, cmd.CommandId);
-        DedupDecision decision = TryBegin(key, FingerprintLock(cmd), out CommandRecord? record);
+        DedupDecision decision = TryBegin(key, FingerprintLock(cmd), cmd.Attempt, out CommandRecord? record);
         switch (decision)
         {
             case DedupDecision.Conflict:
@@ -190,7 +200,8 @@ public sealed class RemoteControlExecutor
                     cmd.CommandId,
                     actionName,
                     $"CommandId '{cmd.CommandId}' đã được dùng cho nội dung khác; không thực thi payload mới.",
-                    cmd.Attempt).ConfigureAwait(false);
+                    cmd.Attempt,
+                    IsLocked).ConfigureAwait(false);
                 return CommandDisposition.Rejected;
 
             case DedupDecision.CapacityFull:
@@ -198,7 +209,8 @@ public sealed class RemoteControlExecutor
                     cmd.CommandId,
                     actionName,
                     "Sổ chống lặp đã đầy; không thực thi lệnh mới để giữ đúng cửa sổ chống lặp.",
-                    cmd.Attempt).ConfigureAwait(false);
+                    cmd.Attempt,
+                    IsLocked).ConfigureAwait(false);
                 return CommandDisposition.Rejected;
 
             case DedupDecision.Execute:
@@ -219,24 +231,32 @@ public sealed class RemoteControlExecutor
                     Complete(key, record!);
                 }
 
-                await SendAckSafeAsync(BuildLockAck(cmd, actionName)).ConfigureAwait(false);
+                await SendAckSafeAsync(BuildLockAck(cmd, actionName, GetReplyAttempt(record!))).ConfigureAwait(false);
                 return CommandDisposition.Applied;
 
-            default:
-                // Duplicate hợp lệ (cùng ID+nội dung): không áp lại trạng thái/policy, nhưng là inbound hợp lệ.
+            case DedupDecision.DuplicateRunning:
+                UpdateReplyAttempt(record!, cmd.Attempt);
                 return CommandDisposition.Duplicate;
+
+            case DedupDecision.DuplicateCompleted:
+                UpdateReplyAttempt(record!, cmd.Attempt);
+                await SendAckSafeAsync(BuildLockAck(cmd, actionName, GetReplyAttempt(record!))).ConfigureAwait(false);
+                return CommandDisposition.Duplicate;
+
+            default:
+                return CommandDisposition.Rejected;
         }
     }
 
-    private AckResponsePayload BuildLockAck(LockInputPayload cmd, string actionName) => new()
+    private AckResponsePayload BuildLockAck(LockInputPayload cmd, string actionName, int attempt) => new()
     {
         CommandId = cmd.CommandId,
-        Attempt = cmd.Attempt,
+        Attempt = attempt,
         ClientId = _clientId,
         Hostname = _hostname,
         CommandType = actionName,
-        Success = true,
-        // Ảnh chụp trạng thái khóa tại thời điểm ACK; Server chưa áp trường này (T7).
+        Success = IsLocked == cmd.Locked,
+        // Duplicate trả snapshot hiện tại, không replay success lịch sử sau fail-safe.
         CurrentLocked = IsLocked,
         Detail = cmd.Locked
             ? $"Đã khóa chuột & bàn phím máy {_hostname} (Fail-safe: {cmd.FailSafeUnlockSeconds}s)"
@@ -270,6 +290,12 @@ public sealed class RemoteControlExecutor
     /// </summary>
     public CommandDisposition ExecuteEmergencyAlert(EmergencyAlertPayload alert)
     {
+        if (!IsValidAttempt(alert.Attempt))
+        {
+            _ = SendInvalidAttemptAsync(alert.AlertId, "ALERT_READ", "Lệnh alert");
+            return CommandDisposition.Rejected;
+        }
+
         if (string.IsNullOrWhiteSpace(alert.AlertId))
         {
             _ = SendInvalidIdAsync(alert.AlertId, "ALERT_READ", "Lệnh alert", alert.Attempt);
@@ -277,12 +303,24 @@ public sealed class RemoteControlExecutor
         }
 
         var key = new CommandKey(CommandFamily.Alert, alert.AlertId);
-        DedupDecision decision = TryBegin(key, FingerprintAlert(alert), out CommandRecord? record);
+        DedupDecision decision = TryBegin(key, FingerprintAlert(alert), alert.Attempt, out CommandRecord? record);
         switch (decision)
         {
             case DedupDecision.Execute:
                 StartAlert(alert, key, record);
                 return CommandDisposition.Applied;
+
+            case DedupDecision.DuplicateRunning:
+                UpdateReplyAttempt(record!, alert.Attempt);
+                return CommandDisposition.Duplicate;
+
+            case DedupDecision.DuplicateCompleted:
+                UpdateReplyAttempt(record!, alert.Attempt);
+                if (alert.RequireAck)
+                {
+                    _ = SendAckSafeAsync(BuildAlertAck(alert, GetReplyAttempt(record!)));
+                }
+                return CommandDisposition.Duplicate;
 
             case DedupDecision.Conflict:
                 _ = SendRejectionAsync(
@@ -301,8 +339,7 @@ public sealed class RemoteControlExecutor
                 return CommandDisposition.Rejected;
 
             default:
-                // Duplicate đang chạy hoặc đã hoàn tất: không tạo task/popup thứ hai.
-                return CommandDisposition.Duplicate;
+                return CommandDisposition.Rejected;
         }
     }
 
@@ -343,7 +380,7 @@ public sealed class RemoteControlExecutor
                     await SendAckSafeAsync(new AckResponsePayload
                     {
                         CommandId = alert.AlertId,
-                        Attempt = alert.Attempt,
+                        Attempt = GetReplyAttempt(record!),
                         ClientId = _clientId,
                         Hostname = _hostname,
                         CommandType = "ALERT_READ",
@@ -375,6 +412,12 @@ public sealed class RemoteControlExecutor
         bool isCancel = string.Equals(cmd.Action, "cancel", StringComparison.OrdinalIgnoreCase);
         string commandType = isCancel ? "CANCEL_SHUTDOWN" : "SHUTDOWN";
 
+        if (!IsValidAttempt(cmd.Attempt))
+        {
+            await SendInvalidAttemptAsync(cmd.CommandId, commandType, "Lệnh shutdown/cancel").ConfigureAwait(false);
+            return CommandDisposition.Rejected;
+        }
+
         if (string.IsNullOrWhiteSpace(cmd.CommandId))
         {
             await SendInvalidIdAsync(cmd.CommandId, commandType, "Lệnh shutdown/cancel", cmd.Attempt).ConfigureAwait(false);
@@ -382,7 +425,7 @@ public sealed class RemoteControlExecutor
         }
 
         var key = new CommandKey(CommandFamily.Shutdown, cmd.CommandId);
-        DedupDecision decision = TryBegin(key, FingerprintShutdown(cmd, isCancel), out CommandRecord? record);
+        DedupDecision decision = TryBegin(key, FingerprintShutdown(cmd, isCancel), cmd.Attempt, out CommandRecord? record);
         switch (decision)
         {
             case DedupDecision.Conflict:
@@ -555,7 +598,7 @@ public sealed class RemoteControlExecutor
     /// Ghi nhận lệnh trước khi gây tác động. Entry đang chạy không bao giờ bị purge/đẩy ra; khi sổ đầy
     /// thì từ chối lệnh mới thay vì quên một lệnh cũ rồi để duplicate của nó chạy lại.
     /// </summary>
-    private DedupDecision TryBegin(CommandKey key, string fingerprint, out CommandRecord? record)
+    private DedupDecision TryBegin(CommandKey key, string fingerprint, int attempt, out CommandRecord? record)
     {
         lock (_dedupGate)
         {
@@ -578,7 +621,7 @@ public sealed class RemoteControlExecutor
                 return DedupDecision.CapacityFull;
             }
 
-            record = new CommandRecord(fingerprint);
+            record = new CommandRecord(fingerprint, attempt);
             _dedup.Add(key, record);
             return DedupDecision.Execute;
         }
@@ -647,17 +690,97 @@ public sealed class RemoteControlExecutor
             Detail = detail
         });
 
+    private Task SendRejectionAsync(
+        string commandId,
+        string commandType,
+        string detail,
+        int attempt,
+        bool currentLocked) =>
+        SendAckSafeAsync(new AckResponsePayload
+        {
+            CommandId = commandId,
+            Attempt = attempt,
+            ClientId = _clientId,
+            Hostname = _hostname,
+            CommandType = commandType,
+            Success = false,
+            CurrentLocked = currentLocked,
+            Detail = detail
+        });
+
     /// <summary>
     /// ID null/rỗng/whitespace là payload explicit-invalid, không phải lệnh thiếu field. Từ chối trước
     /// mọi tác động, không tự sinh ID thay thế và không ghi vào sổ. ACK thất bại mang ID gốc (rỗng nếu
     /// null) chỉ để chẩn đoán; Server không thể correlate nếu không có pending tương ứng.
     /// </summary>
-    private Task SendInvalidIdAsync(string? commandId, string commandType, string commandLabel, int attempt) =>
-        SendRejectionAsync(
-            commandId ?? string.Empty,
-            commandType,
-            $"{commandLabel} có ID rỗng/không hợp lệ; không thực thi và không tự sinh ID thay payload.",
-            attempt);
+    private Task SendInvalidIdAsync(
+        string? commandId,
+        string commandType,
+        string commandLabel,
+        int attempt,
+        bool? currentLocked = null) =>
+        currentLocked is { } snapshot
+            ? SendRejectionAsync(
+                commandId ?? string.Empty,
+                commandType,
+                $"{commandLabel} có ID rỗng/không hợp lệ; không thực thi và không tự sinh ID thay payload.",
+                attempt,
+                snapshot)
+            : SendRejectionAsync(
+                commandId ?? string.Empty,
+                commandType,
+                $"{commandLabel} có ID rỗng/không hợp lệ; không thực thi và không tự sinh ID thay payload.",
+                attempt);
+
+    private Task SendInvalidAttemptAsync(
+        string? commandId,
+        string commandType,
+        string commandLabel,
+        bool? currentLocked = null) =>
+        currentLocked is { } snapshot
+            ? SendRejectionAsync(
+                commandId ?? string.Empty,
+                commandType,
+                $"{commandLabel} có Attempt âm/không hợp lệ; không thực thi.",
+                0,
+                snapshot)
+            : SendRejectionAsync(
+                commandId ?? string.Empty,
+                commandType,
+                $"{commandLabel} có Attempt âm/không hợp lệ; không thực thi.",
+                0);
+
+    private static bool IsValidAttempt(int attempt) => attempt >= 0;
+
+    private void UpdateReplyAttempt(CommandRecord record, int attempt)
+    {
+        lock (_dedupGate)
+        {
+            if (attempt > record.ReplyAttempt)
+            {
+                record.ReplyAttempt = attempt;
+            }
+        }
+    }
+
+    private int GetReplyAttempt(CommandRecord record)
+    {
+        lock (_dedupGate)
+        {
+            return record.ReplyAttempt;
+        }
+    }
+
+    private AckResponsePayload BuildAlertAck(EmergencyAlertPayload alert, int attempt) => new()
+    {
+        CommandId = alert.AlertId,
+        Attempt = attempt,
+        ClientId = _clientId,
+        Hostname = _hostname,
+        CommandType = "ALERT_READ",
+        Success = true,
+        Detail = $"{_hostname} đã xác nhận đọc thông báo: \"{alert.Title}\""
+    };
 
     private static string FingerprintLock(LockInputPayload cmd) =>
         JsonSerializer.Serialize(new

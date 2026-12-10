@@ -392,7 +392,9 @@ public sealed class TcpClientAgentWatchdogTests
             resume.Set();
             PacketEnvelope ack = await ReadUntilAsync(
                 peer, p => IsAck(p, "paused-lock", "LOCK"), "ACK LOCK sau khi resume", Wait);
-            Assert.True(ack.DeserializeJson<AckResponsePayload>()?.Success);
+            AckResponsePayload? resumedAck = ack.DeserializeJson<AckResponsePayload>();
+            Assert.False(resumedAck?.Success);
+            Assert.False(resumedAck?.CurrentLocked);
 
             // Sau khi thread tiếp tục, executor không được tự khóa lại trong khi snapshot đã mở.
             Assert.False(agent.FailSafeLockedForTest);
