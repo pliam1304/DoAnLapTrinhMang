@@ -32,7 +32,10 @@ internal static class TcpTestHarness
         Func<DateTimeOffset>? ledgerClock = null,
         int pingIntervalMs = 60_000,
         int pongTimeoutMs = 60_000,
-        int port = 0)
+        int port = 0,
+        Func<DateTimeOffset>? retryClock = null,
+        int retryCapacity = RetryDescriptorRegistry.DefaultCapacity,
+        TimeSpan? retryRetention = null)
     {
         // Cổng 0: server giữ cổng OS cấp suốt thời gian test, không có khoảng trống như probe-rồi-đóng.
         // pendingTtl chỉ dùng ở test cần hạn ngắn; sản phẩm dùng DefaultTtl khi không truyền.
@@ -52,7 +55,8 @@ internal static class TcpTestHarness
             new PendingCommandLedger(pendingCapacity, ledgerClock, resultCapacity, resultRetention),
             pendingTtl,
             pingIntervalMs,
-            pongTimeoutMs);
+            pongTimeoutMs,
+            new RetryDescriptorRegistry(retryCapacity, retryClock, retryRetention));
         await server.StartAsync(CancellationToken.None);
         return (server, server.BoundPort);
     }

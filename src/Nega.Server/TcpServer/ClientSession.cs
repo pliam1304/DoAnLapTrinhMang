@@ -21,6 +21,7 @@ public sealed class ClientSession : IAsyncDisposable
     private readonly WorkstationRegistry _registry;
     private readonly TelemetryService _telemetry;
     private readonly PendingCommandLedger _ledger;
+    private readonly RetryDescriptorRegistry _retryDescriptors;
     private readonly Func<HandshakePayload, ClientSession, CancellationToken, Task> _onHandshake;
     private readonly Action<ClientSession> _onClosed;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
@@ -67,6 +68,7 @@ public sealed class ClientSession : IAsyncDisposable
         WorkstationRegistry registry,
         TelemetryService telemetry,
         PendingCommandLedger ledger,
+        RetryDescriptorRegistry retryDescriptors,
         Func<HandshakePayload, ClientSession, CancellationToken, Task> onHandshake,
         Action<ClientSession> onClosed,
         int handshakeTimeoutMs = ProtocolConstants.TcpHandshakeTimeoutMs,
@@ -101,6 +103,7 @@ public sealed class ClientSession : IAsyncDisposable
         _registry = registry;
         _telemetry = telemetry;
         _ledger = ledger;
+        _retryDescriptors = retryDescriptors;
         _onHandshake = onHandshake;
         _onClosed = onClosed;
         _sendTimeoutMs = sendTimeoutMs;
@@ -207,6 +210,11 @@ public sealed class ClientSession : IAsyncDisposable
         for (int i = 0; i < results.Count; i++)
         {
             PendingCommandResult result = results[i];
+
+            // Ghép kết quả cuối vào descriptor retry (nếu có) trước khi log: descriptor chỉ là bằng chứng
+            // cho retry tương lai, không thay đổi kết quả hay trạng thái nghiệp vụ.
+            _retryDescriptors.TryAttachResult(this, result);
+
             switch (result.Kind)
             {
                 case PendingCommandResultKind.Expired:

@@ -141,6 +141,7 @@ public sealed class TcpSessionLifecycleTests
                 registry,
                 telemetry,
                 new PendingCommandLedger(),
+                new RetryDescriptorRegistry(),
                 (_, _, _) => Task.CompletedTask,
                 s => closed.TrySetResult(s));
 
@@ -1692,6 +1693,7 @@ public sealed class TcpSessionLifecycleTests
                 registry,
                 telemetry,
                 new PendingCommandLedger(),
+                new RetryDescriptorRegistry(),
                 (_, _, _) => Task.CompletedTask,
                 s => closed.TrySetResult(s));
 
@@ -1724,6 +1726,7 @@ public sealed class TcpSessionLifecycleTests
             registry,
             telemetry,
             new PendingCommandLedger(),
+            new RetryDescriptorRegistry(),
             (_, _, _) => Task.CompletedTask,
             _ => { },
             handshakeTimeoutMs: 0));
@@ -1732,6 +1735,7 @@ public sealed class TcpSessionLifecycleTests
             registry,
             telemetry,
             new PendingCommandLedger(),
+            new RetryDescriptorRegistry(),
             (_, _, _) => Task.CompletedTask,
             _ => { },
             sendTimeoutMs: 0));
@@ -1740,6 +1744,7 @@ public sealed class TcpSessionLifecycleTests
             registry,
             telemetry,
             new PendingCommandLedger(),
+            new RetryDescriptorRegistry(),
             (_, _, _) => Task.CompletedTask,
             _ => { },
             pingIntervalMs: 0));
@@ -1748,6 +1753,7 @@ public sealed class TcpSessionLifecycleTests
             registry,
             telemetry,
             new PendingCommandLedger(),
+            new RetryDescriptorRegistry(),
             (_, _, _) => Task.CompletedTask,
             _ => { },
             pongTimeoutMs: 0));

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using Nega.Common.Models;
 using Nega.Common.Protocol;
 using Nega.Common.Security;
@@ -34,6 +35,9 @@ public sealed class TcpControlServer : BackgroundService
     // Sổ lệnh đang chờ ACK: cổng chặn ACK không ứng với lệnh đã phát tới đúng phiên (P2b1).
     private readonly PendingCommandLedger _ledger;
 
+    // Sổ descriptor retry (P2d2/T3): chỉ giữ bằng chứng để retry sau này, không đổi hành vi phát lệnh.
+    private readonly RetryDescriptorRegistry _retryDescriptors;
+
     // Cửa sổ chờ ACK của một lệnh trong sổ; lệnh shutdown cộng thêm thời gian countdown.
     // Test dùng giá trị ngắn để kiểm đường hết hạn.
     private readonly TimeSpan _pendingTtl;
@@ -66,7 +70,8 @@ public sealed class TcpControlServer : BackgroundService
         PendingCommandLedger? ledger = null,
         TimeSpan? pendingTtl = null,
         int pingIntervalMs = ProtocolConstants.TcpPingIntervalMs,
-        int pongTimeoutMs = ProtocolConstants.TcpPongTimeoutMs)
+        int pongTimeoutMs = ProtocolConstants.TcpPongTimeoutMs,
+        RetryDescriptorRegistry? retryDescriptors = null)
     {
         if (maxConnections < 1)
         {
@@ -109,6 +114,7 @@ public sealed class TcpControlServer : BackgroundService
         _pingIntervalMs = pingIntervalMs;
         _pongTimeoutMs = pongTimeoutMs;
         _ledger = ledger ?? new PendingCommandLedger();
+        _retryDescriptors = retryDescriptors ?? new RetryDescriptorRegistry();
         _pendingTtl = pendingTtl ?? PendingCommandLedger.DefaultTtl;
         if (_pendingTtl <= TimeSpan.Zero)
         {
@@ -153,6 +159,7 @@ public sealed class TcpControlServer : BackgroundService
                     _registry,
                     _telemetry,
                     _ledger,
+                    _retryDescriptors,
                     RegisterClientSessionAsync,
                     OnSessionClosed,
                     _handshakeTimeoutMs,
@@ -207,6 +214,10 @@ public sealed class TcpControlServer : BackgroundService
                     // Phiên đã được đóng; exception của vòng đọc/ghi không còn giá trị xử lý ở đây.
                 }
             }
+
+            // Dọn descriptor sau khi phiên đã đóng: kết quả SessionLost kịp ghép vào descriptor, rồi sổ
+            // đóng một chiều nên không callback/lần phát nào tạo lại được sau khi Server dừng.
+            _retryDescriptors.Clear();
         }
     }
 
@@ -246,6 +257,10 @@ public sealed class TcpControlServer : BackgroundService
         for (int i = 0; i < results.Count; i++)
         {
             PendingCommandResult result = results[i];
+
+            // Vòng hết hạn chạy theo đồng hồ nên không còn giữ phiên: ghép theo danh tính + attempt.
+            _retryDescriptors.TryAttachResult(null, result);
+
             if (result.Kind != PendingCommandResultKind.Expired)
             {
                 continue;
@@ -273,6 +288,9 @@ public sealed class TcpControlServer : BackgroundService
 
     /// <summary>Test seam: sổ lệnh đang chờ ACK, để đặt trần/hạn nhỏ và kiểm số mục còn lại.</summary>
     internal PendingCommandLedger LedgerForTest => _ledger;
+
+    /// <summary>Test seam: sổ descriptor retry, để đặt trần/tuổi nhỏ và kiểm nội dung đã lưu.</summary>
+    internal RetryDescriptorRegistry RetryDescriptorsForTest => _retryDescriptors;
 
     /// <summary>Test seam: vòng hết hạn chủ động, để chứng minh Stop đã cancel + await nó.</summary>
     internal Task? ExpiryLoopForTest => _expiryLoop;
@@ -397,7 +415,13 @@ public sealed class TcpControlServer : BackgroundService
             _pendingTtl,
             attempt: payload.Attempt);
 
-        int sentCount = await DispatchPacketAsync(targetClientId, packet, spec, ct).ConfigureAwait(false);
+        // LOCK/UNLOCK được phép retry (T4); descriptor giữ payload gốc để retry không nhận payload mới.
+        var seed = new RetryDescriptorSeed(
+            locked ? "LOCK" : "UNLOCK",
+            FingerprintLock(payload),
+            actorUsername);
+
+        int sentCount = await DispatchPacketAsync(targetClientId, packet, spec, seed, ct).ConfigureAwait(false);
 
         string actionText = locked ? "Khóa chuột/bàn phím" : "Mở khóa chuột/bàn phím";
         _telemetry.AddLog("LOCK", $"[@{actorUsername}] Đã gửi lệnh {actionText} tới {(targetClientId == "ALL" ? $"toàn bộ ({sentCount} máy)" : targetClientId)}");
@@ -437,7 +461,10 @@ public sealed class TcpControlServer : BackgroundService
             _pendingTtl,
             attempt: payload.Attempt);
 
-        int sentCount = await DispatchToSessionsAsync(targets, packet, spec, ct).ConfigureAwait(false);
+        // ALERT được phép retry; mỗi máy nhận một descriptor riêng vì danh tính là (ClientId, AlertId).
+        var seed = new RetryDescriptorSeed("ALERT", FingerprintAlert(payload), actorUsername);
+
+        int sentCount = await DispatchToSessionsAsync(targets, packet, spec, seed, ct).ConfigureAwait(false);
 
         _telemetry.AddLog("ALERT", $"[@{actorUsername}] Đã phát thông báo khẩn \"{payload.Title}\" tới {sentCount} máy trạm");
         return (payload.AlertId, sentCount);
@@ -489,7 +516,9 @@ public sealed class TcpControlServer : BackgroundService
                 "SHUTDOWN_COMPLETED",
                 payload.Attempt);
 
-        int sentCount = await DispatchPacketAsync(targetClientId, packet, spec, ct).ConfigureAwait(false);
+        // SHUTDOWN/CANCEL không được retry: không có cách phân biệt "ACK mất" với "máy đã tắt/đang đếm
+        // ngược", nên đường phát không tạo descriptor (seed null) — không phải lưu rồi từ chối ở T4.
+        int sentCount = await DispatchPacketAsync(targetClientId, packet, spec, seed: null, ct).ConfigureAwait(false);
 
         string logDesc = isCancel
             ? $"[@{actorUsername}] Đã gửi lệnh HỦY TẮT MÁY tới {sentCount} máy trạm"
@@ -541,21 +570,24 @@ public sealed class TcpControlServer : BackgroundService
         string targetClientId,
         PacketEnvelope packet,
         PendingCommandSpec spec,
+        RetryDescriptorSeed? seed,
         CancellationToken ct = default)
     {
         IReadOnlyList<ClientSession> targets = ResolveTargetSessions(targetClientId);
-        return await DispatchToSessionsAsync(targets, packet, spec, ct).ConfigureAwait(false);
+        return await DispatchToSessionsAsync(targets, packet, spec, seed, ct).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Gửi tới nhiều phiên với concurrency hữu hạn: một peer chậm chỉ giữ một slot trong hạn gửi của nó,
     /// không chặn các peer còn lại. Lỗi/huỷ của một phiên không làm hỏng cả đợt.
     /// sentCount là số lần ghi thành công lên socket, <b>không</b> phải số Agent đã thực thi.
+    /// <paramref name="seed"/> null nghĩa là lệnh này không được retry nên không giữ descriptor.
     /// </summary>
     private async Task<int> DispatchToSessionsAsync(
         IReadOnlyList<ClientSession> targets,
         PacketEnvelope packet,
         PendingCommandSpec spec,
+        RetryDescriptorSeed? seed,
         CancellationToken ct = default)
     {
         if (targets.Count == 0)
@@ -567,7 +599,7 @@ public sealed class TcpControlServer : BackgroundService
         var sends = new Task<bool>[targets.Count];
         for (int i = 0; i < targets.Count; i++)
         {
-            sends[i] = SendOneAsync(targets[i], packet, spec, gate, ct);
+            sends[i] = SendOneAsync(targets[i], packet, spec, seed, gate, ct);
         }
 
         bool[] results = await Task.WhenAll(sends).ConfigureAwait(false);
@@ -587,6 +619,7 @@ public sealed class TcpControlServer : BackgroundService
         ClientSession session,
         PacketEnvelope packet,
         PendingCommandSpec spec,
+        RetryDescriptorSeed? seed,
         SemaphoreSlim gate,
         CancellationToken ct)
     {
@@ -617,6 +650,15 @@ public sealed class TcpControlServer : BackgroundService
 
             LogExpiredResults(expired);
             registered = true;
+
+            // Descriptor tạo sau khi pending đã đăng ký và **trước** khi ghi: lệnh ghi hỏng vẫn có bản ghi
+            // để retry (WriteFailed là kết quả được phép retry), còn lệnh bị từ chối đăng ký thì không có
+            // descriptor vì nó chưa từng được phát. Sổ descriptor đầy/đóng không bao giờ chặn lệnh.
+            if (seed is { } descriptorSeed)
+            {
+                _retryDescriptors.TryAdd(session, packet, spec, descriptorSeed);
+            }
+
             sent = await session.SendPacketAsync(packet, ct).ConfigureAwait(false);
             return sent;
         }
@@ -634,6 +676,9 @@ public sealed class TcpControlServer : BackgroundService
                 PendingCommandResult? failed = _ledger.Remove(session, spec.CommandId);
                 if (failed is not null)
                 {
+                    // Kết quả WriteFailed là kết quả của attempt này; ghép vào descriptor để T4 biết
+                    // trạng thái cuối mà không phải suy từ log.
+                    _retryDescriptors.TryAttachResult(session, failed);
                     _telemetry.AddLog(
                         "ACK-WRITE",
                         $"Không ghi được lệnh {failed.CommandId} tới {failed.ClientId}; chưa có xác nhận thực thi.");
@@ -643,4 +688,14 @@ public sealed class TcpControlServer : BackgroundService
             gate.Release();
         }
     }
+
+    /// <summary>
+    /// Canonical JSON của các trường ảnh hưởng hành vi; **bỏ** CommandId/Attempt/timestamp theo hợp đồng §2.5.
+    /// So bằng chuỗi là đủ để phát hiện "cùng ID nhưng payload khác"; hash chỉ cần nếu muốn rút gọn.
+    /// </summary>
+    private static string FingerprintLock(LockInputPayload payload) =>
+        JsonSerializer.Serialize(new { payload.Locked, payload.Message, payload.FailSafeUnlockSeconds });
+
+    private static string FingerprintAlert(EmergencyAlertPayload payload) =>
+        JsonSerializer.Serialize(new { payload.Title, payload.Message, payload.Severity, payload.RequireAck });
 }
