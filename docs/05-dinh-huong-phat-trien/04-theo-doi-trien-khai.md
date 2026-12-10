@@ -542,6 +542,14 @@ pending; không giữ lock qua await/socket.
 Regression **1/1 pass**, full suite **212/212 pass, 35 s**, `git diff --check` sạch. **CHỜ REVIEW**;
 T5 endpoint chưa mở.
 
+## SUB-05R3 / P2d2 F2 — ledger-gate lifecycle proof (10/12/2026)
+
+SUB-05R2 còn TOCTOU giữa coordinator check và `TryRegister`. Đã chuyển closed-check vào bên trong
+`PendingCommandLedger._gate`, ngay trước dictionary insert; `RemoveForSession` dùng cùng gate. Close
+trước check bị từ chối với `SessionUnavailable`; close sau check cho phép reservation linearize trước,
+cleanup chờ gate rồi finalize `SessionLost`, không orphan pending. Targeted close **3/3 pass**, full
+suite **215/215 pass, 35 s**, `git diff --check` sạch. **CHỜ REVIEW**; T5 chưa mở.
+
 ## Review độc lập SUB-05R (10/12/2026)
 
 Review tại `c5cdfc7`/`2197c22`: lifecycle lease serialize retry callers và final closed recheck xử lý

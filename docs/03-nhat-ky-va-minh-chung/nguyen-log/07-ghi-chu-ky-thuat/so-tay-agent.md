@@ -594,3 +594,12 @@ reservation đã thắng; `SessionLost` cleanup của phiên xử lý pending,
 không hứa socket exactly-once. Stop/replace đi cùng Close path, descriptor clear/reference-check vẫn là
 cổng cuối. Regression **1/1 pass**, full suite **212/212 pass, 35 s**; trạng thái **CHỜ REVIEW**, T5
 chưa mở.
+
+### SUB-05R3 / P2d2 F2 — ledger-gate lifecycle proof (10/12/2026)
+
+Review chỉ ra precheck ở coordinator vẫn TOCTOU. Codex subagent **GPT-5.6 Luna** sửa root trong
+`PendingCommandLedger._gate`: closed-check và dictionary insert cùng critical section với
+`RemoveForSession`. Close trước in-gate check trả `SessionUnavailable`, không tiêu attempt; close sau
+check cho reservation thắng, cleanup chờ gate rồi dọn `SessionLost`. Giữ seam ngoài ledger để chứng minh
+Close + cleanup hoàn tất trước `TryRegister`, thêm race close sau in-gate check. Targeted close **3/3**,
+full suite **215/215 pass, 35 s**; **CHỜ REVIEW**, T5 chưa mở.
