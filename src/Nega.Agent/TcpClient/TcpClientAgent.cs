@@ -183,7 +183,8 @@ public sealed class TcpClientAgent
         _controlExecutor = new RemoteControlExecutor(
             clientId, hostname, isSimulated, SendAckAsync,
             onLockApplied: OnLockAppliedByExecutor,
-            isLockedProvider: GetFailSafeLocked);
+            isLockedProvider: GetFailSafeLocked,
+            ackCallbackProvider: () => CreateAckCallback(_ackConnection.Value));
     }
 
     public void UpdateDiscoveredServer(string serverIp, int tcpPort)
@@ -711,7 +712,14 @@ public sealed class TcpClientAgent
 
     private async Task SendAckAsync(AckResponsePayload ack)
     {
-        TcpConnection? connection = _ackConnection.Value;
+        await SendAckOnConnectionAsync(_ackConnection.Value, ack).ConfigureAwait(false);
+    }
+
+    private Func<AckResponsePayload, Task> CreateAckCallback(TcpConnection? connection) =>
+        ack => SendAckOnConnectionAsync(connection, ack);
+
+    private async Task SendAckOnConnectionAsync(TcpConnection? connection, AckResponsePayload ack)
+    {
         if (connection is null || connection.IsClosed)
         {
             return;

@@ -127,6 +127,81 @@ public sealed class TcpClientAgentServerIntegrationTests
         }
     }
 
+    [Fact]
+    public async Task RetryDuplicateAfterFailSafe_UsesAgentSnapshotAndUpdatesRegistry()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        (TcpControlServer firstServer, int port) = await TcpTestHarness.StartServerAsync(
+            registry, telemetry, maxConnections: 4, pingIntervalMs: 1_000, pongTimeoutMs: 2_000);
+        TcpClientAgent agent = CreateAgent(port, inboundLivenessTimeoutMs: 5_000, sendTimeoutMs: 2_000);
+        using var stop = new CancellationTokenSource();
+        Task run = agent.RunAsync(stop.Token);
+        TcpControlServer? secondServer = null;
+        try
+        {
+            await TcpTestHarness.WaitUntilAsync(
+                () => registry.GetById(ClientId)?.IsTcpConnected == true, "Agent chưa đăng ký", Wait);
+
+            const string commandId = "integration-retry-snapshot";
+            ClientSession firstSession = firstServer.SessionForTest(ClientId)!;
+            var firstPayload = new LockInputPayload
+            {
+                CommandId = commandId, Attempt = 0, Locked = true, FailSafeUnlockSeconds = 1
+            };
+            Assert.True(firstServer.LedgerForTest.TryRegister(
+                firstSession,
+                new PendingCommandSpec(commandId, new[] { "LOCK" }, TimeSpan.FromSeconds(5), "LOCK", 0)));
+            Assert.True(await firstSession.SendPacketAsync(PacketEnvelope.FromJson(PacketType.CmdLockInput, firstPayload)));
+            await TcpTestHarness.WaitUntilAsync(() => agent.ControlExecutor.IsLocked, "Agent chưa khóa", Wait);
+            await TcpTestHarness.WaitUntilAsync(
+                () => registry.GetById(ClientId)?.IsLocked == true, "Registry chưa nhận LOCK", Wait);
+
+            await TcpTestHarness.StopServerAsync(firstServer);
+            await TcpTestHarness.WaitUntilAsync(
+                () => !agent.ControlExecutor.IsLocked, "Agent chưa fail-safe unlock", TimeSpan.FromSeconds(5));
+            Assert.False(agent.ControlExecutor.IsLocked);
+
+            (secondServer, int restartedPort) = await TcpTestHarness.StartServerAsync(
+                registry, telemetry, maxConnections: 4, pingIntervalMs: 1_000, pongTimeoutMs: 2_000, port: port);
+            Assert.Equal(port, restartedPort);
+            await TcpTestHarness.WaitUntilAsync(
+                () => registry.GetById(ClientId)?.IsTcpConnected == true && secondServer.SessionForTest(ClientId) is not null,
+                "Agent chưa reconnect", Wait);
+
+            ClientSession secondSession = secondServer.SessionForTest(ClientId)!;
+            var retryPayload = new LockInputPayload
+            {
+                CommandId = commandId, Attempt = 1, Locked = true, FailSafeUnlockSeconds = 1
+            };
+            Assert.True(secondServer.LedgerForTest.TryRegister(
+                secondSession,
+                new PendingCommandSpec(commandId, new[] { "LOCK" }, TimeSpan.FromSeconds(5), "LOCK", 1)));
+            Assert.True(await secondSession.SendPacketAsync(PacketEnvelope.FromJson(PacketType.CmdLockInput, retryPayload)));
+
+            await TcpTestHarness.WaitUntilAsync(
+                () => secondServer.GetRecentCommandResults().Any(r => r.CommandId == commandId),
+                "Server chưa nhận ACK retry", Wait);
+            Assert.False(agent.ControlExecutor.IsLocked);
+            Assert.False(registry.GetById(ClientId)!.IsLocked);
+            Assert.Equal(
+                PendingCommandResultKind.AckFailed,
+                Assert.Single(secondServer.GetRecentCommandResults().Where(r => r.CommandId == commandId)).Kind);
+        }
+        finally
+        {
+            await StopAgentAsync(agent, stop, run);
+            if (secondServer is not null)
+            {
+                await TcpTestHarness.StopServerAsync(secondServer);
+            }
+            else
+            {
+                await TcpTestHarness.StopServerAsync(firstServer);
+            }
+        }
+    }
+
     /// <summary>
     /// Server thật dừng hẳn rồi trở lại trên cùng cổng. Agent phải đi qua backoff, kết nối lại, nhận
     /// PING thật (PONG tăng) và thực thi lệnh LOCK mới có ACK thật — không chỉ "connect được".

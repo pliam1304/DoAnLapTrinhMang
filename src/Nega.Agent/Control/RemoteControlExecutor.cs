@@ -32,6 +32,7 @@ public sealed class RemoteControlExecutor
     private readonly string _hostname;
     private readonly bool _isSimulated;
     private readonly Func<AckResponsePayload, Task> _sendAckCallback;
+    private readonly Func<Func<AckResponsePayload, Task>>? _ackCallbackProvider;
     private readonly Func<DateTimeOffset> _now;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private readonly int _dedupCapacity;
@@ -97,7 +98,8 @@ public sealed class RemoteControlExecutor
         TimeSpan? dedupRetention = null,
         Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
         Action<LockInputPayload>? onLockApplied = null,
-        Func<bool>? isLockedProvider = null)
+        Func<bool>? isLockedProvider = null,
+        Func<Func<AckResponsePayload, Task>>? ackCallbackProvider = null)
     {
         if (dedupCapacity < 1)
         {
@@ -120,6 +122,7 @@ public sealed class RemoteControlExecutor
         _delayAsync = delayAsync ?? ((delay, ct) => Task.Delay(delay, ct));
         _onLockApplied = onLockApplied;
         _isLockedProvider = isLockedProvider;
+        _ackCallbackProvider = ackCallbackProvider;
     }
 
     private enum CommandFamily
@@ -133,10 +136,11 @@ public sealed class RemoteControlExecutor
 
     private sealed class CommandRecord
     {
-        public CommandRecord(string fingerprint, int attempt)
+        public CommandRecord(string fingerprint, int attempt, Func<AckResponsePayload, Task> replyCallback)
         {
             Fingerprint = fingerprint;
             ReplyAttempt = attempt;
+            ReplyCallback = replyCallback;
         }
 
         public string Fingerprint { get; }
@@ -147,6 +151,8 @@ public sealed class RemoteControlExecutor
 
         // Monotonic reply generation: stale duplicates must not relabel a newer ACK.
         public int ReplyAttempt { get; set; }
+
+        public Func<AckResponsePayload, Task> ReplyCallback { get; set; }
     }
 
     private enum DedupDecision
@@ -192,7 +198,8 @@ public sealed class RemoteControlExecutor
         }
 
         var key = new CommandKey(CommandFamily.Lock, cmd.CommandId);
-        DedupDecision decision = TryBegin(key, FingerprintLock(cmd), cmd.Attempt, out CommandRecord? record);
+        Func<AckResponsePayload, Task> replyCallback = GetAckCallback();
+        DedupDecision decision = TryBegin(key, FingerprintLock(cmd), cmd.Attempt, replyCallback, out CommandRecord? record);
         switch (decision)
         {
             case DedupDecision.Conflict:
@@ -231,16 +238,16 @@ public sealed class RemoteControlExecutor
                     Complete(key, record!);
                 }
 
-                await SendAckSafeAsync(BuildLockAck(cmd, actionName, GetReplyAttempt(record!))).ConfigureAwait(false);
+                await SendAckSafeAsync(BuildLockAck(cmd, actionName, GetReplyAttempt(record!)), GetReplyCallback(record!)).ConfigureAwait(false);
                 return CommandDisposition.Applied;
 
             case DedupDecision.DuplicateRunning:
-                UpdateReplyAttempt(record!, cmd.Attempt);
+                UpdateReplyAttempt(record!, cmd.Attempt, replyCallback);
                 return CommandDisposition.Duplicate;
 
             case DedupDecision.DuplicateCompleted:
-                UpdateReplyAttempt(record!, cmd.Attempt);
-                await SendAckSafeAsync(BuildLockAck(cmd, actionName, GetReplyAttempt(record!))).ConfigureAwait(false);
+                UpdateReplyAttempt(record!, cmd.Attempt, replyCallback);
+                await SendAckSafeAsync(BuildLockAck(cmd, actionName, GetReplyAttempt(record!)), GetReplyCallback(record!)).ConfigureAwait(false);
                 return CommandDisposition.Duplicate;
 
             default:
@@ -303,7 +310,8 @@ public sealed class RemoteControlExecutor
         }
 
         var key = new CommandKey(CommandFamily.Alert, alert.AlertId);
-        DedupDecision decision = TryBegin(key, FingerprintAlert(alert), alert.Attempt, out CommandRecord? record);
+        Func<AckResponsePayload, Task> replyCallback = GetAckCallback();
+        DedupDecision decision = TryBegin(key, FingerprintAlert(alert), alert.Attempt, replyCallback, out CommandRecord? record);
         switch (decision)
         {
             case DedupDecision.Execute:
@@ -311,14 +319,14 @@ public sealed class RemoteControlExecutor
                 return CommandDisposition.Applied;
 
             case DedupDecision.DuplicateRunning:
-                UpdateReplyAttempt(record!, alert.Attempt);
+                UpdateReplyAttempt(record!, alert.Attempt, replyCallback);
                 return CommandDisposition.Duplicate;
 
             case DedupDecision.DuplicateCompleted:
-                UpdateReplyAttempt(record!, alert.Attempt);
+                UpdateReplyAttempt(record!, alert.Attempt, replyCallback);
                 if (alert.RequireAck)
                 {
-                    _ = SendAckSafeAsync(BuildAlertAck(alert, GetReplyAttempt(record!)));
+                    _ = SendAckSafeAsync(BuildAlertAck(alert, GetReplyAttempt(record!)), GetReplyCallback(record!));
                 }
                 return CommandDisposition.Duplicate;
 
@@ -377,7 +385,7 @@ public sealed class RemoteControlExecutor
 
                 if (alert.RequireAck)
                 {
-                    await SendAckSafeAsync(new AckResponsePayload
+                        await SendAckSafeAsync(new AckResponsePayload
                     {
                         CommandId = alert.AlertId,
                         Attempt = GetReplyAttempt(record!),
@@ -386,7 +394,7 @@ public sealed class RemoteControlExecutor
                         CommandType = "ALERT_READ",
                         Success = true,
                         Detail = $"{_hostname} đã xác nhận đọc thông báo: \"{alert.Title}\""
-                    }).ConfigureAwait(false);
+                        }, GetReplyCallback(record!)).ConfigureAwait(false);
                 }
             }
             catch
@@ -425,7 +433,8 @@ public sealed class RemoteControlExecutor
         }
 
         var key = new CommandKey(CommandFamily.Shutdown, cmd.CommandId);
-        DedupDecision decision = TryBegin(key, FingerprintShutdown(cmd, isCancel), cmd.Attempt, out CommandRecord? record);
+        Func<AckResponsePayload, Task> replyCallback = GetAckCallback();
+        DedupDecision decision = TryBegin(key, FingerprintShutdown(cmd, isCancel), cmd.Attempt, replyCallback, out CommandRecord? record);
         switch (decision)
         {
             case DedupDecision.Conflict:
@@ -449,7 +458,7 @@ public sealed class RemoteControlExecutor
                 {
                     try
                     {
-                        await CancelShutdownAsync(cmd).ConfigureAwait(false);
+                        await CancelShutdownAsync(cmd, record!).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -496,7 +505,7 @@ public sealed class RemoteControlExecutor
             CommandType = "SHUTDOWN",
             Success = true,
             Detail = $"{_hostname} bắt đầu đếm ngược tắt máy ({delaySec}s) - {modeLabel}"
-        }).ConfigureAwait(false);
+        }, GetReplyCallback(record!)).ConfigureAwait(false);
 
         if (!_isSimulated && !effectiveDryRun && RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
@@ -534,7 +543,7 @@ public sealed class RemoteControlExecutor
                         Detail = effectiveDryRun
                             ? $"{_hostname} đã hoàn tất đếm ngược tắt máy (Safe Mode - không tắt nguồn thật)"
                             : $"{_hostname} đang thực thi lệnh tắt nguồn hệ điều hành"
-                    }).ConfigureAwait(false);
+                    }, GetReplyCallback(record!)).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException)
@@ -561,7 +570,7 @@ public sealed class RemoteControlExecutor
         });
     }
 
-    private async Task CancelShutdownAsync(ShutdownCommandPayload cmd)
+    private async Task CancelShutdownAsync(ShutdownCommandPayload cmd, CommandRecord record)
     {
         CancellationTokenSource? cts;
         lock (_shutdownGate)
@@ -591,14 +600,19 @@ public sealed class RemoteControlExecutor
             CommandType = "CANCEL_SHUTDOWN",
             Success = true,
             Detail = $"Đã hủy lệnh tắt máy trên {_hostname}"
-        }).ConfigureAwait(false);
+        }, GetReplyCallback(record)).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Ghi nhận lệnh trước khi gây tác động. Entry đang chạy không bao giờ bị purge/đẩy ra; khi sổ đầy
     /// thì từ chối lệnh mới thay vì quên một lệnh cũ rồi để duplicate của nó chạy lại.
     /// </summary>
-    private DedupDecision TryBegin(CommandKey key, string fingerprint, int attempt, out CommandRecord? record)
+    private DedupDecision TryBegin(
+        CommandKey key,
+        string fingerprint,
+        int attempt,
+        Func<AckResponsePayload, Task> replyCallback,
+        out CommandRecord? record)
     {
         lock (_dedupGate)
         {
@@ -621,7 +635,7 @@ public sealed class RemoteControlExecutor
                 return DedupDecision.CapacityFull;
             }
 
-            record = new CommandRecord(fingerprint, attempt);
+            record = new CommandRecord(fingerprint, attempt, replyCallback);
             _dedup.Add(key, record);
             return DedupDecision.Execute;
         }
@@ -666,11 +680,13 @@ public sealed class RemoteControlExecutor
     /// finally, nên duplicate sau đó vẫn bị chặn. Callback production đã tự nuốt lỗi socket; seam test
     /// cũng được xử lý ở đây để executor không phụ thuộc vào hành vi đó.
     /// </summary>
-    private async Task SendAckSafeAsync(AckResponsePayload ack)
+    private async Task SendAckSafeAsync(
+        AckResponsePayload ack,
+        Func<AckResponsePayload, Task>? callback = null)
     {
         try
         {
-            await _sendAckCallback(ack).ConfigureAwait(false);
+            await (callback ?? _sendAckCallback)(ack).ConfigureAwait(false);
         }
         catch
         {
@@ -752,13 +768,17 @@ public sealed class RemoteControlExecutor
 
     private static bool IsValidAttempt(int attempt) => attempt >= 0;
 
-    private void UpdateReplyAttempt(CommandRecord record, int attempt)
+    private void UpdateReplyAttempt(CommandRecord record, int attempt, Func<AckResponsePayload, Task> replyCallback)
     {
         lock (_dedupGate)
         {
-            if (attempt > record.ReplyAttempt)
+            if (attempt >= record.ReplyAttempt)
             {
-                record.ReplyAttempt = attempt;
+                if (attempt > record.ReplyAttempt)
+                {
+                    record.ReplyAttempt = attempt;
+                }
+                record.ReplyCallback = replyCallback;
             }
         }
     }
@@ -770,6 +790,17 @@ public sealed class RemoteControlExecutor
             return record.ReplyAttempt;
         }
     }
+
+    private Func<AckResponsePayload, Task> GetReplyCallback(CommandRecord record)
+    {
+        lock (_dedupGate)
+        {
+            return record.ReplyCallback;
+        }
+    }
+
+    private Func<AckResponsePayload, Task> GetAckCallback() =>
+        _ackCallbackProvider?.Invoke() ?? _sendAckCallback;
 
     private AckResponsePayload BuildAlertAck(EmergencyAlertPayload alert, int attempt) => new()
     {
