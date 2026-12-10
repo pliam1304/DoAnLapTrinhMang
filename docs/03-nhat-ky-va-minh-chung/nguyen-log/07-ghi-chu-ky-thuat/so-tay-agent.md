@@ -113,8 +113,9 @@ title: Sổ tay bàn giao và kinh nghiệm cho agent
 - WB-04 / P1c: deadline handshake + trần 64 kết nối, **đã được Codex chấp nhận** tại `cee9654` (chạy độc lập 67/67 pass). WB-04R đã sửa R1/R2 và cleanup; mutation I/M đỏ đúng test, mutation J âm tính có ghi lại.
 - WB-05 / P2a: deadline gửi (chờ lock + ghi frame) và dispatch có concurrency hữu hạn, **đã được Codex chấp nhận** tại `ba3dfb7` (chạy độc lập 79/79 pass). WB-05R bổ sung bằng chứng trần dispatch và huỷ khi đang chạy.
 - WB-06 / P2b1: pending ledger + cổng ACK, **98/98 pass**, **CHỜ REVIEW** (OC-01 đã sửa ACK theo action, TTL countdown và ownership ledger; commit `7a89cac`). Mutation S/U/V của WB-06 và W/X/X2/Y/Z của OC-01 đỏ đúng test. Chưa chuyển P2b2 (ACK timeout/retry/idempotency).
-- WB-09 / P2d2 T1–T2: `attempt` trên wire + cổng attempt của ledger, **182/182 pass**, **CHỜ REVIEW**. Base `1dcc55b`. T3–T8 (descriptor, quyết định retry, API retry, Agent snapshot, registry theo snapshot) **chưa làm**; không bật retry.
-- Việc tiếp theo (chưa làm): P2d2 T3–T8 — descriptor registry 128/10 phút, quyết định retry, `POST /api/control/retry`, Agent snapshot/duplicate, registry theo `CurrentLocked`, integration + log `ACK-RETRY`/`ACK-STALE`/`ACK-SNAPSHOT`. **T5 phải sau T6.** Chỉ bắt đầu sau khi T1–T2 được duyệt.
+- WB-09 / P2d2 T1–T2: `attempt` trên wire + cổng attempt của ledger, **182/182 pass**, **đã nghiệm thu loopback** (Codex, `8caf06a`/`f85a7d1`). Base `1dcc55b`.
+- WB-10 / P2d2 T3: sổ descriptor retry 128/10 phút, **193/193 pass**, **CHỜ REVIEW**. Base `f85a7d1`. T4–T8 (quyết định retry, API retry, Agent snapshot, registry theo snapshot) **chưa làm**; không bật retry.
+- Việc tiếp theo (chưa làm): P2d2 T4–T8 — quyết định retry, `POST /api/control/retry`, Agent snapshot/duplicate, registry theo `CurrentLocked`, integration + log `ACK-RETRY`/`ACK-STALE`/`ACK-SNAPSHOT`. **T5 phải sau cả T6 và T7.** Chỉ bắt đầu sau khi T3 được duyệt.
 - Thay đổi có sẵn cần giữ: nhật ký `01-tien-trinh/nhat-ky-lam-viec.md`, `docs/index.md`, thư mục tài liệu hướng phát triển và `.workbuddy-ai/memory/2026-12-06.md`. Kiểm tra lại status vì danh sách có thể đổi.
 
 ## Mẫu ghi sau mỗi lượt
@@ -502,3 +503,23 @@ Chi tiết + mutation: `04-kiem-thu/2026-12-10-wb-09.md`. Base `1dcc55b`, code/t
 **Hiệu chỉnh docs.** Mục "Bắt buộc môn học" trong hợp đồng OC-08 gán retry/`Attempt` thành yêu cầu giảng viên là **sai** (F04 chỉ yêu cầu alert + đếm `ALERT_READ`); đã chuyển thành tiêu chí nội bộ P2d2 và ghi rõ là cải tiến nâng cao.
 
 **Graphify:** vẫn không dùng được — `which graphify` → not found, repo không có `graphify-out/`, skill nằm ở `Foundation-Project/.agents/skills/graphify/` (dự án khác). Không cài mới ⇒ rà call site thủ công.
+
+### WB-10 / P2d2 T3 — sổ descriptor retry (10/12/2026)
+
+Chi tiết + mutation: `04-kiem-thu/2026-12-10-wb-10.md`. Base `f85a7d1`, code/test `bfacb55`, docs commit riêng.
+
+**Thứ tự trong `SendOneAsync` là hợp đồng, không phải chi tiết:** `TryRegister` (ledger) → **tạo descriptor** → ghi socket. Đảo lên trước `TryRegister` thì lệnh bị từ chối đăng ký vẫn có descriptor (retry một thao tác chưa từng phát); đảo xuống sau khi ghi thì `WriteFailed` không có bản ghi, trái R3.
+
+**Descriptor là bản ghi phụ, không phải nguồn sự thật.** Sổ đầy/đóng/không đủ chỗ chỉ làm retry tương lai không khả dụng — không được chặn lệnh, không được xoá pending hay đổi kết quả lệnh đang chạy. Test phải chứng minh bằng `LedgerForTest.Count` sau khi eviction.
+
+**Copy payload ngay tại `TryAdd`, không giữ mảng của `PacketEnvelope`.** Broadcast dùng **cùng một envelope** cho N máy: không copy thì N descriptor chia sẻ một buffer, và một lần sửa là hỏng tất cả. Mutation bỏ `.ToArray()` chỉ đỏ đúng `Assert.NotSame(one.Payload, two.Payload)` — nếu test chỉ so nội dung thì mutation này lọt.
+
+**Tuổi tính từ lần phát đầu, đọc không gia hạn.** `TryGet`/`Count` được prune (bỏ entry quá tuổi) nhưng tuyệt đối không chạm mốc thời gian; biên dùng `>=` và phải có test đúng mốc 10:00 (mutation `>` đỏ 2 test).
+
+**Kết quả ghép theo attempt + phiên, ghi một lần.** Vòng hết hạn chạy theo đồng hồ nên không còn `ClientSession` — nhận `null` và ghép theo danh tính + attempt, đã ghi `shortcut` trong code. Đừng "sửa" bằng cách giữ session trong `PendingCommandResult`: kết quả lịch sử sống 1 giờ, sẽ giữ phiên đã đóng quá lâu.
+
+**Stop phải đóng sổ một chiều.** `Clear()` sau khi phiên đã đóng (để `SessionLost` kịp ghép) và đặt cờ đóng để `TryAdd` trả null — nếu chỉ `Clear()` thì một lần phát đang chạy có thể tạo lại descriptor cho instance đã dừng.
+
+**F2 chốt lại: T5 sau cả T6 và T7.** Echo `Attempt` chỉ làm ACK khớp lần gửi; retry LOCK/UNLOCK còn cần `CurrentLocked` được **áp** vào registry (T7), nếu không thì retry sau fail-safe vẫn để `IsLocked=true`.
+
+**Retry là cải tiến nội bộ**, không phải yêu cầu giảng viên — đừng ghi vào phần bắt buộc môn học.

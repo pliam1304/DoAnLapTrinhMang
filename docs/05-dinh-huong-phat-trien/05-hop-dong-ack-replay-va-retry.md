@@ -7,7 +7,7 @@ title: Hợp đồng ACK replay và retry (P2d2)
 
 Ngày: 10/12/2026. Mốc đối chiếu: `f6f1c95` (OC-07/P2d1 đã được nghiệm thu loopback).
 
-**Trạng thái: thiết kế CHỜ REVIEW (chưa được review toàn bộ). T1–T2 đã triển khai ở WB-09, đang CHỜ REVIEW; T3–T8 chưa làm.** P2d2 **không** được đánh dấu hoàn tất. Xem §11 cho phần đã làm, các bất nhất đã hiệu chỉnh và giới hạn.
+**Trạng thái: thiết kế CHỜ REVIEW (chưa được review toàn bộ). T1–T2 đã nghiệm thu loopback (Codex, `8caf06a`/`f85a7d1`, 182/182). T3 đã triển khai ở WB-10, CHỜ REVIEW. T4–T8 chưa làm.** P2d2 **không** được đánh dấu hoàn tất và **chưa** nghiệm thu retry end-to-end. Xem §11–§12 cho phần đã làm, các bất nhất đã hiệu chỉnh và giới hạn.
 
 ## 0. Kết luận điều hành
 
@@ -250,7 +250,9 @@ Ghi chú test:
 
 ## 7. Chia task implementation
 
-Thứ tự phụ thuộc: **T1 → (T2, T6)**; T2 → T3 → T4 → T5; T6 → T7; T4 + T5 + T7 → T8. T3 có thể chạy song song T6 sau T1.
+Thứ tự phụ thuộc: **T1 → (T2, T6)**; T2 → T3 → T4; **T5 sau cả T6 và T7**; T6 → T7; T4 + T5 + T7 → T8. T3 có thể chạy song song T6 sau T1.
+
+Vì sao T5 phải sau **cả** T6 và T7 (hiệu chỉnh WB-10): echo `Attempt` (T1/T6) chỉ làm ACK khớp đúng lần gửi. Retry LOCK/UNLOCK còn cần `CurrentLocked` được **áp** vào registry (T7) thì mới sửa được `IsLocked` sau fail-safe; nếu mở endpoint retry khi T7 chưa xong, retry sẽ trả `Success=false` + `CurrentLocked=false` mà registry vẫn giữ `true` — đúng cái sai mà P2d2 muốn chặn. Chỉ echo attempt là chưa đủ an toàn cho replay.
 
 ### T1 — Trường giao thức additive
 
@@ -280,6 +282,16 @@ Thứ tự phụ thuộc: **T1 → (T2, T6)**; T2 → T3 → T4 → T5; T6 → T
 ### T3 — Retry descriptor registry
 
 **Việc:** registry bounded 128 entry/10 phút, lưu packet type + payload chuẩn hóa + fingerprint + family + actor + lastAttempt + terminal result; prune theo tuổi/dung lượng; xoá khi Server stop.
+
+**Chốt khi triển khai (WB-10):**
+
+- **Thời điểm tạo:** sau khi `TryRegister` của ledger thành công và **trước** khi ghi socket. Lệnh bị từ chối đăng ký (trùng key/sổ đầy) thì **không** có descriptor vì chưa từng phát; lệnh ghi hỏng thì **có** descriptor với kết quả cuối `WriteFailed` — đúng R3 (WriteFailed được phép retry).
+- **Không bao giờ chặn lệnh:** registry đầy/đóng/không đủ chỗ chỉ làm mất khả năng retry tương lai; `TryAdd` trả null và dispatcher vẫn ghi frame.
+- **Đầy thì đẩy entry cũ nhất** (theo mốc phát đầu), không từ chối lệnh mới và **không** đụng sổ pending hay kết quả lệnh đang chạy.
+- **Payload:** bản sao byte đã ghi lên wire ở lần phát đầu (`PacketEnvelope.Payload` copy), không giữ tham chiếu mảng mutable; đọc trả bản sao nữa.
+- **Actor:** username của phiên API gọi lệnh (`ServerApiEndpoints` truyền `session.Username`), mặc định `"host"` cho lời gọi nội bộ. Không suy ra từ handshake Agent, không bịa.
+- **Liên kết kết quả:** chỉ ghép khi cùng `attempt` và (khi nguồn còn giữ phiên) đúng phiên; kết quả cuối ghi **một lần**. Vòng hết hạn chạy theo đồng hồ nên không còn phiên — ghép theo danh tính + attempt, đã ghi rõ là `shortcut`.
+- **Đóng sổ:** `Clear()` khi Stop là một chiều; sau đó `TryAdd` luôn trả null nên callback/lần phát còn chạy không tạo lại descriptor.
 
 **Acceptance:**
 - Trần/tuổi/eviction có test; descriptor evict ⇒ retry bị từ chối.
@@ -371,10 +383,11 @@ Thứ tự phụ thuộc: **T1 → (T2, T6)**; T2 → T3 → T4 → T5; T6 → T
 ## 10. Bằng chứng và mốc
 
 - Baseline OC-07/P2d1: **171/171 pass, 35 s** tại `f6f1c95`, nghiệm thu loopback ngày 10/12/2026. Chi tiết: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-oc-07.md`; kết luận review: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-review-oc-07.md`.
-- T1–T2 (WB-09): **182/182 pass, 35 s**, build 0 warning/0 error, loopback macOS. Chi tiết + mutation: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-wb-09.md`. T3–T8 **chưa có code/test**.
+- T1–T2 (WB-09): **182/182 pass, 35 s**, build 0 warning/0 error, loopback macOS; đã nghiệm thu (`../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-review-wb-09.md`). Chi tiết + mutation: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-wb-09.md`.
+- T3 (WB-10): **193/193 pass, 35 s**, build 0 warning/0 error, loopback macOS; **CHỜ REVIEW**. Chi tiết + mutation: `../03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-wb-10.md`. T4–T8 **chưa có code/test**.
 - Tài liệu liên quan: `01-khao-sat-hien-trang-workbuddy.md` (mục 0.3, `IsLocked` không đồng bộ sau fail-safe), `04-theo-doi-trien-khai.md` (tracker).
 
-## 11. Trạng thái triển khai T1–T2 (WB-09, 10/12/2026)
+## 11. Trạng thái triển khai T1–T2 (WB-09, đã nghiệm thu loopback 10/12/2026)
 
 ### 11.1. Đã làm
 
@@ -402,10 +415,39 @@ T3 descriptor registry, T4 quyết định retry, T5 endpoint retry, T6 snapshot
 ### 11.4. Finding chưa sửa (cần review quyết định)
 
 - **F1 — `TryRegister` chỉ trả `bool`.** R5 cần phân biệt "đang pending nên coalesce" với "sổ đầy nên từ chối", nhưng cả hai hiện trả `false` và dispatcher ghi cùng một log. T4/T5 sẽ không thể trả `CoalescedPending` khác `DeniedCapacity` nếu không đổi chữ ký. Chưa sửa vì thuộc T4.
-- **F2 — Thứ tự T5/T6 là điều kiện an toàn, không chỉ là thứ tự tiện lợi.** Agent hiện echo `Attempt` của payload; nếu Server gửi attempt 1 khi Agent chưa hiểu attempt (T6 chưa xong, hoặc Agent bản cũ) thì ACK mang attempt 0 và bị `WrongAttempt` ⇒ kết quả `Expired`. **Không** có false success, nhưng retry sẽ vô ích. Vì vậy: không mở endpoint retry trước T6, hoặc T5 phải từ chối khi chưa có bằng chứng Agent hỗ trợ attempt.
+- **F2 — Thứ tự T5 là điều kiện an toàn, không chỉ là thứ tự tiện lợi (đã chốt ở WB-10: T5 sau cả T6 và T7).** Agent echo `Attempt` của payload; nếu Server gửi attempt 1 khi Agent chưa hiểu attempt (T6 chưa xong, hoặc Agent bản cũ) thì ACK mang attempt 0 và bị `WrongAttempt` ⇒ kết quả `Expired`. **Không** có false success, nhưng retry vô ích. Và nếu T7 chưa xong thì retry LOCK/UNLOCK trả `CurrentLocked` mà registry không áp — `IsLocked` vẫn sai sau fail-safe. Vì vậy: không mở endpoint retry trước khi cả T6 và T7 xong.
 - **F3 — `CurrentLocked` mới chỉ nằm trên wire.** `WorkstationRegistry.UpdateAckState` vẫn chỉ áp `Success=true`; ACK `Success=false` + `CurrentLocked=false` **không** hạ `IsLocked`. Ca fail-safe §4.1 (t3) vì thế **chưa hội tụ** ở T1–T2. Đó là việc của T7; không được đọc T1–T2 là "đã sửa khoảng trống fail-safe".
 - **F4 — Chưa có nơi tiêu thụ `commandResults`.** Đã rà `website/`: không có chỗ nào đọc `commandResults`, nên yêu cầu "UI không được coi `CommandId` là duy nhất trong lịch sử" hiện là ràng buộc **cho tương lai**, không phải lỗi đang tồn tại. API đã trả `attempt` để nơi tiêu thụ sau này ghép cặp `(CommandId, attempt)`.
 
 ### 11.5. Giới hạn của bằng chứng
 
 Loopback macOS, cổng 0, capture simulated; TTL/attempt test dùng seam đồng hồ nội bộ; chưa LAN/Windows/30 máy/TLS/UI/OS thật/benchmark. Projection `/api/overview` được kiểm ở tầng DTO + serialize camelCase, **không** qua HTTP host thật (bộ test hiện không dựng host; chạy app thật sẽ bind UDP/TCP và bật simulator). Graphify vẫn không dùng được (binary chưa cài, repo không có `graphify-out/`, skill thuộc dự án khác) → rà call site thủ công.
+
+## 12. Trạng thái triển khai T3 (WB-10, CHỜ REVIEW 10/12/2026)
+
+### 12.1. Đã làm
+
+| Hạng mục | Nơi sửa |
+|---|---|
+| `RetryDescriptor` (payload copy, fingerprint, family, actor, attempt, kết quả cuối) + `RetryDescriptorRegistry` (128/10 phút, evict cũ nhất, `Clear` một chiều) | `src/Nega.Server/TcpServer/RetryDescriptorRegistry.cs` |
+| Tạo descriptor trong `SendOneAsync` sau `TryRegister`, trước write; ghép `WriteFailed`; ghép kết quả hết hạn; `Clear` khi Stop; fingerprint canonical | `src/Nega.Server/TcpServer/TcpControlServer.cs` |
+| Ghép kết quả ACK/`SessionLost` vào descriptor theo phiên | `src/Nega.Server/TcpServer/ClientSession.cs` |
+| Seed cho LOCK/UNLOCK/ALERT; `seed: null` cho SHUTDOWN/CANCEL | `TcpControlServer.Send*CommandAsync` |
+
+**Không** thêm endpoint retry, không tự gửi lại, không đổi wire/framing, không đổi hành vi phát lệnh: descriptor là bản ghi phụ, sai/thiếu chỉ làm retry tương lai không khả dụng.
+
+### 12.2. Quyết định đã chốt
+
+- Danh tính `(ClientId, CommandId)`: broadcast tạo một descriptor cho **mỗi** máy, cùng `CommandId` khác `ClientId`.
+- Tuổi tính từ **lần phát đầu**, đọc không gia hạn; biên dùng `>=` (đúng 10 phút là hết hạn).
+- Đầy 128 thì đẩy entry cũ nhất; **không** xoá pending, **không** đổi kết quả lệnh đang chạy.
+- Payload là bản sao byte trên wire; `PayloadSnapshot` trả bản sao mỗi lần đọc.
+- `Actor` lấy từ tham số `actorUsername` của lệnh (nguồn: `session.Username` ở API; `"host"` cho lời gọi nội bộ).
+- Kết quả cuối ghi một lần, chỉ khi cùng attempt và đúng phiên; vòng hết hạn ghép theo danh tính + attempt (đã ghi `shortcut` trong code).
+
+### 12.3. Giới hạn của T3
+
+- Descriptor giữ tham chiếu `ClientSession` để T4 biết retry đi tới phiên nào; phiên đã đóng vẫn được giữ theo descriptor tối đa 10 phút (tối đa 128 object).
+- Chưa có caller production nào tạo attempt > 0, nên phần "attempt cũ không ghi đè" được kiểm bằng API registry (T5 sẽ là caller thật).
+- Descriptor **không** phải nguồn sự thật: không có nó thì lệnh vẫn chạy và vẫn có kết quả trong lịch sử; chỉ retry là không khả dụng.
+- Chưa kiểm tải 128 entry đồng thời trên LAN thật; trần/tuổi là lựa chọn thiết kế.
