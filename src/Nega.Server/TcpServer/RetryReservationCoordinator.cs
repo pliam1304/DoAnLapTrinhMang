@@ -13,7 +13,8 @@ public enum RetryReservationOutcome
     DeniedAttempts,
     CapacityFull,
     SessionUnavailable,
-    ReservationLost
+    ReservationLost,
+    WriteFailed
 }
 
 /// <summary>
@@ -143,7 +144,7 @@ public sealed class RetryReservationCoordinator
             // A close/expiry may finalize the new registration between the ledger call and this replacement.
             if (!_descriptors.TryAdvance(descriptor, session, packet, spec, registration!))
             {
-                _ledger.Remove(session, spec.CommandId);
+                _ledger.Remove(session, spec.CommandId, spec.Attempt);
                 registration = null;
                 return RetryReservationOutcome.ReservationLost;
             }

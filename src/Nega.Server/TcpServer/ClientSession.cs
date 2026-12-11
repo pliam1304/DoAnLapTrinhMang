@@ -24,6 +24,7 @@ public sealed class ClientSession : IAsyncDisposable
     private readonly RetryDescriptorRegistry _retryDescriptors;
     private readonly Func<HandshakePayload, ClientSession, CancellationToken, Task> _onHandshake;
     private readonly Action<ClientSession> _onClosed;
+    private readonly Action<ClientSession, PacketEnvelope>? _onWriteFailure;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly object _retryLifecycleGate = new();
     private readonly int _sendTimeoutMs;
@@ -107,7 +108,8 @@ public sealed class ClientSession : IAsyncDisposable
         int handshakeTimeoutMs = ProtocolConstants.TcpHandshakeTimeoutMs,
         int sendTimeoutMs = ProtocolConstants.TcpSendTimeoutMs,
         int pingIntervalMs = ProtocolConstants.TcpPingIntervalMs,
-        int pongTimeoutMs = ProtocolConstants.TcpPongTimeoutMs)
+        int pongTimeoutMs = ProtocolConstants.TcpPongTimeoutMs,
+        Action<ClientSession, PacketEnvelope>? onWriteFailure = null)
     {
         ArgumentNullException.ThrowIfNull(ledger);
 
@@ -139,6 +141,7 @@ public sealed class ClientSession : IAsyncDisposable
         _retryDescriptors = retryDescriptors;
         _onHandshake = onHandshake;
         _onClosed = onClosed;
+        _onWriteFailure = onWriteFailure;
         _sendTimeoutMs = sendTimeoutMs;
         _pingIntervalMs = pingIntervalMs;
         _pongTimeoutMs = pongTimeoutMs;
@@ -331,6 +334,18 @@ public sealed class ClientSession : IAsyncDisposable
             }
             catch
             {
+                // Finalize the pending command before closing the socket. Otherwise the session's
+                // asynchronous close cleanup can win the race and misclassify a known write error
+                // as SessionLost, losing the retryable WriteFailed descriptor.
+                try
+                {
+                    _onWriteFailure?.Invoke(this, envelope);
+                }
+                catch
+                {
+                    // Failure bookkeeping must never prevent the socket from being closed.
+                }
+
                 // Đã vào vùng ghi: khung có thể dở dang, không được tái sử dụng stream cho lần gửi sau.
                 Close();
                 return false;

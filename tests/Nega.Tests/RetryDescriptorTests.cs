@@ -514,6 +514,72 @@ public sealed class RetryDescriptorTests
     }
 
     [Fact]
+    public async Task ExpiredWriteFailure_DoesNotFinalizeNewRetryAttempt()
+    {
+        var registry = new WorkstationRegistry();
+        var telemetry = new TelemetryService();
+        var clock = new ManualClock(new DateTimeOffset(2026, 12, 10, 8, 0, 0, TimeSpan.Zero));
+        var writeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        string? commandId = null;
+        var (server, port) = await StartServerAsync(
+            registry,
+            telemetry,
+            pendingTtl: TimeSpan.FromSeconds(30),
+            ledgerClock: () => clock.UtcNow,
+            expiryPollInterval: TimeSpan.FromHours(1));
+        try
+        {
+            await using Peer peer = await Peer.ConnectAsync(port);
+            await peer.SendHandshakeAsync("wf-generation");
+            await WaitUntilAsync(() => registry.GetById("wf-generation")?.IsTcpConnected == true, "handshake");
+
+            ClientSession session = server.SessionForTest("wf-generation")!;
+            session.WriteOverride = async (envelope, _) =>
+            {
+                LockInputPayload? payload = envelope.DeserializeJson<LockInputPayload>();
+                if (payload?.Attempt == 0)
+                {
+                    commandId = payload.CommandId;
+                    writeEntered.TrySetResult();
+                    await releaseWrite.Task;
+                    throw new IOException("ghi lỗi attempt cũ");
+                }
+            };
+
+            Task<int> initialSend = server.SendLockInputCommandAsync("wf-generation", true);
+            await writeEntered.Task.WaitAsync(WaitTimeout);
+            Assert.NotNull(commandId);
+
+            clock.Advance(TimeSpan.FromSeconds(31));
+            PendingCommandResult expired = Assert.Single(server.LedgerForTest.ExpireDue());
+            Assert.True(server.RetryDescriptorsForTest.TryAttachResult(expired));
+
+            Task<TcpControlServer.RetrySendResult> retrySend = server.RetryCommandAsync(
+                "wf-generation", commandId!, "host");
+            await WaitUntilAsync(() => server.LedgerForTest.Count == 1, "retry registration");
+            releaseWrite.TrySetResult();
+
+            await initialSend.WaitAsync(WaitTimeout);
+            TcpControlServer.RetrySendResult retry = await retrySend.WaitAsync(WaitTimeout);
+            Assert.True(retry.Sent);
+            Assert.Equal(1, retry.Attempt);
+            await WaitUntilAsync(
+                () => server.RetryDescriptorsForTest.TryGet("wf-generation", commandId!)?.Terminal is not null,
+                "retry generation terminal");
+
+            // The old write can close the session, but its callback/finally must not consume attempt 1.
+            RetryDescriptor descriptor = server.RetryDescriptorsForTest.TryGet("wf-generation", commandId!)!;
+            Assert.Equal(PendingCommandResultKind.SessionLost, descriptor.TerminalKind);
+        }
+        finally
+        {
+            releaseWrite.TrySetResult();
+            await StopServerAsync(server);
+        }
+    }
+
+    [Fact]
     public async Task Capacity_EvictsOldestDescriptorWithoutTouchingPendingLedger()
     {
         var registry = new WorkstationRegistry();

@@ -14,6 +14,7 @@ public sealed record AlertRequestDto(string TargetClientId, string Title, string
 public sealed record ShutdownRequestDto(string TargetClientId, string Action, int DelaySeconds, bool DryRun, string? Reason);
 public sealed record StreamModeRequestDto(string ClientId, string Mode);
 public sealed record SimulatorCountRequestDto(int Count);
+public sealed record RetryRequestDto(string? ClientId, string? CommandId);
 
 /// <summary>
 /// Định tuyến REST API, Quản lý Tài khoản Phân quyền (Host / CoAdmin / Viewer) và Chia sẻ Link / QR Code.
@@ -292,6 +293,37 @@ public static class ServerApiEndpoints
         {
             bool ok = await tcpServer.SetClientStreamModeAsync(req.ClientId, req.Mode);
             return Results.Ok(new { ok });
+        });
+
+        protectedApi.MapPost("/control/retry", async (HttpContext ctx, RetryRequestDto req, TcpControlServer tcpServer) =>
+        {
+            var caller = ctx.Items["NegaSession"] as ActiveSessionInfo;
+            if (!CanControl(caller))
+            {
+                return Results.Json(new { ok = false, message = "Tài khoản Chỉ theo dõi không có quyền retry." }, statusCode: 403);
+            }
+
+            if (string.IsNullOrWhiteSpace(req.ClientId) || string.IsNullOrWhiteSpace(req.CommandId))
+            {
+                return Results.BadRequest(new { ok = false, message = "clientId và commandId là bắt buộc." });
+            }
+
+            TcpControlServer.RetrySendResult result = await tcpServer.RetryCommandAsync(
+                req.ClientId.Trim(), req.CommandId.Trim(), caller!.Username, ctx.RequestAborted);
+            int status = result.Outcome switch
+            {
+                RetryReservationOutcome.MissingDescriptor => 404,
+                RetryReservationOutcome.CachedFinal => 200,
+                RetryReservationOutcome.Reserved when result.Sent => 200,
+                _ => 409
+            };
+            return Results.Json(new
+            {
+                ok = result.Sent || result.Outcome == RetryReservationOutcome.CachedFinal,
+                outcome = result.Outcome.ToString(),
+                attempt = result.Attempt,
+                cached = result.CachedResult is null ? null : ToCommandResultDto(result.CachedResult)
+            }, statusCode: status);
         });
 
         // 4. Phát gói UDP Broadcast DISCOVER thủ công (Chỉ CoAdmin & Host)

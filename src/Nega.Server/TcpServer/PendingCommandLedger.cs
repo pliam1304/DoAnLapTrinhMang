@@ -523,7 +523,7 @@ public sealed class PendingCommandLedger
     /// thao tác dọn dẹp của phiên cũ cùng ClientId không được xoá lệnh của phiên mới.
     /// Trả kết quả <see cref="PendingCommandResultKind.WriteFailed"/> nếu entry còn thuộc phiên này.
     /// </summary>
-    public PendingCommandResult? Remove(ClientSession session, string commandId)
+    public PendingCommandResult? Remove(ClientSession session, string commandId, int? expectedAttempt = null)
     {
         if (session.ClientId is not { Length: > 0 } clientId || string.IsNullOrEmpty(commandId))
         {
@@ -533,7 +533,9 @@ public sealed class PendingCommandLedger
         lock (_gate)
         {
             var key = new Key(clientId, commandId);
-            if (_entries.TryGetValue(key, out Entry? entry) && ReferenceEquals(entry.Session, session))
+            if (_entries.TryGetValue(key, out Entry? entry)
+                && ReferenceEquals(entry.Session, session)
+                && (expectedAttempt is null || entry.Spec.Attempt == expectedAttempt.Value))
             {
                 return FinalizeLocked(key, entry, PendingCommandResultKind.WriteFailed, null, null);
             }

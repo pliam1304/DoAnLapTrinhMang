@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Nega.Common.Models;
 using Nega.Common.Protocol;
 using Nega.Common.Security;
@@ -21,6 +22,7 @@ namespace Nega.Server.TcpServer;
 /// </summary>
 public sealed class TcpControlServer : BackgroundService
 {
+    public sealed record RetrySendResult(RetryReservationOutcome Outcome, int Attempt, bool Sent, PendingCommandResult? CachedResult = null);
     private readonly WorkstationRegistry _registry;
     private readonly TelemetryService _telemetry;
     private readonly int _tcpPort;
@@ -176,7 +178,8 @@ public sealed class TcpControlServer : BackgroundService
                     _handshakeTimeoutMs,
                     _sendTimeoutMs,
                     _pingIntervalMs,
-                    _pongTimeoutMs);
+                    _pongTimeoutMs,
+                    OnSessionWriteFailure);
 
                 // Theo dõi cả phiên chưa handshake để dừng server không bỏ sót socket nào.
                 Task run = session.RunSessionAsync(stoppingToken);
@@ -305,6 +308,70 @@ public sealed class TcpControlServer : BackgroundService
     internal RetryDescriptorRegistry RetryDescriptorsForTest => _retryDescriptors;
     internal RetryReservationCoordinator RetryReservationsForTest => _retryReservations;
 
+    internal bool TryGetCurrentSession(string clientId, out ClientSession? session)
+        => _sessions.TryGetValue(clientId, out session) && !session.IsClosedForRetry;
+
+    public async Task<RetrySendResult> RetryCommandAsync(
+        string clientId, string commandId, string actorUsername, CancellationToken ct = default)
+    {
+        if (!TryGetCurrentSession(clientId, out ClientSession? session) || session is null)
+        {
+            return new(RetryReservationOutcome.SessionUnavailable, 0, false);
+        }
+
+        RetryDescriptor? original = _retryDescriptors.TryGet(clientId, commandId);
+        if (original is null)
+        {
+            return new(RetryReservationOutcome.MissingDescriptor, 0, false);
+        }
+
+        if (original.Family is not ("LOCK" or "UNLOCK" or "ALERT"))
+        {
+            return new(RetryReservationOutcome.DeniedKind, original.Attempt, false);
+        }
+
+        int nextAttempt = original.Attempt + 1;
+        JsonNode? json = JsonNode.Parse(original.PayloadSnapshot);
+        if (json is not JsonObject payload)
+        {
+            return new(RetryReservationOutcome.ReservationLost, nextAttempt, false);
+        }
+
+        payload["attempt"] = nextAttempt;
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(payload);
+        PacketEnvelope packet = new(original.PacketType, bytes);
+        string ackType = original.Family == "ALERT" ? "ALERT_READ" : original.Family;
+        var spec = new PendingCommandSpec(commandId, new[] { ackType }, _pendingTtl, attempt: nextAttempt);
+        var seed = new RetryDescriptorSeed(original.Family, original.Fingerprint, original.Actor);
+
+        RetryReservationOutcome outcome = _retryReservations.TryReserve(
+            session, packet, spec, seed, out RetryDescriptor? advanced,
+            out PendingCommandRegistration? registration, out IReadOnlyList<PendingCommandResult> finalized);
+        LogExpiredResults(finalized);
+
+        if (outcome != RetryReservationOutcome.Reserved || advanced is null || registration is null)
+        {
+            PendingCommandResult? cached = original.Terminal is { Kind: PendingCommandResultKind.Acknowledged or PendingCommandResultKind.AckFailed }
+                ? original.Terminal : null;
+            _telemetry.AddLog("RETRY", $"[@{actorUsername}] retry {commandId}/{clientId}: {outcome}");
+            // Coalesced/cached/denied decisions do not consume an attempt. Report the
+            // descriptor's current generation so the API cannot imply a frame was reserved.
+            return new(outcome, original.Attempt, false, cached);
+        }
+
+        bool sent = await session.SendPacketAsync(packet, ct).ConfigureAwait(false);
+        if (!sent)
+        {
+            PendingCommandResult? failed = _ledger.Remove(session, commandId, nextAttempt);
+            if (failed is not null) _retryDescriptors.TryAttachResult(failed);
+            _telemetry.AddLog("ACK-WRITE", $"[@{actorUsername}] retry {commandId}/{clientId}: write failed");
+            return new(RetryReservationOutcome.WriteFailed, nextAttempt, false);
+        }
+
+        _telemetry.AddLog("RETRY", $"[@{actorUsername}] retry {commandId}/{clientId}: Reserved attempt {nextAttempt}");
+        return new(RetryReservationOutcome.Reserved, nextAttempt, true);
+    }
+
     /// <summary>Test seam: vòng hết hạn chủ động, để chứng minh Stop đã cancel + await nó.</summary>
     internal Task? ExpiryLoopForTest => _expiryLoop;
 
@@ -399,6 +466,35 @@ public sealed class TcpControlServer : BackgroundService
         if (removed)
         {
             _telemetry.AddLog("TCP", $"Máy trạm {clientId} đã ngắt kết nối TCP");
+        }
+    }
+
+    private void OnSessionWriteFailure(ClientSession session, PacketEnvelope packet)
+    {
+        (string? commandId, int? attempt) = packet.Type switch
+        {
+            PacketType.CmdLockInput => packet.DeserializeJson<LockInputPayload>() is { } lockPayload
+                ? ((string?)lockPayload.CommandId, (int?)lockPayload.Attempt)
+                : (null, (int?)null),
+            PacketType.CmdAlert => packet.DeserializeJson<EmergencyAlertPayload>() is { } alertPayload
+                ? ((string?)alertPayload.AlertId, (int?)alertPayload.Attempt)
+                : (null, (int?)null),
+            PacketType.CmdShutdown => packet.DeserializeJson<ShutdownCommandPayload>() is { } shutdownPayload
+                ? ((string?)shutdownPayload.CommandId, (int?)shutdownPayload.Attempt)
+                : (null, (int?)null),
+            _ => (null, (int?)null)
+        };
+        if (string.IsNullOrEmpty(commandId) || attempt is null)
+        {
+            return;
+        }
+
+        // Match the exact wire generation. An expired write can finish after a retry has
+        // registered the same command ID at a newer attempt; it must not consume that entry.
+        PendingCommandResult? failed = _ledger.Remove(session, commandId, attempt);
+        if (failed is not null)
+        {
+            _retryDescriptors.TryAttachResult(failed);
         }
     }
 
@@ -702,7 +798,7 @@ public sealed class TcpControlServer : BackgroundService
             // entry đó tự hết hạn theo TTL. Thu hồi vô điều kiện sẽ làm mất đúng những ACK nhanh nhất.
             if (registered && !sent)
             {
-                PendingCommandResult? failed = _ledger.Remove(session, spec.CommandId);
+                PendingCommandResult? failed = _ledger.Remove(session, spec.CommandId, spec.Attempt);
                 if (failed is not null)
                 {
                     // Kết quả WriteFailed là kết quả của attempt này; ghép vào descriptor để T4 biết
