@@ -6,9 +6,9 @@ title: Theo dõi các phase triển khai
 
 Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Người phụ trách phần công việc này: Cao Khôi Nguyên; WorkBuddy hỗ trợ đọc và triển khai, Codex giao việc và kiểm chứng. Không tự nhận phần đóng góp của thành viên khác.
 
-## Cập nhật review mới nhất — 10/12/2026
+## Cập nhật review mới nhất — 11/12/2026
 
-Codex chấp nhận OC-07/P2d1 tại `f6f1c95` (code `2988a6b`), full suite độc lập **171/171 pass, 35 s**, phạm vi loopback. Trước đó OC-06R/P2c4 được chấp nhận tại `7012267` (code `30457a2`), **164/164 pass, 35 s**. Các nhãn CHỜ REVIEW OC-05R4/OC-06R/OC-07 bên dưới là lịch sử đã được cập nhật bởi kết luận này. P2 còn retry/ACK replay: OC-08/P2d2 là **thiết kế chưa review toàn bộ**; **T1–T2 đã nghiệm thu loopback** (WB-09, code `8caf06a`, docs `f85a7d1`, Codex chạy độc lập **182/182 pass, 35 s**, `git diff --check` sạch); **T3 chưa nghiệm thu** — Codex review WB-10 tại `8b98492`/`bfacb55` (193/193 nhưng có R1–R3), **WB-10R đã sửa R1–R3 và chờ review lại**; T4–T8 **chưa làm**. **Chưa nghiệm thu retry end-to-end.** Chưa nghiệm thu Windows/LAN/30 máy. Chi tiết: `nguyen-log/04-kiem-thu/2026-12-10-review-oc-07.md`, `2026-12-10-review-wb-09.md`, `2026-12-10-review-wb-10.md`, `2026-12-10-wb-10r.md`.
+Codex chấp nhận OC-07/P2d1 tại `f6f1c95` (code `2988a6b`), full suite độc lập **171/171 pass, 35 s**, phạm vi loopback. Review tổng P2d2/T5 được kiểm lại trên HEAD `17a438e`: full suite **222/222 pass, 35 s**, targeted retry descriptor **25/25**, HTTP host/auth + TCP Agent loopback. T6/T7 giữ acceptance loopback tại `9f9b628`/`d488aab`; F2 giữ primitive scope tại `d8ab568` và report Stop/Clear **2/2**. Kết luận mới chỉ là `VERIFIED_LOCAL`, không phải production/LAN/Windows; P3 trust/identity, P4 OS thật và P5 LAN/benchmark còn lại. Chi tiết: `nguyen-log/04-kiem-thu/2026-12-11-review-p2d2-final.md`.
 
 ## Phase và cổng hoàn thành
 
@@ -16,7 +16,7 @@ Codex chấp nhận OC-07/P2d1 tại `f6f1c95` (code `2988a6b`), full suite đ�
 |---|---|---|---|
 | P0 — Hồ sơ và baseline | Đọc tài liệu cũ, kế thừa kế hoạch; branch riêng; ghi baseline và test hiện tại | Có phạm vi, test baseline, nhật ký và danh sách thay đổi có sẵn | Hoàn thành — Codex đã review baseline và hồ sơ |
 | P1 — Vòng đời phiên TCP | Đóng tài nguyên, quản lý phiên cũ/mới, handshake gate và ACK đúng danh tính phiên | Regression test cho phiên cũ đóng muộn, ACK trước handshake/sai ClientId; build/test pass; commit riêng | P1a hoàn thành sau review độc lập (41/41, `fa08ab7`). P1b hoàn thành sau review độc lập 53/53 pass (`84d7ec6`). P1c hoàn thành sau review độc lập tại `3344735` (67/67 pass, loopback macOS) |
-| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1/P2c2 hoàn thành; Codex 133/133 tại `d24f86e`. OC-05 → OC-05R → OC-05R2 → OC-05R3 → OC-05R4 → OC-06 → OC-06R: **164/164 pass**, đã nghiệm thu loopback. OC-07/P2d1: **171/171 pass**, đã nghiệm thu loopback ngày 10/12/2026. OC-08/P2d2: thiết kế **chưa review toàn bộ**; **T1–T2 đã nghiệm thu loopback** (WB-09); **T3 chưa nghiệm thu** — WB-10 có R1–R3, **WB-10R đã sửa và chờ review lại**; T4–T8 (quyết định retry/API/Agent snapshot/registry theo snapshot) **chưa làm**; retry end-to-end chưa nghiệm thu |
+| P2 — Lệnh và chịu lỗi | Pending commands, deadline, phát lệnh độc lập, dedupe, heartbeat/reconnect, watchdog unlock | Test slow reader/half-open/retry; không báo thành công giả | P2a/P2b1/P2b2/P2c1/P2c2 hoàn thành; OC-05→OC-07 đã nghiệm thu loopback. P2d2/T1–T7 và T5 caller hiện `VERIFIED_LOCAL` trong scope review; full HEAD `17a438e` **222/222 pass**. Không suy rộng sang P3 trust, P4 OS thật, P5 LAN/benchmark; không đánh dấu toàn roadmap hoàn tất |
 | P3 — Tin cậy khi triển khai | Fail-closed ngoài demo, server/Agent identity, chống replay, xác thực kênh và cấu hình | Test server giả, cấu hình thiếu/sai, tương thích; tài liệu cấp phát tin cậy | Chưa làm |
 | P4 — Chức năng OS thật | Capture, khóa, popup, schedule/cancel shutdown trên OS đã chốt | P2/P3 đạt trước tác động OS thật; minh chứng từng chức năng trên máy đích | Chưa làm |
 | P5 — Tải 1/10/30 máy | Harness, số liệu thô, baseline và tối ưu có căn cứ | Báo cáo có môi trường và giới hạn; không lấy loopback thay LAN thật | Chưa làm |
@@ -563,6 +563,14 @@ stop gate chung với descriptor `Clear`.
 **4/4 pass**, full suite độc lập **214/214 pass, 34 s**. F2 policy/capacity đạt primitive scope,
 nhưng lifecycle/Stop **chưa đủ evidence để chuyển T5**. Chi tiết:
 `nguyen-log/04-kiem-thu/2026-12-10-review-sub-05r-01.md`.
+
+## Review tổng P2d2/T5 — VERIFIED_LOCAL (11/12/2026)
+
+Review SUB-07 được kiểm lại trên HEAD `035bdc3` rồi chốt code/tests tại commit `17a438e` (`fix(retry): bind write-failure cleanup to attempt`). Finding thực tế: callback `onWriteFailure` và các đường `finally` trước đây chỉ xoá theo `(session, commandId)`. Nếu write attempt cũ bị expiry dọn trong lúc còn in-flight rồi retry attempt mới đăng ký cùng ID, cleanup cũ có thể finalize nhầm generation mới. Sửa nhỏ: `PendingCommandLedger.Remove` nhận `expectedAttempt`; callback parse đúng command packet + attempt; `SendOneAsync`, retry failure và coordinator rollback truyền attempt của chính registration. Packet JPEG/PING/packet JSON không nhận dạng được không đi qua callback finalize.
+
+Regression deterministic `RetryDescriptorTests.ExpiredWriteFailure_DoesNotFinalizeNewRetryAttempt` chứng minh interleaving expiry → retry attempt 1 → write attempt 0 fail; targeted `RetryDescriptorTests` **25/25 pass**. Full command độc lập `dotnet test tests/Nega.Tests/Nega.Tests.csproj --no-restore --nologo -m:1 -p:UseSharedCompilation=false`: **222/222 pass, 35 s**; `git diff --check` sạch. HTTP test có auth matrix unauth/Viewer/CoAdmin/Host PIN, input và outcome; ModuleInitializer đặt `NEGA_REQUIRE_PIN_ON_LOCALHOST=true` cho process test trước khi config lazy nạp, không sửa `.env`.
+
+Kết luận chỉ `VERIFIED_LOCAL`: endpoint/caller, callback generation cleanup và HTTP/TCP loopback evidence đã được kiểm chứng trên HEAD hiện tại. Không chứng minh mọi interleaving, socket transaction/exactly-once, TLS/trust, Windows/OS thật, LAN hay benchmark. T6/T7 giữ acceptance độc lập `9f9b628`/`d488aab`; F2 giữ primitive/Stop-Clear scope `d8ab568`, report **2/2**. Bước kế tiếp cụ thể là P3 threat model + trust/cert/fail-closed tests; sau đó người dùng cung cấp manifest Windows/LAN trước P4/P5. Không đánh dấu toàn roadmap complete.
 
 ## Review độc lập SUB-05/F2 (10/12/2026)
 

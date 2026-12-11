@@ -603,3 +603,10 @@ Review chỉ ra precheck ở coordinator vẫn TOCTOU. Codex subagent **GPT-5.6 
 check cho reservation thắng, cleanup chờ gate rồi dọn `SessionLost`. Giữ seam ngoài ledger để chứng minh
 Close + cleanup hoàn tất trước `TryRegister`, thêm race close sau in-gate check. Targeted close **3/3**,
 full suite **215/215 pass, 35 s**; **CHỜ REVIEW**, T5 chưa mở.
+
+### Review tổng P2d2/T5 (11/12/2026)
+
+- HEAD review: `035bdc3`; code/tests chốt tại `17a438e`.
+- Finding thật: cleanup write-failure chỉ match `(session, commandId)`, nên write attempt cũ còn in-flight có thể xoá nhầm pending generation mới sau expiry → retry. Sửa bằng `expectedAttempt` trong `PendingCommandLedger.Remove`; callback packet chỉ parse LOCK/ALERT/SHUTDOWN và truyền đúng attempt. `SendOneAsync`, retry failure, coordinator rollback cũng truyền attempt; JPEG/PING/JSON không có command identity nên không finalize.
+- Regression tất định `RetryDescriptorTests.ExpiredWriteFailure_DoesNotFinalizeNewRetryAttempt`; targeted retry descriptor **25/25**, full suite **222/222 pass, 35 s**, `git diff --check` sạch. HTTP review giữ module initializer `NEGA_REQUIRE_PIN_ON_LOCALHOST=true`; đây là process-global fixture side effect cần ghi rõ, không sửa `.env`/production config.
+- Trạng thái: `VERIFIED_LOCAL` cho T5 endpoint/caller trên loopback; không suy ra production/LAN/Windows. T6/T7 independent accepted tại `9f9b628`/`d488aab`; F2 parent `d8ab568`, Stop/Clear **2/2** scoped. P3 trust/identity/fail-closed, P4 OS thật, P5 LAN/benchmark còn lại.
