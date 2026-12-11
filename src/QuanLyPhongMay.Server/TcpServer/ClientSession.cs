@@ -160,6 +160,7 @@ public sealed class ClientSession : IAsyncDisposable
 
     public async Task RunSessionAsync(CancellationToken ct)
     {
+        _telemetry.Trace("TCP", $"Session accepted peer={RemoteIp} tls={_tlsOptions is not null}");
         CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _handshakeCts.Token);
         _lifetime = linkedCts.Token;
 
@@ -191,6 +192,7 @@ public sealed class ClientSession : IAsyncDisposable
                     },
                     tlsCts.Token).ConfigureAwait(false);
                 _stream = ssl;
+                _telemetry.Trace("TLS", $"TLS authenticated peer={RemoteIp} protocol={ssl.SslProtocol}; awaiting application identity mapping");
                 _peerCertificate = ssl.RemoteCertificate as X509Certificate2;
                 if (_peerCertificate is null)
                 {
@@ -206,7 +208,7 @@ public sealed class ClientSession : IAsyncDisposable
         }
         catch
         {
-            // Session disconnected
+            _telemetry.Trace("TCP", $"Session interrupted peer={RemoteIp}; socket/authentication/cancellation ended session");
         }
         finally
         {
@@ -230,6 +232,7 @@ public sealed class ClientSession : IAsyncDisposable
             LogCommandResults(_ledger.RemoveForSession(this));
 
             _onClosed(this);
+            _telemetry.Trace("TCP", $"Session closed peer={RemoteIp}; pending commands removed");
 
             // Giải phóng theo thứ tự phụ thuộc: bỏ đăng ký → linked token → nguồn hạn. Làm sau WhenAll và
             // _onClosed nên không còn callback/token nào đang dùng; đóng trước Run vẫn đi qua đây.
@@ -381,6 +384,8 @@ public sealed class ClientSession : IAsyncDisposable
                     await PacketFramer.WriteFrameAsync(stream, envelope.Type, envelope.Payload, sendCts.Token)
                         .ConfigureAwait(false);
                 }
+                if (envelope.Type != PacketType.PingPong)
+                    _telemetry.Trace("COMMAND", $"TX peer={RemoteIp} type={envelope.Type} bytes={envelope.Payload.Length}; write complete, awaiting ACK if required");
                 return true;
             }
             catch
@@ -472,6 +477,7 @@ public sealed class ClientSession : IAsyncDisposable
                         ack,
                         out IReadOnlyList<PendingCommandResult> finalized);
                     LogCommandResults(finalized);
+                    _telemetry.Trace("ACK", $"RX peer={RemoteIp} attempt={ack.Attempt} accepted={outcome} success={ack.Success}; detail omitted");
                     if (outcome != PendingAckOutcome.Accepted)
                     {
                         string reason = outcome switch
@@ -632,6 +638,7 @@ public sealed class ClientSession : IAsyncDisposable
             });
 
             bool sent = await SendPacketAsync(ping, ct).ConfigureAwait(false);
+            _telemetry.Trace("HEARTBEAT", $"PING peer={RemoteIp} probe={probeId} sent={sent} timeoutMs={_pongTimeoutMs}");
             if (!sent)
             {
                 ClearProbe(waiter);
@@ -649,6 +656,7 @@ public sealed class ClientSession : IAsyncDisposable
                 // PONG có thể thắng sát hạn; chỉ đóng khi probe thật sự chưa được trả.
                 if (!waiter.Task.IsCompletedSuccessfully)
                 {
+                    _telemetry.Trace("HEARTBEAT", $"TIMEOUT peer={RemoteIp} probe={probeId}; closing session");
                     _telemetry.AddLog(
                         "TCP",
                         $"Phiên {ClientId ?? RemoteIp} không trả PONG cho probe {probeId} trong {_pongTimeoutMs} ms; đóng phiên");
@@ -695,6 +703,7 @@ public sealed class ClientSession : IAsyncDisposable
         }
 
         _registry.UpdatePing(clientId, Math.Max(1, rttMs));
+        _telemetry.Trace("HEARTBEAT", $"PONG accepted peer={RemoteIp} probe={probeId} rttMs={rttMs}");
         Volatile.Write(ref _lastAcceptedProbeId, probeId);
         waiter.TrySetResult(rttMs);
     }

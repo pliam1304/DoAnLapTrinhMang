@@ -27,6 +27,10 @@ public sealed class AlertBroadcastRecord
 /// </summary>
 public sealed class TelemetryService
 {
+    private readonly DemoLogWriter? _demoLogs;
+    private long _lastFrameSummary = Environment.TickCount64;
+    public TelemetryService(DemoLogWriter? demoLogs = null) => _demoLogs = demoLogs;
+    public void Trace(string category, string message) => _demoLogs?.Write(category, message);
     private readonly ConcurrentQueue<ActivityLogEntry> _logs = new();
     private readonly ConcurrentDictionary<string, AlertBroadcastRecord> _alerts = new();
 
@@ -39,11 +43,20 @@ public sealed class TelemetryService
     public long CommandsSentCount => Interlocked.Read(ref _commandsSentCount);
 
     public void IncrementUdpPackets() => Interlocked.Increment(ref _udpPacketsCount);
-    public void IncrementTcpFrames() => Interlocked.Increment(ref _tcpFramesCount);
+    public void IncrementTcpFrames()
+    {
+        long count = Interlocked.Increment(ref _tcpFramesCount);
+        long now = Environment.TickCount64;
+        long previous = Volatile.Read(ref _lastFrameSummary);
+        if (now - previous >= 5000 && Interlocked.CompareExchange(ref _lastFrameSummary, now, previous) == previous)
+            Trace("STREAM", $"JPEG frames received total={count}; summary interval >=5s; image bytes are not logged");
+    }
     public void IncrementCommandsSent() => Interlocked.Increment(ref _commandsSentCount);
 
     public void AddLog(string category, string message)
     {
+        // Avoid exporting arbitrary alert titles, ACK details, account names or peer-provided secrets.
+        Trace(category, category is "UDP" or "STARTUP" ? message : $"event recorded category={category}; inspect Dashboard for details");
         _logs.Enqueue(new ActivityLogEntry
         {
             Category = category,
