@@ -314,20 +314,34 @@ public sealed class TcpControlServer : BackgroundService
     public async Task<RetrySendResult> RetryCommandAsync(
         string clientId, string commandId, string actorUsername, CancellationToken ct = default)
     {
-        if (!TryGetCurrentSession(clientId, out ClientSession? session) || session is null)
-        {
-            return new(RetryReservationOutcome.SessionUnavailable, 0, false);
-        }
-
         RetryDescriptor? original = _retryDescriptors.TryGet(clientId, commandId);
         if (original is null)
         {
-            return new(RetryReservationOutcome.MissingDescriptor, 0, false);
+            // Preserve the distinction for a known live client while allowing the existing
+            // SessionUnavailable result for a completely unknown/offline target.
+            return TryGetCurrentSession(clientId, out _)
+                ? new(RetryReservationOutcome.MissingDescriptor, 0, false)
+                : new(RetryReservationOutcome.SessionUnavailable, 0, false);
         }
 
         if (original.Family is not ("LOCK" or "UNLOCK" or "ALERT"))
         {
             return new(RetryReservationOutcome.DeniedKind, original.Attempt, false);
+        }
+
+        // A terminal ACK is safe to read from the descriptor after the Agent disconnects:
+        // auth/permission is enforced by the HTTP boundary, and this exact (clientId, commandId)
+        // lookup prevents a caller from borrowing another client's cached result. Do not reserve,
+        // increment attempt, or write a new frame for a cached final result.
+        if (original.Terminal is { Kind: PendingCommandResultKind.Acknowledged or PendingCommandResultKind.AckFailed } terminal)
+        {
+            _telemetry.AddLog("RETRY", $"[@{actorUsername}] cached retry {commandId}/{clientId}: final {terminal.Kind}");
+            return new(RetryReservationOutcome.CachedFinal, original.Attempt, false, terminal);
+        }
+
+        if (!TryGetCurrentSession(clientId, out ClientSession? session) || session is null)
+        {
+            return new(RetryReservationOutcome.SessionUnavailable, original.Attempt, false);
         }
 
         int nextAttempt = original.Attempt + 1;

@@ -145,6 +145,50 @@ public sealed class RetryHttpEndpointReviewTests
             string cachedJson = await cachedResponse.Content.ReadAsStringAsync();
             Assert.Contains("\"CachedFinal\"", cachedJson, StringComparison.Ordinal);
             Assert.Contains("\"attempt\":1", cachedJson, StringComparison.Ordinal);
+
+            await peer.DisposeAsync();
+            await WaitUntilAsync(
+                () => registry.GetById("http-review")?.IsTcpConnected == false,
+                "cached client disconnect");
+            Assert.Equal(0, ledger.Count);
+
+            // A completed descriptor remains readable after disconnect: no live session is needed,
+            // no new reservation is made, and no frame can be written to the closed client.
+            HttpResponseMessage offlineCachedResponse = await coAdmin.PostAsJsonAsync(
+                "/api/control/retry", new { clientId = "http-review", commandId = first.CommandId });
+            Assert.Equal(HttpStatusCode.OK, offlineCachedResponse.StatusCode);
+            string offlineCachedJson = await offlineCachedResponse.Content.ReadAsStringAsync();
+            Assert.Contains("\"CachedFinal\"", offlineCachedJson, StringComparison.Ordinal);
+            Assert.Contains("\"attempt\":1", offlineCachedJson, StringComparison.Ordinal);
+            Assert.Contains("\"kind\":\"Acknowledged\"", offlineCachedJson, StringComparison.Ordinal);
+            Assert.Equal(0, ledger.Count);
+
+            // An unresolved expiry is not a cached final result. Without a live session it remains
+            // unavailable and must not be revived into a new attempt.
+            await using Peer expiredPeer = await Peer.ConnectAsync(tcpServer.BoundPort);
+            await expiredPeer.SendHandshakeAsync("http-expired-offline");
+            await WaitUntilAsync(
+                () => registry.GetById("http-expired-offline")?.IsTcpConnected == true,
+                "expired client handshake");
+            Assert.Equal(1, await tcpServer.SendLockInputCommandAsync(
+                "http-expired-offline", true, actorUsername: "host"));
+            LockInputPayload expiredFirst = (await expiredPeer.ReadUntilTypeAsync(PacketType.CmdLockInput, WaitTimeout))!
+                .DeserializeJson<LockInputPayload>()!;
+            clock.Advance(TimeSpan.FromSeconds(31));
+            PendingCommandResult expiredTerminal = Assert.Single(ledger.ExpireDue());
+            Assert.True(descriptors.TryAttachResult(expiredTerminal));
+            await expiredPeer.DisposeAsync();
+            await WaitUntilAsync(
+                () => registry.GetById("http-expired-offline")?.IsTcpConnected == false,
+                "expired client disconnect");
+
+            HttpResponseMessage offlineExpiredResponse = await coAdmin.PostAsJsonAsync(
+                "/api/control/retry", new { clientId = "http-expired-offline", commandId = expiredFirst.CommandId });
+            Assert.Equal(HttpStatusCode.Conflict, offlineExpiredResponse.StatusCode);
+            string offlineExpiredJson = await offlineExpiredResponse.Content.ReadAsStringAsync();
+            Assert.Contains("\"SessionUnavailable\"", offlineExpiredJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"CachedFinal\"", offlineExpiredJson, StringComparison.Ordinal);
+            Assert.Equal(0, ledger.Count);
         }
         finally
         {
