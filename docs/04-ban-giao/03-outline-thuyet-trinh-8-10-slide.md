@@ -21,7 +21,7 @@ title: Outline thuyết trình Nega — 9 slide
 
 - `DISCOVER`/`ANNOUNCE`, HMAC và timestamp hiện có.
 - Địa chỉ broadcast đa NIC, reconnect vào TCP.
-- Giới hạn: key rỗng hiện fail-open; P3a đề xuất trust/cert và fail-closed.
+- Giới hạn: local simulator có thể preseed loopback nên chưa là discovery evidence; chưa có dedicated UDP/LAN acceptance. Key rỗng hiện fail-open; P3a đề xuất trust/cert và fail-closed.
 
 ## Slide 4 — TCP framing/JPEG/backpressure
 
@@ -49,7 +49,7 @@ title: Outline thuyết trình Nega — 9 slide
 
 ## Slide 8 — Demo local an toàn
 
-- Server + simulator; discovery → JPEG → LOCK/ALERT → ACK → close/fail-safe → retry.
+- Server + simulator; local path → JPEG → LOCK/ALERT → ACK → close/fail-safe → retry. Nói rõ simulator/socket thật không thay cho UDP self-discovery trên LAN.
 - Safe Mode; lock/capture/shutdown thật đều chưa được tuyên bố.
 - Kịch bản chi tiết: [04-kich-ban-demo-local-5-7-phut.md](04-kich-ban-demo-local-5-7-phut.md).
 

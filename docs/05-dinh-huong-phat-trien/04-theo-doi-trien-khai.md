@@ -8,7 +8,7 @@ Ngày bắt đầu: 06/12/2026. Git identity hiện có: `Nguyen06-CSE`. Ngườ
 
 ## Cập nhật review mới nhất — 11/12/2026
 
-Codex chấp nhận OC-07/P2d1 tại `f6f1c95` (code `2988a6b`), full suite độc lập **171/171 pass, 35 s**, phạm vi loopback. Review tổng P2d2/T5 được kiểm lại trên HEAD `17a438e`: full suite **222/222 pass, 35 s**, targeted retry descriptor **25/25**, HTTP host/auth + TCP Agent loopback. T6/T7 giữ acceptance loopback tại `9f9b628`/`d488aab`; F2 giữ primitive scope tại `d8ab568` và report Stop/Clear **2/2**. Kết luận mới chỉ là `VERIFIED_LOCAL`, không phải production/LAN/Windows; P3 trust/identity, P4 OS thật và P5 LAN/benchmark còn lại. Chi tiết: `nguyen-log/04-kiem-thu/2026-12-11-review-p2d2-final.md`.
+Codex chấp nhận OC-07/P2d1 tại `f6f1c95` (code `2988a6b`), full suite độc lập **171/171 pass, 35 s**, phạm vi loopback. Review tổng P2d2/T5 được kiểm lại trên HEAD `17a438e`: full suite **222/222 pass, 35 s**, targeted retry descriptor **25/25**, HTTP host/auth + TCP Agent loopback. Readiness review/report + characterization test được ghi tại `cd3cb11`; test cho thấy local simulator có thể nối TCP bằng endpoint loopback preseed khi không có UDP service, đây là giới hạn evidence chứ không kết luận UDP implementation hỏng. Source vẫn có DISCOVER/ANNOUNCE path; chưa có dedicated UDP discovery test/LAN acceptance. T6/T7 giữ acceptance loopback tại `9f9b628`/`d488aab`; F2 giữ primitive scope tại `d8ab568` và report Stop/Clear **2/2**. Kết luận mới chỉ là `VERIFIED_LOCAL`, không phải production/LAN/Windows; P3 trust/identity, P4 OS thật và P5 LAN/benchmark còn lại. Chi tiết: `nguyen-log/04-kiem-thu/2026-12-11-review-p2d2-final.md` và `nguyen-log/04-kiem-thu/2026-12-11-report-readiness-review.md`.
 
 ## Phase và cổng hoàn thành
 

@@ -9,7 +9,7 @@ title: Ma trận yêu cầu, evidence và Q&A mạng
 
 | Nhóm | Yêu cầu/claim | Code hiện có | Evidence | Chưa đạt/giới hạn |
 |---|---|---|---|---|
-| F01 | Discovery máy trong LAN | UDP `DISCOVER`/`ANNOUNCE`, HMAC, broadcast helper | Unit/integration loopback | Chưa chứng minh đa NIC/LAN 30 máy; key rỗng còn fail-open |
+| F01 | Discovery máy trong LAN | UDP `DISCOVER`/`ANNOUNCE`, HMAC, broadcast helper | Source path + telemetry; chưa có dedicated discovery test | Chưa chứng minh tự nhận diện đa NIC/LAN; local simulator có direct loopback seed; key rỗng còn fail-open |
 | F02 | Truyền ảnh màn hình | TCP framing, JPEG encoder, `LatestFrameSlot` | Packet/JPEG + loopback tests | Capture Windows thật chưa đạt; simulator không phải màn hình thật |
 | F03 | Khóa/mở khóa | `RemoteControlExecutor`, LOCK/UNLOCK, fail-safe state | Executor/Agent tests | Chưa có OS hook thật; overlay/cờ RAM không phải khóa bàn phím thật |
 | F04 | Alert + ACK | ALERT, `ALERT_READ`, telemetry | Agent/server/ACK tests | Popup/OS thật chưa được nghiệm thu trên máy đích |
@@ -26,6 +26,10 @@ Không dùng tỷ lệ phần trăm để thay evidence; mỗi dòng chỉ đư�
 ### UDP discovery khác TCP control thế nào?
 
 UDP broadcast là kênh tìm Server/Agent và heartbeat announce; mất gói được chấp nhận, vì Agent còn announce định kỳ. TCP là kết nối có thứ tự để truyền packet control/JPEG và ACK. UDP source IP hiện chỉ là hint; P3a yêu cầu TLS identity làm cổng tin cậy cuối.
+
+### Local simulator có chứng minh tự nhận diện bằng UDP không?
+
+Không đủ để kết luận. Source có `DISCOVER`/`ANNOUNCE`, nhưng `WorkstationAgentInstance` preseed `127.0.0.1:tcpPort`, nên local Agent có thể nối TCP mà không cần nhận `DISCOVER`. Đây là fallback/demo behavior, không tự chứng minh UDP hỏng. Muốn nghiệm thu F01 phải dùng hai host cùng subnet, cùng `NEGA_CLUSTER_KEY`, không truyền `--server`, mở firewall UDP `9999` và TCP `8888`, rồi lưu log/telemetry của announce và handshake.
 
 ### TCP framing giải quyết gì?
 
