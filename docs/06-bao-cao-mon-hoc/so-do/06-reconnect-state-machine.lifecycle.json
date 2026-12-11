@@ -1,0 +1,173 @@
+{
+  "schema_version": 1,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "Vòng đời kết nối và Reconnect State Machine",
+    "output": "06-reconnect-state-machine.html",
+    "viewBox": [1080, 566],
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "happy-rail",
+        "label": "Luồng kết nối chính",
+        "focus": ["discovering", "connecting", "handshaking", "streaming"],
+        "note": "Từ UDP discovery, kết nối TCP/TLS, Handshake đến truyền JPEG/command."
+      },
+      {
+        "id": "backoff-loop",
+        "label": "Backoff & Reconnect",
+        "focus": ["connecting", "handshaking", "streaming", "backoff"],
+        "note": "Lỗi TLS/identity, timeout hoặc EOF chuyển về Backoff rồi thử kết nối lại."
+      },
+      {
+        "id": "failsafe-unlock",
+        "label": "FailSafeUnlock",
+        "focus": ["streaming", "failsafe", "backoff"],
+        "note": "Khi mất liveness lúc đang khóa máy, kích hoạt FailSafeUnlock."
+      }
+    ]
+  },
+  "lanes": [
+    { "id": "main", "label": "Trạng thái chính" },
+    { "id": "waiting", "label": "An toàn (Fail-safe)" },
+    { "id": "exceptions", "label": "Phục hồi kết nối" }
+  ],
+  "states": [
+    {
+      "id": "discovering",
+      "type": "start",
+      "label": "Discovering",
+      "sublabel": "UDP :9999",
+      "lane": "main",
+      "col": 0,
+      "step": "01",
+      "tag": "entry"
+    },
+    {
+      "id": "connecting",
+      "type": "active",
+      "label": "Connecting",
+      "sublabel": "DISCOVER / target",
+      "lane": "main",
+      "col": 1,
+      "step": "02",
+      "tag": "tcp"
+    },
+    {
+      "id": "handshaking",
+      "type": "decision",
+      "label": "Handshaking",
+      "sublabel": "TLS + Handshake",
+      "lane": "main",
+      "col": 2,
+      "step": "03",
+      "tag": "verify"
+    },
+    {
+      "id": "streaming",
+      "type": "success",
+      "label": "Streaming",
+      "sublabel": "JPEG / PING / cmd",
+      "lane": "main",
+      "col": 3,
+      "step": "04",
+      "tag": "active"
+    },
+    {
+      "id": "failsafe",
+      "type": "waiting",
+      "label": "FailSafeUnlock",
+      "sublabel": "liveness timeout",
+      "lane": "waiting",
+      "col": 1,
+      "tag": "locked"
+    },
+    {
+      "id": "backoff",
+      "type": "failure",
+      "label": "Backoff",
+      "sublabel": "bounded reconnect",
+      "lane": "exceptions",
+      "col": 0,
+      "yOffset": 24,
+      "tag": "retryable"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "handshake-backoff",
+      "from": "handshaking",
+      "to": "backoff",
+      "label": "TLS/identity lỗi",
+      "variant": "security",
+      "labelAt": [402, 208]
+    },
+    {
+      "id": "streaming-backoff",
+      "from": "streaming",
+      "to": "backoff",
+      "label": "EOF / I/O lỗi",
+      "variant": "security",
+      "labelAt": [478, 252]
+    },
+    {
+      "id": "backoff-connect",
+      "from": "backoff",
+      "to": "connecting",
+      "label": "reconnect delay",
+      "variant": "emphasis",
+      "labelAt": [290, 248]
+    },
+    {
+      "id": "streaming-failsafe",
+      "from": "streaming",
+      "to": "failsafe",
+      "label": "liveness timeout",
+      "variant": "default",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "route": "straight",
+      "labelAt": [572, 226]
+    },
+    {
+      "id": "failsafe-streaming",
+      "from": "failsafe",
+      "to": "streaming",
+      "label": "Applied (hypothetical)",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "right",
+      "via": [[680, 307], [680, 157]],
+      "labelAt": [755, 232]
+    },
+    {
+      "id": "failsafe-backoff",
+      "from": "failsafe",
+      "to": "backoff",
+      "label": "session lost/stop",
+      "variant": "security",
+      "fromSide": "bottom",
+      "toSide": "bottom",
+      "via": [[556, 382], [402, 382]],
+      "labelAt": [479, 398]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Chu kỳ kết nối & Streaming",
+      "items": [
+        "Discovering -> Connecting -> Handshaking -> Streaming (valid Handshake + initial JPEG)",
+        "Trong Streaming, Agent duy trì gửi JPEG, PING/PONG và nhận lệnh điều khiển"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "FailSafeUnlock & Adapter Applied",
+      "items": [
+        "State Applied nghĩa là adapter side effect đã xác nhận (simulator đạt với overlay/policy)",
+        "Real input lock và native alert chưa có OS adapter nên trả unsupported/failed"
+      ]
+    }
+  ]
+}

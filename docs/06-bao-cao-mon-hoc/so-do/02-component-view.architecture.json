@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Kiến trúc thành phần Server và Agent",
+    "output": "02-component-view.html",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "server-core",
+        "label": "Thành phần Server",
+        "focus": ["uds", "tcs", "cs", "ledger", "retry", "wr", "tel", "api"],
+        "note": "Các dịch vụ nội bộ trên QuanLyPhongMay.Server."
+      },
+      {
+        "id": "agent-core",
+        "label": "Thành phần Agent",
+        "focus": ["uda", "tca", "cap", "ex", "ad"],
+        "note": "Các dịch vụ nội bộ trên QuanLyPhongMay.Agent."
+      },
+      {
+        "id": "cross-wire",
+        "label": "Kết nối mạng Server–Agent",
+        "focus": ["uds", "uda", "cs", "tca"],
+        "note": "UDP discovery giữa Uds và Uda; TCP packets giữa ClientSession và TcpClientAgent."
+      }
+    ]
+  },
+  "components": [
+    { "id": "api", "type": "frontend", "label": "ServerApiEndpoints", "sublabel": "HTTP/HTTPS API", "pos": [60, 110], "size": [175, 62] },
+    { "id": "wr", "type": "database", "label": "WorkstationRegistry", "sublabel": "trạng thái máy trạm", "pos": [60, 230], "size": [175, 62] },
+    { "id": "tel", "type": "database", "label": "TelemetryService", "sublabel": "frame & metrics", "pos": [60, 350], "size": [175, 62] },
+    { "id": "uds", "type": "messagebus", "label": "UdpDiscoveryService", "sublabel": "UDP :9999", "pos": [310, 110], "size": [175, 62] },
+    { "id": "cs", "type": "backend", "label": "ClientSession", "sublabel": "phiên kết nối", "pos": [310, 230], "size": [175, 62] },
+    { "id": "tcs", "type": "backend", "label": "TcpControlServer", "sublabel": "TCP :8888", "pos": [310, 350], "size": [175, 62] },
+    { "id": "ledger", "type": "database", "label": "PendingCommandLedger", "sublabel": "đối soát ACK", "pos": [310, 470], "size": [175, 62] },
+    { "id": "retry", "type": "backend", "label": "RetryReservationCoordinator", "sublabel": "điều phối retry", "pos": [60, 470], "size": [175, 62] },
+    { "id": "uda", "type": "messagebus", "label": "UdpDiscoveryAgent", "sublabel": "UDP :9999", "pos": [600, 110], "size": [175, 62] },
+    { "id": "tca", "type": "backend", "label": "TcpClientAgent", "sublabel": "TCP client", "pos": [600, 230], "size": [175, 62] },
+    { "id": "cap", "type": "backend", "label": "ScreenCaptureService", "sublabel": "chụp màn hình", "pos": [850, 110], "size": [175, 62] },
+    { "id": "ex", "type": "backend", "label": "RemoteControlExecutor", "sublabel": "thực thi lệnh", "pos": [850, 230], "size": [175, 62] },
+    { "id": "ad", "type": "external", "label": "Input/Alert adapters", "sublabel": "OS / simulator", "pos": [850, 350], "size": [175, 62] }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "QuanLyPhongMay.Server", "wraps": ["api", "wr", "tel", "uds", "cs", "tcs", "ledger", "retry"] },
+    { "kind": "region", "label": "QuanLyPhongMay.Agent", "wraps": ["uda", "tca", "cap", "ex", "ad"] }
+  ],
+  "connections": [
+    { "id": "api-wr", "from": "api", "to": "wr" },
+    { "id": "api-tel", "from": "api", "to": "tel", "fromSide": "left", "toSide": "left" },
+    { "id": "uds-wr", "from": "uds", "to": "wr" },
+    { "id": "tcs-cs", "from": "tcs", "to": "cs" },
+    { "id": "cs-ledger", "from": "cs", "to": "ledger", "fromSide": "right", "toSide": "right" },
+    { "id": "tcs-retry", "from": "tcs", "to": "retry" },
+    { "id": "cs-wr", "from": "cs", "to": "wr" },
+    { "id": "tcs-tel", "from": "tcs", "to": "tel" },
+    { "id": "uds-uda", "from": "uds", "to": "uda", "label": "UDP discovery", "variant": "dashed" },
+    { "id": "cs-tca", "from": "cs", "to": "tca", "label": "TCP packets", "variant": "emphasis" },
+    { "id": "uda-tca", "from": "uda", "to": "tca" },
+    { "id": "tca-cap", "from": "tca", "to": "cap" },
+    { "id": "tca-ex", "from": "tca", "to": "ex" },
+    { "id": "ex-ad", "from": "ex", "to": "ad" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Server",
+      "items": [
+        "TcpControlServer quản lý ClientSession, TelemetryService và RetryReservationCoordinator",
+        "PendingCommandLedger theo dõi CommandId, attempt và trạng thái ACK"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Agent",
+      "items": [
+        "UdpDiscoveryAgent nhận broadcast và kích hoạt kết nối TcpClientAgent",
+        "RemoteControlExecutor điều phối Input/Alert adapters (OS thật hoặc simulator)"
+      ]
+    }
+  ]
+}

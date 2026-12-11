@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Kiến trúc triển khai (Deployment View)",
+    "output": "03-deployment-view.html",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "lan-topology",
+        "label": "Triển khai LAN và Loopback",
+        "focus": ["svc", "ag1", "ag2"],
+        "note": "Server giao tiếp với Agent qua LAN broadcast domain hoặc loopback demo."
+      },
+      {
+        "id": "prerequisites",
+        "label": "Điều kiện hạ tầng & bảo mật",
+        "focus": ["prereq", "svc", "ag1"],
+        "note": "Profile lan yêu cầu CA/cert/key và cấu hình firewall/NIC phù hợp."
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "svc",
+      "type": "backend",
+      "label": "Server process",
+      "sublabel": "HTTP 5050 · UDP 9999 · TCP 8888",
+      "pos": [100, 140],
+      "size": [220, 72]
+    },
+    {
+      "id": "ag1",
+      "type": "backend",
+      "label": "Agent process",
+      "sublabel": "máy trạm LAN",
+      "pos": [600, 230],
+      "size": [210, 68]
+    },
+    {
+      "id": "ag2",
+      "type": "backend",
+      "label": "Agent process / simulator",
+      "sublabel": "cùng host hoặc LAN",
+      "pos": [600, 100],
+      "size": [210, 68]
+    },
+    {
+      "id": "prereq",
+      "type": "security",
+      "label": "CA/cert/key + firewall/NIC",
+      "sublabel": "điều kiện tiên quyết profile lan",
+      "pos": [100, 340],
+      "size": [220, 68]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Server host",
+      "wraps": ["svc"]
+    },
+    {
+      "kind": "region",
+      "label": "Agent host(s)",
+      "wraps": ["ag1", "ag2"]
+    }
+  ],
+  "connections": [
+    {
+      "id": "svc-ag1",
+      "from": "svc",
+      "to": "ag1",
+      "label": "same LAN broadcast domain",
+      "variant": "emphasis"
+    },
+    {
+      "id": "svc-ag2",
+      "from": "svc",
+      "to": "ag2",
+      "label": "loopback demo or LAN",
+      "variant": "default"
+    },
+    {
+      "id": "prereq-svc",
+      "from": "prereq",
+      "to": "svc",
+      "label": "trust & firewall",
+      "variant": "dashed"
+    },
+    {
+      "id": "prereq-ag1",
+      "from": "prereq",
+      "to": "ag1",
+      "label": "cert & NIC",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Profile dev (Mặc định)",
+      "items": [
+        "Bind loopback mặc định để chạy thử nghiệm",
+        "Simulator có thể chạy cùng host với Server"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Profile lan & Phạm vi",
+      "items": [
+        "Cần certificate/trust material và firewall/NIC phù hợp",
+        "Sơ đồ không tuyên bố LAN two-host hay 30 physical agents đã nghiệm thu"
+      ]
+    }
+  ]
+}

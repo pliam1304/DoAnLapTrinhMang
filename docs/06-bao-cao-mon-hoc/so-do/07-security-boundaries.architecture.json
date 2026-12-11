@@ -1,0 +1,136 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Ranh giới bảo mật (Security Boundaries)",
+    "output": "07-security-boundaries.html",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "tls-trust",
+        "label": "Chuỗi xác thực TLS/mTLS",
+        "focus": ["lan", "startup", "ca", "tls", "app"],
+        "note": "Profile lan bắt buộc kiểm tra material lúc khởi động và xác thực danh tính qua TLS."
+      },
+      {
+        "id": "discovery-hint",
+        "label": "Vai trò của UDP Discovery",
+        "focus": ["udp", "app"],
+        "note": "UDP DISCOVER/ANNOUNCE chỉ đóng vai trò gợi ý địa chỉ, không thay thế TLS."
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "dev",
+      "type": "external",
+      "label": "dev profile",
+      "sublabel": "loopback only",
+      "pos": [50, 100],
+      "size": [155, 64]
+    },
+    {
+      "id": "lan",
+      "type": "external",
+      "label": "lan profile",
+      "sublabel": "LAN mode",
+      "pos": [50, 220],
+      "size": [155, 64]
+    },
+    {
+      "id": "startup",
+      "type": "security",
+      "label": "Startup validation",
+      "sublabel": "kiểm tra trước listener",
+      "pos": [290, 160],
+      "size": [175, 64]
+    },
+    {
+      "id": "ca",
+      "type": "security",
+      "label": "CA + cert/key",
+      "sublabel": "typed identity",
+      "pos": [530, 160],
+      "size": [175, 64],
+      "tag": "urn:phongmay:agent"
+    },
+    {
+      "id": "tls",
+      "type": "security",
+      "label": "TCP mTLS / HTTPS",
+      "sublabel": "reject unmapped identity",
+      "pos": [770, 160],
+      "size": [175, 64]
+    },
+    {
+      "id": "app",
+      "type": "backend",
+      "label": "Handshake + ACK ledger",
+      "sublabel": "ClientId · CommandId · attempt",
+      "pos": [1010, 160],
+      "size": [190, 64]
+    },
+    {
+      "id": "udp",
+      "type": "messagebus",
+      "label": "UDP DISCOVER/ANNOUNCE",
+      "sublabel": "discovery hint",
+      "pos": [770, 320],
+      "size": [190, 64]
+    }
+  ],
+  "connections": [
+    {
+      "id": "dev-startup",
+      "from": "dev",
+      "to": "startup",
+      "label": "no LAN claim"
+    },
+    {
+      "id": "lan-startup",
+      "from": "lan",
+      "to": "startup"
+    },
+    {
+      "id": "startup-ca",
+      "from": "startup",
+      "to": "ca"
+    },
+    {
+      "id": "ca-tls",
+      "from": "ca",
+      "to": "tls"
+    },
+    {
+      "id": "tls-app",
+      "from": "tls",
+      "to": "app",
+      "variant": "emphasis"
+    },
+    {
+      "id": "udp-app",
+      "from": "udp",
+      "to": "app",
+      "label": "hint only",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Xác thực & Identity",
+      "items": [
+        "Startup loader validate profile và material trước khi mở listener",
+        "Server map danh tính theo contract urn:phongmay:agent:{ClientId}; unmapped identity bị reject sớm"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Đối soát & Giới hạn UDP",
+      "items": [
+        "ACK chỉ hợp lệ khi khớp command ID, loại ACK, ClientId/session và attempt",
+        "HMAC/discovery metadata chỉ là gợi ý, không thay thế trust identity của TLS"
+      ]
+    }
+  ]
+}

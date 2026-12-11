@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Luồng UDP Discovery và cập nhật Registry",
+    "output": "04-discovery-sequence.html",
+    "viewBox": [1080, 520],
+    "column_fit": "spread",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "udp-exchange",
+        "label": "Trao đổi UDP :9999",
+        "focus": ["uds", "uda"],
+        "note": "Server broadcast DISCOVER và Agent phản hồi ANNOUNCE/heartbeat định kỳ."
+      },
+      {
+        "id": "registry-sync",
+        "label": "Cập nhật Registry",
+        "focus": ["uds", "wr"],
+        "note": "Server ghi nhận địa chỉ IP và trạng thái máy trạm như discovery hint."
+      }
+    ]
+  },
+  "participants": [
+    {
+      "id": "uds",
+      "type": "messagebus",
+      "label": "UdpDiscoveryService",
+      "sublabel": "Server :9999"
+    },
+    {
+      "id": "uda",
+      "type": "messagebus",
+      "label": "UdpDiscoveryAgent",
+      "sublabel": "Agent :9999"
+    },
+    {
+      "id": "wr",
+      "type": "database",
+      "label": "WorkstationRegistry",
+      "sublabel": "Server registry"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 265,
+      "label": "UDP Discovery (:9999)"
+    },
+    {
+      "from": 275,
+      "to": 360,
+      "label": "Cập nhật Registry"
+    }
+  ],
+  "messages": [
+    {
+      "id": "discover",
+      "from": "uds",
+      "to": "uda",
+      "y": 175,
+      "label": "DISCOVER broadcast :9999 (TCP port/profile)",
+      "variant": "dashed",
+      "note": "Chịu mất gói UDP; lặp lại định kỳ"
+    },
+    {
+      "id": "announce",
+      "from": "uda",
+      "to": "uds",
+      "y": 235,
+      "label": "ANNOUNCE / heartbeat :9999 (ClientId, hostname, IP, locked)",
+      "variant": "emphasis"
+    },
+    {
+      "id": "upsert",
+      "from": "uds",
+      "to": "wr",
+      "y": 310,
+      "label": "UpsertFromUdpDiscovery(announce, remote IP)",
+      "variant": "default"
+    }
+  ],
+  "activations": [
+    { "participant": "uds", "from": 168, "to": 325, "type": "messagebus" },
+    { "participant": "uda", "from": 172, "to": 245, "type": "messagebus" },
+    { "participant": "wr", "from": 302, "to": 330, "type": "database" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "UDP Broadcast & Heartbeat",
+      "items": [
+        "Mất gói UDP được chấp nhận nhờ chu kỳ broadcast/announce lặp lại",
+        "DISCOVER mang metadata cổng TCP và profile để Agent kết nối"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Ranh giới tin cậy",
+      "items": [
+        "UDP source IP chỉ là discovery hint",
+        "Danh tính cuối của profile LAN thuộc TLS/application handshake, không suy ra từ broadcast"
+      ]
+    }
+  ]
+}

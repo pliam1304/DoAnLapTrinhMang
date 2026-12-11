@@ -1,0 +1,142 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Ngữ cảnh hệ thống Quản lý phòng máy",
+    "output": "01-ngu-canh-he-thong.html",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "control-plane",
+        "label": "Luồng điều khiển chính",
+        "focus": ["teacher", "browser", "server", "agent", "os"],
+        "note": "Luồng từ người dùng qua Dashboard HTTP/HTTPS đến Server, Agent và OS."
+      },
+      {
+        "id": "network-channels",
+        "label": "Kênh mạng UDP và TCP",
+        "focus": ["server", "agent"],
+        "note": "UDP :9999 phục vụ discovery/announce; TCP :8888 truyền JPEG, lệnh và ACK."
+      }
+    ]
+  },
+  "layout": {
+    "mode": "grid",
+    "origin": [60, 140],
+    "cols": 5,
+    "gapX": 95,
+    "gapY": 100,
+    "cellW": 175,
+    "cellH": 70
+  },
+  "components": [
+    {
+      "id": "teacher",
+      "type": "external",
+      "label": "Giáo viên / quản trị",
+      "sublabel": "Người vận hành",
+      "row": 0,
+      "col": 0,
+      "size": [175, 68]
+    },
+    {
+      "id": "browser",
+      "type": "frontend",
+      "label": "Dashboard browser",
+      "sublabel": "Web UI / API client",
+      "row": 0,
+      "col": 1,
+      "size": [175, 68]
+    },
+    {
+      "id": "server",
+      "type": "backend",
+      "label": "QuanLyPhongMay.Server",
+      "sublabel": "Registry · Control · Bridge",
+      "row": 0,
+      "col": 2,
+      "size": [185, 68]
+    },
+    {
+      "id": "agent",
+      "type": "backend",
+      "label": "QuanLyPhongMay.Agent",
+      "sublabel": "Capture · Executor · Fail-safe",
+      "row": 0,
+      "col": 3,
+      "size": [185, 68]
+    },
+    {
+      "id": "os",
+      "type": "external",
+      "label": "OS thật / Simulator",
+      "sublabel": "Adapter side effects",
+      "row": 0,
+      "col": 4,
+      "size": [175, 68]
+    }
+  ],
+  "connections": [
+    {
+      "id": "teacher-browser",
+      "from": "teacher",
+      "to": "browser",
+      "label": "thao tác"
+    },
+    {
+      "id": "browser-server",
+      "from": "browser",
+      "to": "server",
+      "label": "HTTP :5050 / HTTPS",
+      "variant": "emphasis"
+    },
+    {
+      "id": "server-agent-tcp",
+      "from": "server",
+      "to": "agent",
+      "label": "TCP :8888",
+      "variant": "emphasis"
+    },
+    {
+      "id": "server-agent-udp",
+      "from": "server",
+      "to": "agent",
+      "label": "UDP :9999",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "bottom"
+    },
+    {
+      "id": "agent-os",
+      "from": "agent",
+      "to": "os",
+      "label": "adapter"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Dashboard & Server",
+      "items": [
+        "Browser gọi API/dashboard qua HTTP :5050 hoặc HTTPS (profile lan)",
+        "Server sở hữu registry, telemetry, discovery, TCP control và HTTP bridge"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Agent & Kênh mạng",
+      "items": [
+        "UDP :9999 hai chiều cho DISCOVER/ANNOUNCE discovery",
+        "TCP :8888 song công cho JPEG frame, lệnh điều khiển và ACK"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Lưu ý Simulator",
+      "items": [
+        "Agent sở hữu capture, frame sender, command receiver và fail-safe",
+        "Simulator dùng overlay JPEG, không đại diện cho Windows native effect"
+      ]
+    }
+  ]
+}

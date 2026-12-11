@@ -1,0 +1,178 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Luồng TCP :8888, JPEG Frame và Control/ACK",
+    "output": "05-tcp-jpeg-control-ack.html",
+    "viewBox": [1080, 535],
+    "column_fit": "spread",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "connect-handshake",
+        "label": "Kết nối & Handshake",
+        "focus": ["tca", "cs", "tcs"],
+        "note": "Kết nối TCP :8888, xác thực TLS/mTLS (nếu profile LAN) và Handshake."
+      },
+      {
+        "id": "screen-stream",
+        "label": "Truyền khung hình JPEG",
+        "focus": ["tca", "cs", "tcs"],
+        "note": "Agent gửi SCREEN_FRAME(JPEG) qua PacketFramer để Server cập nhật telemetry."
+      },
+      {
+        "id": "command-ack",
+        "label": "Gửi lệnh & Đối soát ACK",
+        "focus": ["tcs", "ledger", "cs", "tca"],
+        "note": "Đăng ký PendingCommandLedger trước khi gửi lệnh và chỉ nhận ACK khớp phiên/attempt."
+      }
+    ]
+  },
+  "participants": [
+    {
+      "id": "tca",
+      "type": "backend",
+      "label": "TcpClientAgent",
+      "sublabel": "Agent"
+    },
+    {
+      "id": "cs",
+      "type": "backend",
+      "label": "ClientSession",
+      "sublabel": "Server session"
+    },
+    {
+      "id": "tcs",
+      "type": "backend",
+      "label": "TcpControlServer",
+      "sublabel": "TCP :8888"
+    },
+    {
+      "id": "ledger",
+      "type": "database",
+      "label": "PendingCommandLedger",
+      "sublabel": "ACK tracking"
+    }
+  ],
+  "segments": [
+    { "from": 150, "to": 255, "label": "Kết nối & Handshake" },
+    { "from": 265, "to": 318, "label": "Stream JPEG" },
+    { "from": 328, "to": 462, "label": "Control Command & ACK" }
+  ],
+  "messages": [
+    {
+      "id": "tcp-connect",
+      "from": "tca",
+      "to": "cs",
+      "y": 160,
+      "label": "TCP connect :8888",
+      "variant": "default"
+    },
+    {
+      "id": "tls-auth",
+      "from": "tca",
+      "to": "cs",
+      "y": 188,
+      "label": "TLS/mTLS authenticate (CA + identity)",
+      "variant": "security",
+      "note": "Profile LAN: reject sớm nếu TLS lỗi"
+    },
+    {
+      "id": "handshake",
+      "from": "tca",
+      "to": "cs",
+      "y": 216,
+      "label": "Handshake(ClientId, metadata)",
+      "variant": "emphasis"
+    },
+    {
+      "id": "validate-session",
+      "from": "cs",
+      "to": "tcs",
+      "y": 244,
+      "label": "validate handshake/session identity",
+      "variant": "security"
+    },
+    {
+      "id": "screen-frame",
+      "from": "tca",
+      "to": "cs",
+      "y": 274,
+      "label": "ScreenFrame(JPEG) framed packet",
+      "variant": "default"
+    },
+    {
+      "id": "update-telemetry",
+      "from": "cs",
+      "to": "tcs",
+      "y": 302,
+      "label": "update latest frame/telemetry",
+      "variant": "default"
+    },
+    {
+      "id": "register-cmd",
+      "from": "tcs",
+      "to": "ledger",
+      "y": 336,
+      "label": "register command(ClientId, CommandId, attempt, ACK types)",
+      "variant": "default"
+    },
+    {
+      "id": "send-cmd-session",
+      "from": "tcs",
+      "to": "cs",
+      "y": 364,
+      "label": "CmdLockInput / CmdAlert / CmdShutdown",
+      "variant": "emphasis"
+    },
+    {
+      "id": "send-cmd-agent",
+      "from": "cs",
+      "to": "tca",
+      "y": 392,
+      "label": "command packet (0xAA55 framed)",
+      "variant": "emphasis",
+      "note": "Agent dedup + adapter/policy result"
+    },
+    {
+      "id": "send-ack",
+      "from": "tca",
+      "to": "cs",
+      "y": 422,
+      "label": "Ack(success/failure, ClientId, CommandId, attempt)",
+      "variant": "return"
+    },
+    {
+      "id": "accept-ack",
+      "from": "cs",
+      "to": "ledger",
+      "y": 450,
+      "label": "accept only matching session/id/type/attempt",
+      "variant": "security"
+    }
+  ],
+  "activations": [
+    { "participant": "tca", "from": 156, "to": 428, "type": "backend" },
+    { "participant": "cs", "from": 158, "to": 456, "type": "backend" },
+    { "participant": "tcs", "from": 240, "to": 370, "type": "backend" },
+    { "participant": "ledger", "from": 330, "to": 460, "type": "database" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "PacketFramer (0xAA55)",
+      "items": [
+        "Cấu trúc frame: magic 0xAA55 + 1 byte PacketType + 4 byte big-endian length + payload",
+        "JPEG là payload của enum ScreenFrame; Dashboard lấy ảnh qua API Server"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Handshake & Control ACK",
+      "items": [
+        "Enum thực tế là Handshake / ScreenFrame / Ack (ALERT_READ nằm trong payload Ack)",
+        "PendingCommandLedger chỉ chấp nhận ACK khớp session, CommandId, ACK type và attempt"
+      ]
+    }
+  ]
+}
