@@ -1,6 +1,6 @@
 ---
 id: outline-thuyet-trinh-8-10-slide
-title: Outline thuyết trình Nega — 9 slide
+title: Outline thuyết trình QuanLyPhongMay — 9 slide
 ---
 
 # Outline thuyết trình — 9 slide
@@ -13,7 +13,7 @@ title: Outline thuyết trình Nega — 9 slide
 
 ## Slide 2 — Kiến trúc hệ thống
 
-- `Nega.Server`, `Nega.Agent`, `Nega.Common`.
+- `QuanLyPhongMay.Server`, `QuanLyPhongMay.Agent`, `QuanLyPhongMay.Common`.
 - UDP discovery; TCP control + JPEG; HTTP Dashboard.
 - In-process simulator là tiện ích demo, không phải 30 máy thật.
 

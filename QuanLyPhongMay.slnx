@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/QuanLyPhongMay.Agent/QuanLyPhongMay.Agent.csproj" />
+    <Project Path="src/QuanLyPhongMay.Common/QuanLyPhongMay.Common.csproj" />
+    <Project Path="src/QuanLyPhongMay.Server/QuanLyPhongMay.Server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/QuanLyPhongMay.Tests/QuanLyPhongMay.Tests.csproj" />
+  </Folder>
+</Solution>

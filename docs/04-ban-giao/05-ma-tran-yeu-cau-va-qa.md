@@ -16,7 +16,7 @@ title: Ma trận yêu cầu, evidence và Q&A mạng
 | F05 | Shutdown/cancel | Countdown, cancellation, Safe Mode | Executor tests | Real shutdown bị tắt; không chạy trong demo/review |
 | F06 | RBAC/API | Host/CoAdmin/Viewer, cookie, PIN/invite | HTTP auth matrix local | HTTP hiện plaintext; password/account hardening còn P3 |
 | P2d2 | Retry/idempotency | Attempt, ledger, descriptor, reservation, T5 | `222/222`, targeted `25/25`, loopback | Không exactly-once qua crash/restart; chưa LAN |
-| P3a | TLS/trust/fail-closed | Chưa triển khai; design draft | [P3a design](../05-dinh-huong-phat-trien/08-p3a-thiet-ke-trust-tls-fail-closed.md) | Chưa có cert/provisioning/negative tests |
+| P3a | TLS/trust/fail-closed | Chưa triển khai; design draft | [P3a design](../05-dinh-huong-phat-trien/08-p3a-thiet-ke-trust-tls-fail-closed.md) | Chưa có cert/provisioning/phongmaytive tests |
 | P4/P5 | OS thật, LAN 1/10/30 | Chưa đủ môi trường | `BLOCKED_ENV` | Cần máy Windows, quyền, NIC, firewall, topology, thời lượng |
 
 Không dùng tỷ lệ phần trăm để thay evidence; mỗi dòng chỉ được gọi đạt trong phạm vi evidence ghi rõ.
@@ -29,7 +29,7 @@ UDP broadcast là kênh tìm Server/Agent và heartbeat announce; mất gói đ�
 
 ### Local simulator có chứng minh tự nhận diện bằng UDP không?
 
-Không đủ để kết luận. Source có `DISCOVER`/`ANNOUNCE`, nhưng `WorkstationAgentInstance` preseed `127.0.0.1:tcpPort`, nên local Agent có thể nối TCP mà không cần nhận `DISCOVER`. Đây là fallback/demo behavior, không tự chứng minh UDP hỏng. Muốn nghiệm thu F01 phải dùng hai host cùng subnet, cùng `NEGA_CLUSTER_KEY`, không truyền `--server`, mở firewall UDP `9999` và TCP `8888`, rồi lưu log/telemetry của announce và handshake.
+Không đủ để kết luận. Source có `DISCOVER`/`ANNOUNCE`, nhưng `WorkstationAgentInstance` preseed `127.0.0.1:tcpPort`, nên local Agent có thể nối TCP mà không cần nhận `DISCOVER`. Đây là fallback/demo behavior, không tự chứng minh UDP hỏng. Muốn nghiệm thu F01 phải dùng hai host cùng subnet, cùng `PHONGMAY_CLUSTER_KEY`, không truyền `--server`, mở firewall UDP `9999` và TCP `8888`, rồi lưu log/telemetry của announce và handshake.
 
 ### TCP framing giải quyết gì?
 

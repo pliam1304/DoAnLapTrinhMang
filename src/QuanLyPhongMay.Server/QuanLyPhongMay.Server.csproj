@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>QuanLyPhongMay.Server</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\QuanLyPhongMay.Common\QuanLyPhongMay.Common.csproj" />
+    <ProjectReference Include="..\QuanLyPhongMay.Agent\QuanLyPhongMay.Agent.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Chỉ để test đặt seam điều khiển thời điểm callback đăng ký phiên đang chờ. -->
+    <InternalsVisibleTo Include="QuanLyPhongMay.Tests" />
+  </ItemGroup>
+</Project>

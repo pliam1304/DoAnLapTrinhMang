@@ -25,11 +25,11 @@ Ngày: 10/12/2026. Mốc đối chiếu: `f6f1c95` (OC-07/P2d1 đã được ngh
 
 | Hành vi hiện tại | Bằng chứng |
 |---|---|
-| `CommandId`/`AlertId` do Server sinh trong payload, không nhận từ caller API | `src/Nega.Common/Models/ControlModels.cs:55`, `:66`, `:78`; `src/Nega.Server/Bridge/ServerApiEndpoints.cs:302-311`, `:323-342`, `:354-370` |
-| Server đăng ký pending **trước** khi ghi socket | `src/Nega.Server/TcpServer/TcpControlServer.cs:602-616` |
-| `TryRegister` từ chối key `(ClientId, CommandId)` đang sống hoặc sổ đầy; không hỗ trợ retry khi entry còn pending | `src/Nega.Server/TcpServer/PendingCommandLedger.cs:298-306` |
-| Ghi thất bại thì gỡ entry và ghi kết quả `WriteFailed` | `src/Nega.Server/TcpServer/TcpControlServer.cs:627-635`; `PendingCommandLedger.cs:404-421` |
-| ACK chỉ được áp registry sau khi qua cổng ID/type/ClientId/session | `src/Nega.Server/TcpServer/ClientSession.cs:340-382`; `PendingCommandLedger.cs:325-397` |
+| `CommandId`/`AlertId` do Server sinh trong payload, không nhận từ caller API | `src/QuanLyPhongMay.Common/Models/ControlModels.cs:55`, `:66`, `:78`; `src/QuanLyPhongMay.Server/Bridge/ServerApiEndpoints.cs:302-311`, `:323-342`, `:354-370` |
+| Server đăng ký pending **trước** khi ghi socket | `src/QuanLyPhongMay.Server/TcpServer/TcpControlServer.cs:602-616` |
+| `TryRegister` từ chối key `(ClientId, CommandId)` đang sống hoặc sổ đầy; không hỗ trợ retry khi entry còn pending | `src/QuanLyPhongMay.Server/TcpServer/PendingCommandLedger.cs:298-306` |
+| Ghi thất bại thì gỡ entry và ghi kết quả `WriteFailed` | `src/QuanLyPhongMay.Server/TcpServer/TcpControlServer.cs:627-635`; `PendingCommandLedger.cs:404-421` |
+| ACK chỉ được áp registry sau khi qua cổng ID/type/ClientId/session | `src/QuanLyPhongMay.Server/TcpServer/ClientSession.cs:340-382`; `PendingCommandLedger.cs:325-397` |
 | Mỗi entry kết thúc đúng một lần; cleanup phiên cũ không xoá entry mới cùng key | `PendingCommandLedger.cs:424-467`, `:546-640` |
 | Kết quả cuối: `Acknowledged`, `AckFailed`, `Expired`, `SessionLost`, `WriteFailed`; lịch sử trần 128 và tuổi 1 giờ | `PendingCommandLedger.cs:32-48`, `:167-173`; `TcpControlServer.cs:284-285`; `ServerApiEndpoints.cs:254-263` |
 | Timeout không đổi registry, không suy ra trạng thái OS | `PendingCommandLedger.cs:40-41`; log `ACK-TIMEOUT` trong `TcpControlServer.cs:244-282` |
@@ -38,22 +38,22 @@ Ngày: 10/12/2026. Mốc đối chiếu: `f6f1c95` (OC-07/P2d1 đã được ngh
 
 | Hành vi hiện tại | Bằng chứng |
 |---|---|
-| Dedup key `(CommandFamily, CommandId)` + fingerprint; duplicate completed/running trả `Duplicate` và **không gửi lại ACK** | `src/Nega.Agent/Control/RemoteControlExecutor.cs:132-155`, `:185-225`, `:545-570` |
+| Dedup key `(CommandFamily, CommandId)` + fingerprint; duplicate completed/running trả `Duplicate` và **không gửi lại ACK** | `src/QuanLyPhongMay.Agent/Control/RemoteControlExecutor.cs:132-155`, `:185-225`, `:545-570` |
 | Sổ dedup 256 entry, retention 10 phút tính từ lúc hoàn tất; không evict entry đang chạy | `RemoteControlExecutor.cs:22-29`, `:586-606` |
 | Cùng ID khác fingerprint bị `Conflict`, không thực thi payload mới; sổ đầy bị `CapacityFull` | `RemoteControlExecutor.cs:551-566` |
 | Lỗi ghi ACK bị nuốt nhưng ký ức hoàn tất vẫn được giữ | `RemoteControlExecutor.cs:608-623` |
-| Fail-safe unlock hạ snapshot khóa và gọi executor, **không gửi ACK** | `src/Nega.Agent/TcpClient/TcpClientAgent.cs:795-832`; `RemoteControlExecutor.cs:246-259` |
+| Fail-safe unlock hạ snapshot khóa và gọi executor, **không gửi ACK** | `src/QuanLyPhongMay.Agent/TcpClient/TcpClientAgent.cs:795-832`; `RemoteControlExecutor.cs:246-259` |
 | Agent dùng một nguồn trạng thái khóa duy nhất (`GetFailSafeLocked`) cho executor/watchdog | `TcpClientAgent.cs:118-134`, `:769-785` |
 
 ### 1.3. Registry và giao thức
 
 | Hành vi hiện tại | Bằng chứng |
 |---|---|
-| `UpdateAckState` chỉ đổi `IsLocked`/`IsShutdownPending` khi `Success=true`; `Success=false` chỉ ghi `LastAckDetail` | `src/Nega.Server/State/WorkstationRegistry.cs:182-215` |
+| `UpdateAckState` chỉ đổi `IsLocked`/`IsShutdownPending` khi `Success=true`; `Success=false` chỉ ghi `LastAckDetail` | `src/QuanLyPhongMay.Server/State/WorkstationRegistry.cs:182-215` |
 | UDP announce chỉ gán `IsLocked` khi **tạo mới** workstation; entry đã có không được cập nhật `IsLocked` từ announce | `WorkstationRegistry.cs:70-103` |
-| Handshake không có protocol version/capability | `src/Nega.Common/Models/ControlModels.cs:6-18` |
+| Handshake không có protocol version/capability | `src/QuanLyPhongMay.Common/Models/ControlModels.cs:6-18` |
 | ACK không có attempt, replay flag hay snapshot trạng thái | `ControlModels.cs:89-98` |
-| Fail-safe mặc định 30 s; send timeout 2 s; dispatch concurrency 8 | `src/Nega.Common/Protocol/ProtocolConstants.cs:26`, `:39-41` |
+| Fail-safe mặc định 30 s; send timeout 2 s; dispatch concurrency 8 | `src/QuanLyPhongMay.Common/Protocol/ProtocolConstants.cs:26`, `:39-41` |
 
 Bảng trên là **ảnh chụp tại `f6f1c95`**. T1 (WB-09) đã thêm `attempt`/`currentLocked`, nên dòng "ACK không có attempt…" chỉ còn đúng với baseline; xem §11 cho trạng thái hiện tại.
 
@@ -205,7 +205,7 @@ Vì vậy P2d2 bảo đảm: **replay/retry không làm sai thêm**; nếu ngư�
 | Server mới + Agent mới | Đầy đủ hợp đồng |
 | Server cũ + Agent cũ | Hành vi hiện tại; không retry/replay |
 
-JSON hiện dùng `System.Text.Json` với `PacketEnvelope` (`src/Nega.Common/Protocol/PacketEnvelope.cs:11-15`): trường lạ bị bỏ qua, trường thiếu nhận default (`Attempt=0`, `CurrentLocked=null`). Vì vậy không cần bump wire version cho P2d2. Điều kiện: không đổi nghĩa trường cũ, không đổi packet type, không yêu cầu Agent cũ hiểu `Attempt`.
+JSON hiện dùng `System.Text.Json` với `PacketEnvelope` (`src/QuanLyPhongMay.Common/Protocol/PacketEnvelope.cs:11-15`): trường lạ bị bỏ qua, trường thiếu nhận default (`Attempt=0`, `CurrentLocked=null`). Vì vậy không cần bump wire version cho P2d2. Điều kiện: không đổi nghĩa trường cũ, không đổi packet type, không yêu cầu Agent cũ hiểu `Attempt`.
 
 **Phương án nhỏ nhất đủ đúng:** thêm `Attempt` + `CurrentLocked`, giữ nguyên packet type/framing, không version, không replay byte-by-byte, retry tường minh cho LOCK/UNLOCK/ALERT, cấm shutdown. Đây là lựa chọn của P2d2.
 
@@ -242,7 +242,7 @@ Ký hiệu lớp: **L** = ledger unit (`PendingAckLedgerTests`); **E** = executo
 
 Ghi chú test:
 
-- Các test hiện có phải tiếp tục xanh: `Ack_Duplicate_AppliesOnce`, `Ack_DuplicateShutdown_IsRejectedAndCompletionStillApplies`, `Ack_FromReplacementSession_IsRejected`, `Ack_AfterExpiry_IsRejectedAndEntryIsPurged`, `Ack_NearDeadline_ProducesExactlyOneResult`, `WriteFailure_RemovesPendingAndClosesSession` (`tests/Nega.Tests/PendingAckLedgerTests.cs`).
+- Các test hiện có phải tiếp tục xanh: `Ack_Duplicate_AppliesOnce`, `Ack_DuplicateShutdown_IsRejectedAndCompletionStillApplies`, `Ack_FromReplacementSession_IsRejected`, `Ack_AfterExpiry_IsRejectedAndEntryIsPurged`, `Ack_NearDeadline_ProducesExactlyOneResult`, `WriteFailure_RemovesPendingAndClosesSession` (`tests/QuanLyPhongMay.Tests/PendingAckLedgerTests.cs`).
 - T15 phải dùng `ManualClock` và chờ điều kiện, không sleep mù; vòng expiry thật vẫn chạy nên phải đẩy đồng hồ qua TTL đúng cách.
 - T21 phải seed registry `IsLocked=false` trước khi replay (ví dụ sau một UNLOCK/announce) để chứng minh ACK cũ không kéo về `true`, không chỉ assert "vẫn true" một cách vô nghĩa.
 - T17/T18 cần harness giả lập Agent/Server cũ (không có trường mới), không chỉ unit JSON.
@@ -402,11 +402,11 @@ cached và `SHUTDOWN`/`CANCEL` vẫn bị từ chối. First-sent horizon, paylo
 
 | Hạng mục | Nơi sửa |
 |---|---|
-| `Attempt` trên payload lệnh + ACK; `CurrentLocked` trên ACK | `src/Nega.Common/Models/ControlModels.cs` |
-| `Attempt` trên `PendingCommandSpec`/`PendingCommandResult`; outcome `WrongAttempt`; cổng attempt trong `TryAccept` | `src/Nega.Server/TcpServer/PendingCommandLedger.cs` |
-| Spec lấy `Attempt` từ chính payload; log lý do từ chối kèm attempt | `src/Nega.Server/TcpServer/TcpControlServer.cs`, `ClientSession.cs` |
-| Agent echo `Attempt` (5 chỗ tạo ACK + nhánh từ chối); `CurrentLocked` trên ACK LOCK/UNLOCK thành công | `src/Nega.Agent/Control/RemoteControlExecutor.cs` |
-| `/api/overview` trả `attempt` | `src/Nega.Server/Bridge/ServerApiEndpoints.cs` |
+| `Attempt` trên payload lệnh + ACK; `CurrentLocked` trên ACK | `src/QuanLyPhongMay.Common/Models/ControlModels.cs` |
+| `Attempt` trên `PendingCommandSpec`/`PendingCommandResult`; outcome `WrongAttempt`; cổng attempt trong `TryAccept` | `src/QuanLyPhongMay.Server/TcpServer/PendingCommandLedger.cs` |
+| Spec lấy `Attempt` từ chính payload; log lý do từ chối kèm attempt | `src/QuanLyPhongMay.Server/TcpServer/TcpControlServer.cs`, `ClientSession.cs` |
+| Agent echo `Attempt` (5 chỗ tạo ACK + nhánh từ chối); `CurrentLocked` trên ACK LOCK/UNLOCK thành công | `src/QuanLyPhongMay.Agent/Control/RemoteControlExecutor.cs` |
+| `/api/overview` trả `attempt` | `src/QuanLyPhongMay.Server/Bridge/ServerApiEndpoints.cs` |
 
 Hành vi lệnh thường **không đổi**: mọi entry production hiện có attempt 0 và mọi ACK hiện có attempt 0, nên cổng mới chỉ chặn đúng trường hợp lệch — mà trường hợp đó chưa phát sinh vì chưa có endpoint retry.
 
@@ -426,7 +426,7 @@ T3 descriptor registry, T4 quyết định retry, T5 endpoint retry, T6 snapshot
 - **F1 — `TryRegister` chỉ trả `bool`.** R5 cần phân biệt "đang pending nên coalesce" với "sổ đầy nên từ chối", nhưng cả hai hiện trả `false` và dispatcher ghi cùng một log. T4/T5 sẽ không thể trả `CoalescedPending` khác `DeniedCapacity` nếu không đổi chữ ký. Chưa sửa vì thuộc T4.
 - **F2 — Thứ tự T5 là điều kiện an toàn, không chỉ là thứ tự tiện lợi (đã chốt ở WB-10: T5 sau cả T6 và T7).** Agent echo `Attempt` của payload; nếu Server gửi attempt 1 khi Agent chưa hiểu attempt (T6 chưa xong, hoặc Agent bản cũ) thì ACK mang attempt 0 và bị `WrongAttempt` ⇒ kết quả `Expired`. **Không** có false success, nhưng retry vô ích. Và nếu T7 chưa xong thì retry LOCK/UNLOCK trả `CurrentLocked` mà registry không áp — `IsLocked` vẫn sai sau fail-safe. Vì vậy: không mở endpoint retry trước khi cả T6 và T7 xong.
 - **F3 — `CurrentLocked` mới chỉ nằm trên wire.** `WorkstationRegistry.UpdateAckState` vẫn chỉ áp `Success=true`; ACK `Success=false` + `CurrentLocked=false` **không** hạ `IsLocked`. Ca fail-safe §4.1 (t3) vì thế **chưa hội tụ** ở T1–T2. Đó là việc của T7; không được đọc T1–T2 là "đã sửa khoảng trống fail-safe".
-- **F4 — Chưa có nơi tiêu thụ `commandResults`.** Đã rà `website/`: không có chỗ nào đọc `commandResults`, nên yêu cầu "UI không được coi `CommandId` là duy nhất trong lịch sử" hiện là ràng buộc **cho tương lai**, không phải lỗi đang tồn tại. API đã trả `attempt` để nơi tiêu thụ sau này ghép cặp `(CommandId, attempt)`.
+- **F4 — Chưa có nơi tiêu thụ `commandResults`.** Đã rà Dashboard hiện tại: không có chỗ nào đọc `commandResults`, nên yêu cầu "UI không được coi `CommandId` là duy nhất trong lịch sử" hiện là ràng buộc **cho tương lai**, không phải lỗi đang tồn tại. API đã trả `attempt` để nơi tiêu thụ sau này ghép cặp `(CommandId, attempt)`.
 
 ### 11.5. Giới hạn của bằng chứng
 
@@ -438,10 +438,10 @@ Loopback macOS, cổng 0, capture simulated; TTL/attempt test dùng seam đồng
 
 | Hạng mục | Nơi sửa |
 |---|---|
-| `RetryDescriptor` (payload copy, fingerprint, family, actor, attempt, kết quả cuối, registration) + `RetryDescriptorRegistry` (128/10 phút, evict cũ nhất, `Clear` một chiều) | `src/Nega.Server/TcpServer/RetryDescriptorRegistry.cs` |
+| `RetryDescriptor` (payload copy, fingerprint, family, actor, attempt, kết quả cuối, registration) + `RetryDescriptorRegistry` (128/10 phút, evict cũ nhất, `Clear` một chiều) | `src/QuanLyPhongMay.Server/TcpServer/RetryDescriptorRegistry.cs` |
 | Đồng hồ: `FirstSentAtElapsed` (Stopwatch, TTL/ordering) tách khỏi `FirstSentAtUtc` (audit); seam `Func<TimeSpan>` + `Func<DateTimeOffset>` | `RetryDescriptorRegistry.cs` |
-| `PendingCommandRegistration` (generation) trên mỗi entry; `PendingCommandResult.Registration`; terminal ghi lên registration | `src/Nega.Server/TcpServer/PendingCommandLedger.cs` |
-| Tạo descriptor trong `SendOneAsync` sau `TryRegister`, trước write; copy terminal khi descriptor tạo muộn; seam `AfterRegisterOverride`; ghép `WriteFailed`; `Clear` khi Stop; fingerprint canonical; `expiryPollInterval` | `src/Nega.Server/TcpServer/TcpControlServer.cs` |
+| `PendingCommandRegistration` (generation) trên mỗi entry; `PendingCommandResult.Registration`; terminal ghi lên registration | `src/QuanLyPhongMay.Server/TcpServer/PendingCommandLedger.cs` |
+| Tạo descriptor trong `SendOneAsync` sau `TryRegister`, trước write; copy terminal khi descriptor tạo muộn; seam `AfterRegisterOverride`; ghép `WriteFailed`; `Clear` khi Stop; fingerprint canonical; `expiryPollInterval` | `src/QuanLyPhongMay.Server/TcpServer/TcpControlServer.cs` |
 | Ghép kết quả ACK/`SessionLost`/`Expired` theo registration của result, không theo caller | `ClientSession.cs`, `TcpControlServer.cs` |
 | Seed cho LOCK/UNLOCK/ALERT; `seed: null` cho SHUTDOWN/CANCEL | `TcpControlServer.Send*CommandAsync` |
 

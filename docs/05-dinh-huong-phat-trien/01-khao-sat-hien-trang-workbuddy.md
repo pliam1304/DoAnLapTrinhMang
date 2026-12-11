@@ -1,4 +1,4 @@
-# WB-01 — Khảo sát hiện trạng dự án DoAnLapTrinhMang (Nega)
+# WB-01 — Khảo sát hiện trạng dự án DoAnLapTrinhMang (QuanLyPhongMay)
 
 > **Loại tài liệu:** Báo cáo khảo sát bàn giao, phục vụ Codex lập tài liệu đánh giá và kế hoạch cải tiến.
 > **Phạm vi:** chỉ đọc mã nguồn và tài liệu, chạy duy nhất bộ unit test có sẵn. **Không** sửa source/config/dependency, không commit/push, không chạy Server/Agent, không thử lệnh tắt máy hay khóa thiết bị.
@@ -12,7 +12,7 @@
 1. **Tầng khung truyền và hàng đợi frame được làm đúng hơn mặt bằng đồ án môn học**: framing `0xAA55` có kiểm tra magic/độ dài, đọc đủ byte, có khoá ghi; `LatestFrameSlot` là conflation queue 1 phần tử thật sự chống trễ tích tụ.
 2. **Ba yêu cầu bắt buộc của giảng viên chưa đạt trên máy trạm Windows thật**: (a) ảnh màn hình thật chỉ chụp được trên macOS và mặc định bị tắt; (b) "khóa chuột/bàn phím" chỉ là một cờ trong RAM + lớp phủ vẽ lên ảnh; (c) thông báo khẩn không hiện cửa sổ nào trên máy thật.
 3. **Ba lỗi tầng mạng có thể làm hỏng cả phòng 30 máy**: gửi lệnh tuần tự không timeout (một máy đọc chậm chặn toàn bộ lệnh "khóa tất cả"); ACK không ràng buộc phiên (máy nào cũng giả được ACK của máy khác); trạng thái `IsLocked` không được đồng bộ lại sau fail-safe.
-4. **Mặc định hệ thống không an toàn theo nghĩa "fail-open"**: `NEGA_CLUSTER_KEY` rỗng → `VerifyTag` trả `true`; bất kỳ máy nào phát `DISCOVER` cũng có thể kéo Agent kết nối lại và điều khiển.
+4. **Mặc định hệ thống không an toàn theo nghĩa "fail-open"**: `PHONGMAY_CLUSTER_KEY` rỗng → `VerifyTag` trả `true`; bất kỳ máy nào phát `DISCOVER` cũng có thể kéo Agent kết nối lại và điều khiển.
 5. **Đo được 34/34 unit test pass (172 ms)** nhưng **không có** test nào cho 16 route API, cho `TcpControlServer`/`ClientSession`, cho UDP discovery hay cho luồng TCP end-to-end. CI chỉ deploy tài liệu.
 
 ---
@@ -40,7 +40,7 @@ Ghi chú: tệp đang dirty **không phải** do lượt khảo sát này tạo 
 |---|---|
 | `git rev-parse --abbrev-ref HEAD` / `git log -1` / `git status --porcelain` | Xem bảng trên |
 | `dotnet --version` | `10.0.401` (máy có SDK 6.0.425, 7.0.317, 8.0.421, 9.0.314, 10.0.401) |
-| `dotnet test tests/Nega.Tests/Nega.Tests.csproj --nologo -v q` | **Passed! Failed: 0, Passed: 34, Skipped: 0, Total: 34, Duration: 172 ms** (`Nega.Tests.dll (net8.0)`) |
+| `dotnet test tests/QuanLyPhongMay.Tests/QuanLyPhongMay.Tests.csproj --nologo -v q` | **Passed! Failed: 0, Passed: 34, Skipped: 0, Total: 34, Duration: 172 ms** (`QuanLyPhongMay.Tests.dll (net8.0)`) |
 | `wc -l` trên `src` + `tests` (loại `bin/obj`) | 27 tệp nguồn / **4.585 dòng**; 8 tệp test / **709 dòng** → tổng 35 tệp / 5.294 dòng (khớp con số trong tài liệu bàn giao) |
 
 **Không chạy:** `dotnet run` cho Server/Agent, bất kỳ lệnh mạng nào, bất kỳ lệnh `shutdown`/hook OS nào. Vì vậy toàn bộ nhận định về hành vi thời gian chạy dưới đây là **suy luận từ mã nguồn**, trừ kết quả 34 unit test nêu trên.
@@ -59,11 +59,11 @@ Ghi chú: tệp đang dirty **không phải** do lượt khảo sát này tạo 
 
 | Project | Kiểu | Target | Tham chiếu | Ghi chú |
 |---|---|---|---|---|
-| `src/Nega.Common` | classlib | `net8.0` | — | Protocol, Models, Security, Networking |
-| `src/Nega.Agent` | exe | `net8.0` | Common | Capture, Control, Discovery, TcpClient, Simulator |
-| `src/Nega.Server` | web | `net8.0` | Common **+ Agent** | ASP.NET Core Minimal API + 2 BackgroundService |
-| `tests/Nega.Tests` | xunit 2.5.3 | `net8.0` | cả 3 project | 34 test |
-| `Nega.slnx` | solution `.slnx` | — | — | Định dạng chỉ hỗ trợ từ SDK **9.0.200**; README lại yêu cầu .NET 8 SDK (`README.md:56,61`) |
+| `src/QuanLyPhongMay.Common` | classlib | `net8.0` | — | Protocol, Models, Security, Networking |
+| `src/QuanLyPhongMay.Agent` | exe | `net8.0` | Common | Capture, Control, Discovery, TcpClient, Simulator |
+| `src/QuanLyPhongMay.Server` | web | `net8.0` | Common **+ Agent** | ASP.NET Core Minimal API + 2 BackgroundService |
+| `tests/QuanLyPhongMay.Tests` | xunit 2.5.3 | `net8.0` | cả 3 project | 34 test |
+| `QuanLyPhongMay.slnx` | solution `.slnx` | — | — | Định dạng chỉ hỗ trợ từ SDK **9.0.200**; README lại yêu cầu .NET 8 SDK (`README.md:56,61`) |
 
 Không có dependency NuGet ở 3 project nguồn — toàn bộ mạng/JPEG/QR viết tay trên BCL.
 
@@ -71,11 +71,11 @@ Không có dependency NuGet ở 3 project nguồn — toàn bộ mạng/JPEG/QR 
 
 | Thành phần | Entrypoint | Cổng / giao thức |
 |---|---|---|
-| Server | `src/Nega.Server/Program.cs:7-61` | HTTP `:5050` (`Program.cs:10`), UDP `:9999`, TCP `:8888` |
-| Agent (máy thật) | `src/Nega.Agent/Program.cs:81-92` → `CreateHostAgent` | UDP `:9999` (bind + broadcast), TCP client tới `:8888` |
+| Server | `src/QuanLyPhongMay.Server/Program.cs:7-61` | HTTP `:5050` (`Program.cs:10`), UDP `:9999`, TCP `:8888` |
+| Agent (máy thật) | `src/QuanLyPhongMay.Agent/Program.cs:81-92` → `CreateHostAgent` | UDP `:9999` (bind + broadcast), TCP client tới `:8888` |
 | Agent (giả lập cụm) | `Program.cs:43-56` (`--simulate 1..30`) | UDP/TCP thật trong cùng tiến trình |
 | Simulator trong Server | `Bridge/LabSimulatorService.cs:35-53` | 1 Host Agent + `0..16` máy ảo (`:88`) |
-| Dashboard | `wwwroot/index.html` + `js/nega-app.js` | polling `GET /api/overview` mỗi 450 ms (`nega-app.js:634`) |
+| Dashboard | `wwwroot/index.html` + `js/phongmay-app.js` | polling `GET /api/overview` mỗi 450 ms (`phongmay-app.js:634`) |
 
 Thứ tự khởi động: Registry/Telemetry/Account → UDP → TCP → Simulator (chờ 150 ms, `LabSimulatorService.cs:38`) → API (`Program.cs:17-49`).
 
@@ -99,7 +99,7 @@ Thứ tự khởi động: Registry/Telemetry/Account → UDP → TCP → Simula
 | `Server/State/WorkstationRegistry.cs` | 239 | Trạng thái realtime, FPS/băng thông EMA | Không lock field; không bao giờ xoá entry |
 | `Server/State/TelemetryService.cs` | 105 | Đếm gói, log 60 dòng, ACK alert | Chỉ đếm, không đo độ trễ/không có drop |
 | `Server/Bridge/ServerApiEndpoints.cs` | 468 | 16 route (4 auth + 12 nghiệp vụ) + phân quyền | Trả mật khẩu plaintext; login không rate limit |
-| `Server/wwwroot/js/nega-app.js` | 681 | SPA, polling 450 ms | Mỗi ô gọi `/api/frame/{id}` riêng |
+| `Server/wwwroot/js/phongmay-app.js` | 681 | SPA, polling 450 ms | Mỗi ô gọi `/api/frame/{id}` riêng |
 
 ### 2.4. Sơ đồ luồng mạng (dựng từ code, không từ tài liệu)
 
@@ -111,7 +111,7 @@ flowchart TB
         AN["Agent ..."]
     end
 
-    subgraph SRV["Nega.Server (một tiến trình)"]
+    subgraph SRV["QuanLyPhongMay.Server (một tiến trình)"]
         U["UdpDiscoveryService<br/>bind 0.0.0.0:9999"]
         T["TcpControlServer<br/>listen 0.0.0.0:8888"]
         R["WorkstationRegistry<br/>ConcurrentDictionary"]
@@ -141,7 +141,7 @@ flowchart TB
     SIM -.-> T
 ```
 
-Điểm kiến trúc đáng chú ý (đúng như tài liệu bàn giao): `Nega.Server` **tham chiếu** `Nega.Agent` (`Nega.Server.csproj`) và chạy Agent ngay trong tiến trình Server. Hệ quả: bản deploy Server luôn kèm mã Agent; CPU encode của cụm giả lập nằm chung tiến trình với TCP server.
+Điểm kiến trúc đáng chú ý (đúng như tài liệu bàn giao): `QuanLyPhongMay.Server` **tham chiếu** `QuanLyPhongMay.Agent` (`QuanLyPhongMay.Server.csproj`) và chạy Agent ngay trong tiến trình Server. Hệ quả: bản deploy Server luôn kèm mã Agent; CPU encode của cụm giả lập nằm chung tiến trình với TCP server.
 
 ---
 
@@ -150,7 +150,7 @@ flowchart TB
 | # | Yêu cầu giảng viên | Bằng chứng code | Test hiện có | Kết luận |
 |---|---|---|---|---|
 | R1 | **UDP Broadcast tự phát hiện máy** | `UdpDiscoveryService.cs:162-189` (phát DISCOVER tới mọi broadcast), `UdpDiscoveryAgent.cs:92-144` (nhận, verify, ANNOUNCE ngay), `SubnetBroadcastHelper.cs:13-69` | Chỉ `TelemetryAndNetworkTests.cs:49` kiểm helper trả `127.0.0.1` + `255.255.255.255`. **Không** test đa NIC, đa subnet, 30 máy, mất gói | **Có triển khai — chưa đủ bằng chứng vận hành.** Rủi ro trùng `ClientId`/IP và broadcast lên NIC ảo chưa được kiểm chứng |
-| R2 | **JPEG screen stream thời gian thực qua TCP** | Khung: `PacketFramer.cs:47-81`; luồng: `TcpClientAgent.cs:163-217`; conflation: `LatestFrameSlot.cs:13-33`; nhận: `ClientSession.cs:126-134`; mã hoá: `SimpleJpegEncoder.cs:121-230` | `PacketFramerTests` (4), `LatestFrameSlotTests` (3), `SimpleJpegEncoderAndCaptureTests` (5). Không có test TCP end-to-end | **Khung truyền đạt; nguồn ảnh thật KHÔNG đạt trên Windows.** `ScreenCaptureService.cs:68-73` trả `null` nếu không phải macOS; `:42-53` yêu cầu `NEGA_ALLOW_OS_CAPTURE=true` (mặc định `false`, `NegaRuntimeConfig.cs:84`). Trên Windows, "ảnh màn hình" là desktop **vẽ giả** (`:134-287`) |
+| R2 | **JPEG screen stream thời gian thực qua TCP** | Khung: `PacketFramer.cs:47-81`; luồng: `TcpClientAgent.cs:163-217`; conflation: `LatestFrameSlot.cs:13-33`; nhận: `ClientSession.cs:126-134`; mã hoá: `SimpleJpegEncoder.cs:121-230` | `PacketFramerTests` (4), `LatestFrameSlotTests` (3), `SimpleJpegEncoderAndCaptureTests` (5). Không có test TCP end-to-end | **Khung truyền đạt; nguồn ảnh thật KHÔNG đạt trên Windows.** `ScreenCaptureService.cs:68-73` trả `null` nếu không phải macOS; `:42-53` yêu cầu `PHONGMAY_ALLOW_OS_CAPTURE=true` (mặc định `false`, `QuanLyPhongMayRuntimeConfig.cs:84`). Trên Windows, "ảnh màn hình" là desktop **vẽ giả** (`:134-287`) |
 | R3 | **Server gửi lệnh khóa chuột/bàn phím** | Gói + endpoint: `TcpControlServer.cs:89-110`, `ServerApiEndpoints.cs:291-309`; thi hành: `RemoteControlExecutor.cs:58-75` | `RemoteControlExecutorTests.cs:9-27` chỉ kiểm cờ + ACK | **Thiếu tác động OS.** `:60` chỉ `_isLocked = cmd.Locked`; ACK `:66-74` vẫn ghi "Đã khóa chuột & bàn phím". Không có `SetWindowsHookEx`/`CGEventTap`/`SendInput`/`BlockInput`/`MessageBox` trong toàn bộ `src/` (đã grep) |
 | R4 | **Tắt máy từ xa** | `RemoteControlExecutor.cs:143-217`; endpoint `ServerApiEndpoints.cs:343-369` | `RemoteControlExecutorTests.cs:41-71` (DryRun + cancel) | **Có một phần.** Chỉ nhánh Windows (`:187-191`); `DryRun` mặc định `true` (`ControlModels.cs:69`); ACK "SHUTDOWN_COMPLETED" gửi sau delay bất kể lệnh OS thành công hay thất bại (`:200-210`, `TryRunOsCommand` nuốt lỗi `:238-241`) |
 | R5 | **Thông báo khẩn** | Gói + đếm ACK: `TcpControlServer.cs:115-138`, `TelemetryService.cs:65-104`; thi hành: `RemoteControlExecutor.cs:91-138` | `RemoteControlExecutorTests.cs:73-96` (cờ alert, không chặn) | **Thiếu hiển thị thật.** Trên macOS thật chỉ `Task.Delay(2500)` rồi ACK (`:102-106`); trên Windows thật rơi vào nhánh `else` cũng chỉ delay 2–4,5 s rồi ACK (`:107-112`). Không có `MessageBox`/`NSAlert`/`osascript` |
@@ -170,9 +170,9 @@ flowchart TB
 | ID | Mức | Phát hiện | Bằng chứng (`file:dòng`) | Kịch bản lỗi | Tác động @30 máy | Tối thiểu |
 |---|---|---|---|---|---|---|
 | **P0-01** | P0 | "Khóa chuột/bàn phím" không tác động OS, chỉ đổi cờ RAM + vẽ overlay | `RemoteControlExecutor.cs:58-75`; overlay `ScreenCaptureService.cs:146-162` | Giáo viên bấm "Khóa tất cả"; dashboard báo Locked; sinh viên vẫn gõ/phím được | 30/30 máy "khóa giả"; ACK nói dối; không đạt yêu cầu bắt buộc | Hook OS thật (Windows `WH_MOUSE_LL`/`WH_KEYBOARD_LL`), chỉ ACK sau khi hook cài xong; overlay giữ làm dự phòng |
-| **P0-02** | P0 | Không có chụp màn hình thật trên Windows/Linux; mặc định tắt cả trên macOS | `ScreenCaptureService.cs:42-53`, `:68-73` (return `null` nếu không OSX), `:134-287` (render giả); `NegaRuntimeConfig.cs:84` | Triển khai phòng máy Windows: mọi ô grid hiển thị desktop giả có tên máy + đồng hồ, không phải màn hình sinh viên | 30/30 máy stream ảnh giả; giảng viên không giám sát được gì | Thêm nhánh capture Windows (GDI `BitBlt` trước, DXGI sau); đánh dấu `IsSimulatedFrame` trong handshake và UI |
+| **P0-02** | P0 | Không có chụp màn hình thật trên Windows/Linux; mặc định tắt cả trên macOS | `ScreenCaptureService.cs:42-53`, `:68-73` (return `null` nếu không OSX), `:134-287` (render giả); `QuanLyPhongMayRuntimeConfig.cs:84` | Triển khai phòng máy Windows: mọi ô grid hiển thị desktop giả có tên máy + đồng hồ, không phải màn hình sinh viên | 30/30 máy stream ảnh giả; giảng viên không giám sát được gì | Thêm nhánh capture Windows (GDI `BitBlt` trước, DXGI sau); đánh dấu `IsSimulatedFrame` trong handshake và UI |
 | **P0-03** | P0 | Gửi lệnh tuần tự, không timeout, không cancellation → một máy chậm chặn toàn phòng | `ClientSession.cs:70-87` (không timeout), `TcpControlServer.cs:215-227` (`foreach await`) | Một máy trạm bị treo/không đọc socket; giáo viên bấm "Khóa tất cả"; request HTTP treo | 1/30 máy làm 29 máy còn lại không nhận lệnh; UI quay vô hạn | Timeout ghi 2 s + `CancellationTokenSource`; dispatch song song `Task.WhenAll`; trả danh sách máy thất bại |
-| **P0-04** | P0 | Mặc định "fail-open": key rỗng → mọi gói tin hợp lệ; Agent nhận DISCOVER từ bất kỳ ai | `PacketAuthHelper.cs:31-35`; `UdpDiscoveryAgent.cs:111-133`; `TcpClientAgent.cs:58-62`; `.env.example` (`NEGA_CLUSTER_KEY=`) | Một máy trong LAN phát DISCOVER giả; 30 Agent lần lượt trỏ về máy đó và nhận lệnh lock/shutdown từ nó | Toàn bộ phòng bị chiếm quyền điều khiển mà không cần credential | Fail-closed khi key rỗng ngoài loopback; ký thêm IP/port server; ghim danh tính server sau lần discovery đầu |
+| **P0-04** | P0 | Mặc định "fail-open": key rỗng → mọi gói tin hợp lệ; Agent nhận DISCOVER từ bất kỳ ai | `PacketAuthHelper.cs:31-35`; `UdpDiscoveryAgent.cs:111-133`; `TcpClientAgent.cs:58-62`; `.env.example` (`PHONGMAY_CLUSTER_KEY=`) | Một máy trong LAN phát DISCOVER giả; 30 Agent lần lượt trỏ về máy đó và nhận lệnh lock/shutdown từ nó | Toàn bộ phòng bị chiếm quyền điều khiển mà không cần credential | Fail-closed khi key rỗng ngoài loopback; ký thêm IP/port server; ghim danh tính server sau lần discovery đầu |
 | **P1-01** | P1 | Fail-safe 30 s không có timer riêng, chỉ kiểm tra trong `finally` của vòng kết nối | `TcpClientAgent.cs:138-150`; `RemoteControlExecutor.cs:80-86`; ghi không timeout `TcpClientAgent.cs:209-214` | Server bị kill im lặng (không FIN); write treo hàng phút; `finally` chưa chạy → máy kẹt khóa | 30 máy kẹt khóa quá 30 s (có thể vô hạn) — trái với tuyên bố trong F03 | Timer độc lập trong executor (heartbeat nội bộ), không phụ thuộc vòng kết nối |
 | **P1-02** | P1 | `IsLocked` không đồng bộ sau fail-safe/reconnect | `WorkstationRegistry.cs:93-103` (nhánh update **bỏ qua** `IsLocked`); `UdpDiscoveryAgent.cs:185` (có gửi); `HandshakePayload` không có trường lock | Máy tự mở khóa do mất mạng, reconnect; registry vẫn `Locked` | Dashboard hiển thị sai cho nhiều máy; giáo viên tưởng đã khóa | Áp `IsLocked` ở nhánh update; thêm `IsLocked` vào handshake; coi ANNOUNCE là nguồn sự thật |
 | **P1-03** | P1 | "Online" gộp nhầm UDP heartbeat với TCP control | `WorkstationRegistry.cs:37-39`; lệnh chỉ đi qua `_sessions` (`TcpControlServer.cs:196-207`) | Máy còn ANNOUNCE nhưng TCP đã rớt → badge "Online", lệnh không tới | Giáo viên không biết máy nào thực sự điều khiển được | Tách `LinkState` (UDP/TCP) và badge "Online (no control)" |
@@ -182,7 +182,7 @@ flowchart TB
 | **P1-07** | P1 | Session leak + không timeout handshake + ping không theo dõi PONG | `TcpControlServer.cs:75-78`; `ClientSession.cs:44-68`, `:162-181`; `:93` (đọc không timeout) | Rớt Wi-Fi liên tục → reconnect 1,5 s/lần; socket cũ tích tụ; kết nối "câm" giữ mãi | Cạn fd/socket sau nhiều giờ; session ma trong dashboard | Dispose session cũ; timeout handshake 5 s; `LastPongUtc` + đóng sau 3 chu kỳ |
 | **P1-08** | P1 | Head-of-line: ACK/PING xếp sau frame trên cùng connection và cùng write lock | `TcpClientAgent.cs:202-217` (giữ lock khi ghi frame), `:289-306` (ACK không CT), `:236` (receiver await lệnh) | Link yếu + Zoom HD: ACK chờ sau frame ~100 KB; receiver loop bị chặn → ngừng đọc lệnh | Lệnh khóa phản hồi trễ >1 s; chuỗi chặn hai chiều khi link bão hòa | Tách kênh điều khiển khỏi kênh ảnh, hoặc ưu tiên gói nhỏ; đặt timeout cho ACK |
 | **P1-09** | P1 | Lộ credential và brute-force được | `ServerApiEndpoints.cs:414-423` (trả `Password`, `InviteToken`), `:151` (login không rate limit), `:25-29` + `:46-55` (localhost auto-Host); `AccountManager.cs:59` (plaintext), `:106` | Bất kỳ ai vào được máy Host đọc toàn bộ mật khẩu; PIN 6 số brute-force trong vài phút | Toàn bộ tài khoản phòng máy bị lộ | PBKDF2 + bỏ `Password` khỏi response; rate limit theo IP; không auto-Host khi có proxy |
-| **P2-01** | P2 | Polling 450 ms toàn bộ + tải frame riêng từng ô | `nega-app.js:634`, `:248`; `ServerApiEndpoints.cs:181-255`, `:258-268` | 30 ô × 2,2 req/s = 66 req/s, mỗi response cả danh sách + log | ~1,3 MB/s mỗi tab; lãng phí vì agent gửi 3 FPS nhưng UI vẽ 2,2 FPS | SSE delta + endpoint multiplex frame |
+| **P2-01** | P2 | Polling 450 ms toàn bộ + tải frame riêng từng ô | `phongmay-app.js:634`, `:248`; `ServerApiEndpoints.cs:181-255`, `:258-268` | 30 ô × 2,2 req/s = 66 req/s, mỗi response cả danh sách + log | ~1,3 MB/s mỗi tab; lãng phí vì agent gửi 3 FPS nhưng UI vẽ 2,2 FPS | SSE delta + endpoint multiplex frame |
 | **P2-02** | P2 | JPEG 4:4:4 (không subsampling) và cấp phát mới mỗi frame | `SimpleJpegEncoder.cs:189-222` (3 block/MCU), `:141`; `ScreenCaptureService.cs:143` (`w*h*3` mỗi frame) | Dung lượng frame cao hơn ~1,4–1,6× so với 4:2:0 cùng chất lượng | Tăng băng thông và CPU cho 30 máy | Chuyển 4:2:0; tái dùng buffer/`ArrayPool` |
 | **P2-03** | P2 | Chụp macOS spawn 2 tiến trình + file tạm mỗi frame | `ScreenCaptureService.cs:75-112` | 3 FPS → 6 process/s; 10 FPS → 20 process/s | CPU/IO rất cao nếu bật capture thật | Giữ process sống hoặc dùng API native |
 | **P2-04** | P2 | Reconnect cố định 1,5 s, không backoff/jitter, `catch` rỗng | `TcpClientAgent.cs:134-137`, `:152-159` | Server restart → 30 Agent đập cùng nhịp; lỗi handshake không có log | Khó chẩn đoán; reconnect storm nhẹ | Exponential backoff + jitter; log lý do |
@@ -205,7 +205,7 @@ flowchart TB
 `DispatchToSessionsAsync` duyệt `foreach` và `await` từng `SendPacketAsync` (`TcpControlServer.cs:218-225`). `SendPacketAsync` không có timeout và nhận `ct = default` (`ClientSession.cs:70-87`); `PacketFramer.WritePacketAsync` cũng không đặt timeout ghi (`PacketFramer.cs:15-42`). Nếu một Agent ngừng đọc (treo, mất Wi-Fi nhưng socket chưa đóng), cửa sổ TCP đầy dần và `WriteAsync` treo. Khi đó: request `POST /api/control/lock` treo, các máy sau máy đó không nhận lệnh, và vì `ClientSession` giữ `_writeLock` nên cả ping của phiên đó cũng dừng. Ở quy mô 30 máy, xác suất có ít nhất một máy như vậy trong giờ thực hành là cao.
 
 **P0-04 — Ai cũng có thể trở thành "server".**
-`VerifyTag` trả `true` khi `ClusterKey` rỗng (`PacketAuthHelper.cs:31-35`), và `.env.example` để trống. `UdpDiscoveryAgent` chấp nhận mọi `DISCOVER` hợp lệ rồi gọi `OnServerDiscovered(serverIp, tcpPort)` (`:123-133`), kéo `TcpClientAgent` kết nối lại vào IP đó (`WorkstationInstance` đăng ký handler tại `WorkstationAgentInstance.cs:58-61`). Kết hợp lại: một máy bất kỳ trong LAN phát `DISCOVER` là có thể nhận quyền điều khiển 30 Agent, gửi `0x03/0x04/0x05`. Với một hệ thống có chức năng tắt máy, đây là rủi ro phải chặn trước khi bật `NEGA_ALLOW_REAL_SHUTDOWN`.
+`VerifyTag` trả `true` khi `ClusterKey` rỗng (`PacketAuthHelper.cs:31-35`), và `.env.example` để trống. `UdpDiscoveryAgent` chấp nhận mọi `DISCOVER` hợp lệ rồi gọi `OnServerDiscovered(serverIp, tcpPort)` (`:123-133`), kéo `TcpClientAgent` kết nối lại vào IP đó (`WorkstationInstance` đăng ký handler tại `WorkstationAgentInstance.cs:58-61`). Kết hợp lại: một máy bất kỳ trong LAN phát `DISCOVER` là có thể nhận quyền điều khiển 30 Agent, gửi `0x03/0x04/0x05`. Với một hệ thống có chức năng tắt máy, đây là rủi ro phải chặn trước khi bật `PHONGMAY_ALLOW_REAL_SHUTDOWN`.
 
 **P1-02 + P1-03 — Dashboard có thể nói sai về trạng thái khóa và trạng thái online.**
 Hai lỗi độc lập nhưng cùng hậu quả: nhánh update của `UpsertFromUdpDiscovery` không áp `IsLocked` (`WorkstationRegistry.cs:93-103`) dù ANNOUNCE có gửi (`UdpDiscoveryAgent.cs:185`), và `StatusBadge` coi "còn UDP trong 10 s" là `Online` bất kể TCP (`:37-39`). Sau một lần fail-safe unlock, máy đã mở khóa nhưng dashboard vẫn hiển thị `Locked`; máy đã rớt TCP nhưng vẫn hiển thị `Online`. Trong một phòng 30 máy, đây là loại sai lệch khiến giáo viên ra quyết định sai.
@@ -224,7 +224,7 @@ Hai lỗi độc lập nhưng cùng hậu quả: nhánh update của `UpsertFrom
 | 3 | "Fail-safe ... không bao giờ giam khóa máy trạm vĩnh viễn" (`F03:17`) | Chỉ kiểm tra trong `finally`; phụ thuộc phát hiện ngắt kết nối (`TcpClientAgent.cs:138-150`) | **Quá mạnh so với code**; half-open có thể giữ khóa lâu hơn 30 s |
 | 4 | "Directed Subnet Broadcast ... khắc phục gói 255.255.255.255 bị đẩy nhầm vào card ảo" (`SubnetBroadcastHelper.cs:8-10`) | Helper vẫn thêm `255.255.255.255` (`:63-66`) và không lọc NIC loại Ethernet ảo (Docker/VMware) — chỉ bỏ Loopback/Tunnel (`:24-29`) | **Đúng một phần**; nên sửa comment hoặc lọc thêm |
 | 5 | "34/34 Passed trên .NET 8.0" (`02-kiem-thu-unit-test.md:15`) | Đã chạy lại: 34/34 pass, 172 ms, target `net8.0`, SDK 10.0.401 | **Khớp.** Nhưng phạm vi hẹp: không có API/TCP/UDP |
-| 6 | README yêu cầu ".NET 8.0 SDK" và `dotnet build Nega.slnx` (`README.md:56,61`) | `.slnx` cần SDK ≥ 9.0.200 | **Mâu thuẫn tái lập được**; nên thêm `global.json` hoặc đổi lệnh build |
+| 6 | README yêu cầu ".NET 8.0 SDK" và `dotnet build QuanLyPhongMay.slnx` (`README.md:56,61`) | `.slnx` cần SDK ≥ 9.0.200 | **Mâu thuẫn tái lập được**; nên thêm `global.json` hoặc đổi lệnh build |
 | 7 | Bàn giao: "Ping không phát hiện được kết nối chết", "session leak", "mật khẩu plaintext" | Đã kiểm chứng đúng từng dòng (`ClientSession.cs:162-181`; `TcpControlServer.cs:75-78`; `AccountManager.cs:59`) | **Chính xác** — tài liệu bàn giao là nguồn tốt, đáng tin hơn bảng tổng kết |
 
 ---
@@ -263,7 +263,7 @@ B_tổng    (Mbps) = 30 × B_mỗi_máy
 
 ### 6.3. Băng thông phía Dashboard (thường bị bỏ sót)
 
-Mỗi ô ảnh gọi `GET /api/frame/{clientId}` mỗi chu kỳ 450 ms (`nega-app.js:248`, `:634`), tức 2,22 request/s/ô:
+Mỗi ô ảnh gọi `GET /api/frame/{clientId}` mỗi chu kỳ 450 ms (`phongmay-app.js:248`, `:634`), tức 2,22 request/s/ô:
 
 ```
 30 ô × 2,22 req/s × 20 KB ≈ 1,33 MB/s ≈ 10,7 Mbps cho MỖI tab dashboard
@@ -345,7 +345,7 @@ Cộng với ingress từ Agent (14,4 Mbps), card mạng Server phải chịu ~2
 
 > Chỉ trích thông tin sản phẩm từ trang tài liệu/trang chủ chính thức. **Không** suy đoán các sản phẩm này từng có lỗi gì; muốn kết luận lỗi lịch sử phải có issue/changelog dẫn nguồn.
 
-| Sản phẩm | Cơ chế/kiến trúc liên quan LAN | Chức năng liên quan | Điều đáng tham chiếu cho Nega | Nguồn (truy cập 06/12/2026) |
+| Sản phẩm | Cơ chế/kiến trúc liên quan LAN | Chức năng liên quan | Điều đáng tham chiếu cho QuanLyPhongMay | Nguồn (truy cập 06/12/2026) |
 |---|---|---|---|---|
 | **Veyon** | Kiến trúc Master + Service + Server + Worker; Server chạy dưới quyền cao, không cho người dùng tắt; truy cập qua VNC server tích hợp (UltraVNC); hỗ trợ Linux/Windows, **chưa hỗ trợ macOS**; có "access control rules", nếu không có rule khớp thì **từ chối và đóng kết nối** | Giám sát thumbnail, remote view/control, khóa máy, broadcast màn hình, gửi tin nhắn, tắt/reboot từ xa | (a) mô hình **fail-closed** bằng access control rule; (b) tách service chạy quyền cao khỏi tiến trình người dùng; (c) VNC làm nền cho stream thay vì tự viết | https://docs.veyon.io/en/latest/admin/introduction.html ; https://docs.veyon.io/en/latest/admin/faq.html |
 | **NetSupport School** | On-premise (triển khai trong mạng nhà trường); có Technicians' Console cho quản trị viên | Giám sát màn hình học sinh, khóa/blank màn hình, chặn internet/ứng dụng, điều khiển thiết bị từ xa, gửi tin nhắn | Tách rõ **monitor** và **control**; khóa màn hình là chức năng riêng có phản hồi, không trộn với overlay | https://netsupportschool.com/ |
@@ -364,9 +364,9 @@ Ghi chú: tài liệu Veyon dùng **ảnh** cho sơ đồ "Network architecture"
 5. **Chưa kiểm chứng** việc Server bind UDP `:9999` đồng thời với Host Agent in-process trên Windows (hai socket cùng cổng) — có thể ảnh hưởng discovery của Host Agent.
 6. **Chưa kiểm chứng** `QrSvgGenerator` đúng chuẩn ISO/IEC 18004 bằng đầu đọc thật; test hiện chỉ đảm bảo sinh SVG không ném exception.
 7. **Chưa xác minh** số liệu "35 tệp / 5.294 dòng" theo cách tài liệu mô tả; con số tái lập được là 27 tệp nguồn + 8 tệp test = 35 tệp, 5.294 dòng (đã loại `bin/obj`).
-8. **Chưa đánh giá** chất lượng `nega.css`/`index.html` (ngoài phạm vi ưu tiên tầng mạng).
+8. **Chưa đánh giá** chất lượng `phongmay.css`/`index.html` (ngoài phạm vi ưu tiên tầng mạng).
 9. **Chưa tra** changelog/issue của Veyon/NetSupport/LanSchool; bảng mục 9 chỉ mô tả cơ chế công bố, không kết luận lịch sử lỗi.
-10. **Chưa xác minh** liệu `dotnet build Nega.slnx` có chạy được với SDK 8 (suy luận từ định dạng `.slnx` và ghi chú trong tài liệu bàn giao); máy khảo sát chỉ có SDK ≥ 6 nhưng test chạy trên SDK 10.
+10. **Chưa xác minh** liệu `dotnet build QuanLyPhongMay.slnx` có chạy được với SDK 8 (suy luận từ định dạng `.slnx` và ghi chú trong tài liệu bàn giao); máy khảo sát chỉ có SDK ≥ 6 nhưng test chạy trên SDK 10.
 
 ---
 
@@ -378,7 +378,7 @@ git rev-parse --abbrev-ref HEAD
 git log -1 --format='%H%n%an%n%ad%n%s'
 git status --porcelain=v1
 dotnet --version
-dotnet test tests/Nega.Tests/Nega.Tests.csproj --nologo -v q
+dotnet test tests/QuanLyPhongMay.Tests/QuanLyPhongMay.Tests.csproj --nologo -v q
 find src -name '*.cs' -not -path '*/obj/*' -not -path '*/bin/*' -exec wc -l {} +
 ```
 

@@ -14,7 +14,7 @@ Các thành phần trong mục `F08` đã được đặc tả chi tiết trong 
 
 ## 1. Bối Cảnh & Mục Tiêu Nghiệp Vụ Mở Rộng
 
-Thay vì chỉ dùng `Nega.Agent` cố định trong phòng lab đóng, mô hình mở rộng phục vụ các kỳ thi thực hành cho phép kết nối linh hoạt theo **2 vai trò tách biệt**:
+Thay vì chỉ dùng `QuanLyPhongMay.Agent` cố định trong phòng lab đóng, mô hình mở rộng phục vụ các kỳ thi thực hành cho phép kết nối linh hoạt theo **2 vai trò tách biệt**:
 
 1. **Role 1 — Người theo dõi (Giám thị / Quản trị phòng thi):** Khởi tạo **Phòng thi (Exam Room)** kèm **Mã phòng (`RoomCode`)** và link tham gia `/join`, theo dõi toàn bộ màn hình thật của các thí sinh, nhận cảnh báo bất thường (Anti-Cheat) và kích hoạt các lệnh điều khiển có hiệu lực thật lên hệ điều hành máy thí sinh.
 2. **Role 2 — Máy bị theo dõi (Thí sinh):** Tham gia phòng thi bằng cách nhập **Mã phòng** hoặc mở link `/join`. Trước khi chia sẻ màn hình hoặc nhận lệnh điều khiển, máy thí sinh phải đi qua quy trình minh bạch gồm **Pre-flight Check** (kiểm tra quyền OS như Screen Recording / Accessibility trên macOS, quyền Hook trên Windows) và **Bảng Xin Cấp Quyền (Permission Consent)** có sự đồng thuận chủ động của thí sinh.
@@ -25,7 +25,7 @@ Thay vì chỉ dùng `Nega.Agent` cố định trong phòng lab đóng, mô hìn
 
 Do giới hạn Sandbox bảo mật của trình duyệt web hiện đại, dự án đề xuất mô hình lai (**Hybrid Architecture**):
 
-| Tác Động Thật Trên Máy Thí Sinh | App Desktop (`Nega.Agent` — Win/macOS) | Trình Duyệt Web (`/join` — Không cần cài) |
+| Tác Động Thật Trên Máy Thí Sinh | App Desktop (`QuanLyPhongMay.Agent` — Win/macOS) | Trình Duyệt Web (`/join` — Không cần cài) |
 |---|---|---|
 | Xin cấp quyền & Chia sẻ màn hình thật | Khả thi 100% (Toàn màn hình OS) | Khả thi 100% qua API `getDisplayMedia` + WebSocket |
 | Khóa chuột & bàn phím toàn hệ điều hành | Khả thi 100% trên Windows (`SetWindowsHookEx` + TopMost); ~85% macOS (`Kiosk Overlay`) | Giới hạn trong tab (Fullscreen + PointerLock); nhưng phát hiện 100% `Esc` / `Alt+Tab` (Anti-Cheat) |
@@ -40,7 +40,7 @@ Do giới hạn Sandbox bảo mật của trình duyệt web hiện đại, dự
 ```mermaid
 sequenceDiagram
     actor Monitor as Role 1: Giám thị
-    participant Srv as Nega Server (Room Manager + WS/TCP)
+    participant Srv as QuanLyPhongMay Server (Room Manager + WS/TCP)
     actor Student as Role 2: Máy Thí sinh (/join hoặc Agent)
 
     Monitor->>Srv: Tạo Phòng thi -> Nhận RoomCode + QR /join

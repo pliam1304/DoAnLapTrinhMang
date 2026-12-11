@@ -6,7 +6,7 @@ sidebar_position: 3
 
 # Đặc Tả Giao Thức Mạng & Mô Hình Dữ Liệu
 
-Do hệ thống **Nega** truyền tải dữ liệu thời gian thực ở tầng Transport và lưu trạng thái trực tiếp trong bộ nhớ tốc độ cao (In-Memory State Registry), thiết kế dữ liệu trung tâm của hệ thống tập trung vào **Định dạng khung gói tin nhị phân TCP**, **Lược đồ gói UDP Broadcast** và **Mô hình trạng thái bộ nhớ**.
+Do hệ thống **QuanLyPhongMay** truyền tải dữ liệu thời gian thực ở tầng Transport và lưu trạng thái trực tiếp trong bộ nhớ tốc độ cao (In-Memory State Registry), thiết kế dữ liệu trung tâm của hệ thống tập trung vào **Định dạng khung gói tin nhị phân TCP**, **Lược đồ gói UDP Broadcast** và **Mô hình trạng thái bộ nhớ**.
 
 ---
 
@@ -14,7 +14,7 @@ Do hệ thống **Nega** truyền tải dữ liệu thời gian thực ở tần
 
 Giao thức TCP bản chất là dòng byte liên tục (**Byte Stream**), không tự bảo toàn ranh giới từng thông điệp như UDP Datagram. Khi mạng bận, hai gói tin nhỏ có thể dính vào nhau (**Coalescing**) hoặc một ảnh JPEG 40 KB có thể bị tách làm nhiều đoạn (`ReadAsync` trả về từng phần - **Fragmentation**).
 
-`Nega.Common.Protocol.PacketFramer` khắc phục hoàn toàn hai hiện tượng này bằng cấu trúc khung cố định phần đầu dài **7 byte** (`ProtocolConstants.HeaderSize = 7`):
+`QuanLyPhongMay.Common.Protocol.PacketFramer` khắc phục hoàn toàn hai hiện tượng này bằng cấu trúc khung cố định phần đầu dài **7 byte** (`ProtocolConstants.HeaderSize = 7`):
 
 ```text
 +------------+------------+--------------+-------------------------+--------------------------------+
@@ -54,7 +54,7 @@ Giao thức TCP bản chất là dòng byte liên tục (**Byte Stream**), khôn
 // Server phát Broadcast mỗi 3,000 ms (UdpDiscoverMessage)
 {
   "type": "DISCOVER",
-  "serverName": "NEGA-LAB-SERVER",
+  "serverName": "PHONGMAY-LAB-SERVER",
   "tcpPort": 8888,
   "timestampUnixMs": 1795110000000,
   "authTag": "<HMAC-SHA256-HEX hoặc rỗng nếu Dev mở>"
@@ -78,7 +78,7 @@ Giao thức TCP bản chất là dòng byte liên tục (**Byte Stream**), khôn
 
 ---
 
-## 4. Mô Hình Dữ Liệu Trạng Thái Trong Bộ Nhớ (`Nega.Server.State`)
+## 4. Mô Hình Dữ Liệu Trạng Thái Trong Bộ Nhớ (`QuanLyPhongMay.Server.State`)
 
 ```mermaid
 erDiagram

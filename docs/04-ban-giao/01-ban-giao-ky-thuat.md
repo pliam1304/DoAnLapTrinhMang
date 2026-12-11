@@ -1,4 +1,6 @@
-# Bàn Giao Kỹ Thuật — Nega
+# Bàn Giao Kỹ Thuật — QuanLyPhongMay
+
+> **Cập nhật 11/12/2026:** Phần dưới là tài liệu khảo sát lịch sử, nhiều số liệu và nhận định code đã lỗi thời sau các phase P1–P5. Dùng [trạng thái bàn giao mới](../05-dinh-huong-phat-trien/09-ban-giao-agent-tiep-quan.md) và [theo dõi triển khai](../05-dinh-huong-phat-trien/04-theo-doi-trien-khai.md) làm nguồn hiện hành. Snapshot hiện: projects target .NET 8, solution `.slnx` cần SDK mới hơn SDK 8, full suite gần nhất 265 test pass; bảo mật LAN/TLS đã có code loopback nhưng LAN thật/Windows OS hooks chưa nghiệm thu. Không dùng các con số cũ bên dưới như `34/34`, giới hạn 16 simulator hoặc plaintext password làm trạng thái hiện tại.
 
 > Tài liệu dành cho người **tiếp nhận mã nguồn để tiếp tục phát triển và tối ưu**.
 > Khác với các tài liệu trong Phần I–III (mô tả *đã làm gì*), tài liệu này mô tả *hệ thống thực sự vận hành ra sao*, *chỗ nào dễ vỡ*, và *nên sửa theo thứ tự nào*.
@@ -7,7 +9,7 @@
 
 ## 0. Đọc trong 60 giây
 
-**Nega** là hệ thống giám sát phòng máy tính qua LAN: một Server trung tâm phát hiện các máy trạm bằng UDP Broadcast, nhận luồng ảnh màn hình JPEG qua TCP, và gửi lệnh điều khiển (khóa input, thông báo khẩn, tắt máy) ngược lại. Toàn bộ tầng mạng viết tay trên `System.Net.Sockets`, không dùng SignalR/gRPC/WebSocket.
+**QuanLyPhongMay** là hệ thống giám sát phòng máy tính qua LAN: một Server trung tâm phát hiện các máy trạm bằng UDP Broadcast, nhận luồng ảnh màn hình JPEG qua TCP, và gửi lệnh điều khiển (khóa input, thông báo khẩn, tắt máy) ngược lại. Toàn bộ tầng mạng viết tay trên `System.Net.Sockets`, không dùng SignalR/gRPC/WebSocket.
 
 Ba con số cần nhớ:
 
@@ -17,7 +19,7 @@ Ba con số cần nhớ:
 | **450 ms** | chu kỳ polling của Dashboard | Đây là đòn bẩy hiệu năng lớn nhất |
 | **0** | số dòng mã thực sự khóa được chuột/bàn phím OS | Khoảng trống chức năng lớn nhất |
 
-Điểm mấu chốt về mặt kiến trúc: **`Nega.Server` tham chiếu `Nega.Agent`**, và Server tự chạy một cụm Agent trong cùng tiến trình để giả lập phòng máy. Điều này khiến bản deploy Server luôn kèm theo mã Agent — hãy hiểu rõ trước khi tách module.
+Điểm mấu chốt về mặt kiến trúc: **`QuanLyPhongMay.Server` tham chiếu `QuanLyPhongMay.Agent`**, và Server tự chạy một cụm Agent trong cùng tiến trình để giả lập phòng máy. Điều này khiến bản deploy Server luôn kèm theo mã Agent — hãy hiểu rõ trước khi tách module.
 
 ---
 
@@ -28,12 +30,12 @@ SDK cài đặt      : .NET 10.0.401
 dotnet build     : Build succeeded — 0 Warning, 0 Error (6.1s)
 dotnet test      : Passed 34 / 34 (140 ms)
 Mã nguồn C#      : 35 tệp, 5.294 dòng
-Frontend         : 1.777 dòng (index.html 504 · nega.css 592 · nega-app.js 681)
-Tài liệu         : 23 tệp Markdown + Docusaurus
+Frontend         : 1.777 dòng (index.html 504 · phongmay.css 592 · phongmay-app.js 681)
+Tài liệu         : Markdown trong `docs/`
 Nhánh            : main, sạch (chỉ còn project-graph.html chưa commit)
 ```
 
-> **Cảnh báo tương thích:** solution dùng định dạng `.slnx`, chỉ được hỗ trợ từ .NET SDK **9.0.200** trở lên. README ghi yêu cầu ".NET 8.0 SDK" — người clone bằng SDK 8 sẽ **không** chạy được `dotnet build Nega.slnx`. Nên thêm `global.json` ghim phiên bản, hoặc bổ sung hướng dẫn build trực tiếp `dotnet build src/Nega.Server/Nega.Server.csproj`.
+> **Cảnh báo tương thích:** solution dùng định dạng `.slnx`, chỉ được hỗ trợ từ .NET SDK **9.0.200** trở lên. README ghi yêu cầu ".NET 8.0 SDK" — người clone bằng SDK 8 sẽ **không** chạy được `dotnet build QuanLyPhongMay.slnx`. Nên thêm `global.json` ghim phiên bản, hoặc bổ sung hướng dẫn build trực tiếp `dotnet build src/QuanLyPhongMay.Server/QuanLyPhongMay.Server.csproj`.
 
 ---
 
@@ -43,7 +45,7 @@ Nhánh            : main, sạch (chỉ còn project-graph.html chưa commit)
 
 ```mermaid
 flowchart LR
-    subgraph Server["Nega.Server (ASP.NET Core, :5050)"]
+    subgraph Server["QuanLyPhongMay.Server (ASP.NET Core, :5050)"]
         API["ServerApiEndpoints<br/>REST + Cookie Auth"]
         UDPs["UdpDiscoveryService<br/>:9999"]
         TCPs["TcpControlServer<br/>:8888"]
@@ -53,14 +55,14 @@ flowchart LR
         Sim["LabSimulatorService<br/>chạy Agent in-process"]
     end
 
-    subgraph Common["Nega.Common (thư viện)"]
+    subgraph Common["QuanLyPhongMay.Common (thư viện)"]
         Proto["PacketFramer 0xAA55"]
         Models["Models / Payloads"]
         Sec["PacketAuthHelper HMAC"]
         Net["SubnetBroadcastHelper"]
     end
 
-    subgraph AgentProc["Nega.Agent (console)"]
+    subgraph AgentProc["QuanLyPhongMay.Agent (console)"]
         UDPa["UdpDiscoveryAgent"]
         TCPa["TcpClientAgent"]
         Cap["ScreenCaptureService<br/>+ SimpleJpegEncoder"]
@@ -143,7 +145,7 @@ Cửa sổ chống replay **±120 giây**. Ngoài cửa sổ → gói bị bỏ 
 
 ## 4. Bản đồ mã nguồn — tệp nào làm gì, dễ vỡ ở đâu
 
-### Nega.Common — hạt nhân dùng chung
+### QuanLyPhongMay.Common — hạt nhân dùng chung
 
 | Tệp | Dòng | Trách nhiệm | Điểm cần lưu ý |
 |---|---|---|---|
@@ -151,11 +153,11 @@ Cửa sổ chống replay **±120 giây**. Ngoài cửa sổ → gói bị bỏ 
 | `Protocol/PacketEnvelope.cs` | 41 | Bọc payload, JSON camelCase | Dùng chung `JsonSerializerOptions` — đổi policy sẽ phá vỡ tương thích cũ. |
 | `Protocol/ProtocolConstants.cs` | 27 | Cổng, chu kỳ, ngưỡng | Nguồn sự thật duy nhất cho timeout. Đừng hardcode số ở nơi khác. |
 | `Security/PacketAuthHelper.cs` | 64 | HMAC-SHA256, so sánh hằng thời gian | `VerifyTag` trả `true` khi `ClusterKey` rỗng — xem mục 6. |
-| `Security/NegaRuntimeConfig.cs` | 136 | Nạp `.env` ngược lên 6 cấp thư mục | Singleton `Lazy` — không thể reload khi đang chạy. |
+| `Security/QuanLyPhongMayRuntimeConfig.cs` | 136 | Nạp `.env` ngược lên 6 cấp thư mục | Singleton `Lazy` — không thể reload khi đang chạy. |
 | `Networking/SubnetBroadcastHelper.cs` | 101 | Tính `IP \| ~SubnetMask` cho mọi NIC | Bỏ qua NIC Loopback và Tunnel. Đây là lý do hệ thống sống được trên Wi-Fi có Docker/VMware. |
 | `Models/ControlModels.cs` | 108 | 6 payload điều khiển | `DryRun = true` mặc định — nguyên tắc an toàn. |
 
-### Nega.Server — trung tâm
+### QuanLyPhongMay.Server — trung tâm
 
 | Tệp | Dòng | Trách nhiệm | Điểm cần lưu ý |
 |---|---|---|---|
@@ -170,7 +172,7 @@ Cửa sổ chống replay **±120 giây**. Ngoài cửa sổ → gói bị bỏ 
 | `Bridge/QrSvgGenerator.cs` | 308 | QR chuẩn ISO 18004, ECC-L, Reed-Solomon | Thuần C#, không phụ thuộc native. |
 | `Discovery/UdpDiscoveryService.cs` | 191 | Phát DISCOVER, nhận ANNOUNCE | `_udpClient` có thể null nếu gọi trigger quá sớm. |
 
-### Nega.Agent — máy trạm
+### QuanLyPhongMay.Agent — máy trạm
 
 | Tệp | Dòng | Trách nhiệm | Điểm cần lưu ý |
 |---|---|---|---|
@@ -187,8 +189,8 @@ Cửa sổ chống replay **±120 giây**. Ngoài cửa sổ → gói bị bỏ 
 | Tệp | Dòng | Ghi chú |
 |---|---|---|
 | `wwwroot/index.html` | 504 | 3 cột, dark/light, modal cho zoom/alert/shutdown/share |
-| `wwwroot/js/nega-app.js` | 681 | Toàn bộ logic SPA, polling 450 ms, có `escapeHtml` chống XSS |
-| `wwwroot/css/nega.css` | 592 | Design system thủ công, không framework |
+| `wwwroot/js/phongmay-app.js` | 681 | Toàn bộ logic SPA, polling 450 ms, có `escapeHtml` chống XSS |
+| `wwwroot/css/phongmay.css` | 592 | Design system thủ công, không framework |
 
 ---
 
@@ -221,8 +223,8 @@ Nếu cần dữ liệu nhất quán (ví dụ khi thêm tính năng báo cáo),
 | Lớp | Cơ chế | Phạm vi |
 |---|---|---|
 | **Cụm LAN** | HMAC-SHA256 + cửa sổ ±120s | DISCOVER, ANNOUNCE, Handshake |
-| **Dashboard** | Cookie `nega_session` HttpOnly/SameSite=Strict, hạn 8h | Toàn bộ `/api/*` trừ `/api/auth/*` |
-| **Cổng OS** | `NEGA_ALLOW_REAL_SHUTDOWN`, `NEGA_ALLOW_OS_CAPTURE` mặc định `false` | Chặn thao tác phá hoại khi demo |
+| **Dashboard** | Cookie `phongmay_session` HttpOnly/SameSite=Strict, hạn 8h | Toàn bộ `/api/*` trừ `/api/auth/*` |
+| **Cổng OS** | `PHONGMAY_ALLOW_REAL_SHUTDOWN`, `PHONGMAY_ALLOW_OS_CAPTURE` mặc định `false` | Chặn thao tác phá hoại khi demo |
 
 Phân quyền ba vai trò: `Host` (toàn quyền + cấp tài khoản) → `CoAdmin` (điều khiển) → `Viewer` (chỉ xem).
 
@@ -251,9 +253,9 @@ Phân quyền ba vai trò: `Host` (toàn quyền + cấp tài khoản) → `CoAd
 **7.1. Mật khẩu plaintext + API lộ mật khẩu** (xem mục 6, #1–#2)
 Cách sửa: thêm `PasswordHasher` dùng PBKDF2 (có sẵn trong `Microsoft.AspNetCore.Identity`) hoặc `Rfc2898DeriveBytes`; lưu `PasswordHash` + `Salt`; bỏ trường `Password` khỏi response; khi Host tạo tài khoản, trả mật khẩu đúng **một lần** trong response tạo.
 
-**7.2. `Nega.Server` phụ thuộc `Nega.Agent`**
-`Nega.Server.csproj` có `ProjectReference` tới `Nega.Agent`, và `LabSimulatorService` khởi tạo `WorkstationAgentInstance` ngay trong tiến trình Server. Hệ quả: không thể deploy Server mà không kèm mã Agent; khó tách quyền; build chậm hơn.
-Cách sửa: tách project `Nega.Simulator` tham chiếu `Nega.Agent`, hoặc chuyển hẳn sang mô hình chạy Agent như tiến trình con (`Process.Start`) để giả lập trung thực hơn.
+**7.2. `QuanLyPhongMay.Server` phụ thuộc `QuanLyPhongMay.Agent`**
+`QuanLyPhongMay.Server.csproj` có `ProjectReference` tới `QuanLyPhongMay.Agent`, và `LabSimulatorService` khởi tạo `WorkstationAgentInstance` ngay trong tiến trình Server. Hệ quả: không thể deploy Server mà không kèm mã Agent; khó tách quyền; build chậm hơn.
+Cách sửa: tách project `QuanLyPhongMay.Simulator` tham chiếu `QuanLyPhongMay.Agent`, hoặc chuyển hẳn sang mô hình chạy Agent như tiến trình con (`Process.Start`) để giả lập trung thực hơn.
 
 **7.3. Trạng thái mất sạch khi restart**
 `AccountManager`, `TelemetryService`, `WorkstationRegistry` đều in-memory. Tài khoản `coadmin`/`viewer` được sinh mật khẩu **ngẫu nhiên mỗi lần khởi động** (`AccountManager.cs:43-47`), nên link mời đã phát sẽ chết sau restart.
@@ -262,7 +264,7 @@ Cách sửa tối thiểu: serialize `_accounts` ra `accounts.json` trong thư m
 ### P1 — Giới hạn khả năng mở rộng
 
 **7.4. Polling 450 ms toàn bộ trạng thái**
-`nega-app.js:634` gọi `/api/overview` mỗi 450 ms. Mỗi lần trả về **toàn bộ** danh sách máy trạm + 30 log + 10 alert + metrics. Với 16 máy, payload khoảng 15–30 KB → ~2.2 lần/giây → ~50 KB/s liên tục **cho mỗi tab đang mở**.
+`phongmay-app.js:634` gọi `/api/overview` mỗi 450 ms. Mỗi lần trả về **toàn bộ** danh sách máy trạm + 30 log + 10 alert + metrics. Với 16 máy, payload khoảng 15–30 KB → ~2.2 lần/giây → ~50 KB/s liên tục **cho mỗi tab đang mở**.
 Cách sửa: chuyển sang **SSE** (`text/event-stream`) đẩy delta khi `WorkstationRegistry.OnWorkstationUpdated` phát sự kiện. Sự kiện này **đã có sẵn** nhưng chưa được dùng cho mục đích này — hạ tầng đã sẵn sàng.
 
 **7.5. Frame ảnh tải riêng lẻ từng máy**
@@ -301,8 +303,8 @@ Hướng sửa: `MessageBox` với `TopMost` trên Windows, `NSAlert`/`osascript
 **7.12. Test coverage chưa đều**
 34 test tập trung vào unit test thuần (framer, auth, encoder, registry). **Không có** test nào cho `ServerApiEndpoints` (15 endpoint, toàn bộ logic phân quyền) và **không có** integration test TCP end-to-end. Đây là vùng rủi ro cao nhất khi refactor.
 
-**7.13. CI chỉ deploy docs**
-`.github/workflows/deploy-docs.yml` chỉ build Docusaurus. Không có workflow `dotnet build` + `dotnet test`. Nên thêm — chi phí thấp, chặn được regression.
+**7.13. Chưa có CI cho .NET**
+Hiện chưa có workflow chạy `dotnet build` và `dotnet test`; cần chạy hai lệnh này trước khi tích hợp thay đổi.
 
 ---
 
@@ -311,7 +313,7 @@ Hướng sửa: `MessageBox` với `TopMost` trên Windows, `NSAlert`/`osascript
 | Giai đoạn | Nội dung | Kết quả kỳ vọng |
 |---|---|---|
 | **A. Củng cố an toàn** | 7.1 hash mật khẩu + bỏ lộ password; rate limit login; buộc `ClusterKey` khi không phải loopback | Hệ thống đúng với tuyên bố "safe by default" |
-| **B. Gỡ nợ kiến trúc** | 7.2 tách `Nega.Simulator`; 7.3 persist tài khoản; 7.7 dispose session cũ; 7.6 ping timeout | Có thể deploy Server độc lập, restart không mất dữ liệu |
+| **B. Gỡ nợ kiến trúc** | 7.2 tách `QuanLyPhongMay.Simulator`; 7.3 persist tài khoản; 7.7 dispose session cũ; 7.6 ping timeout | Có thể deploy Server độc lập, restart không mất dữ liệu |
 | **C. Hiệu năng** | 7.4 SSE thay polling; 7.5 multiplex frame; 7.8 cache tĩnh + dirty rect | Giảm ~90% traffic HTTP, giảm CPU encode |
 | **D. Hoàn thiện F03/F04** | 7.9 hook OS thật; 7.10 popup thật; 7.11 đa nền tảng | Chức năng khớp đặc tả, không còn "chỉ là demo" |
 | **E. F08 giai đoạn 2** | RoomCode, `/join` WebSocket, Consent Handshake, Auto-Revoke | Xem `docs/01-dac-ta-ung-dung/chuc-nang/F08-...` |
@@ -326,16 +328,16 @@ Hướng sửa: `MessageBox` với `TopMost` trên Windows, `NSAlert`/`osascript
 
 ```bash
 cp .env.example .env          # lần đầu
-dotnet build Nega.slnx
-dotnet test tests/Nega.Tests/Nega.Tests.csproj
+dotnet build QuanLyPhongMay.slnx
+dotnet test tests/QuanLyPhongMay.Tests/QuanLyPhongMay.Tests.csproj
 
-dotnet run --project src/Nega.Server    # mở http://localhost:5050
-dotnet run --project src/Nega.Agent     # máy trạm thật, tự tìm Server
-dotnet run --project src/Nega.Agent -- --server 192.168.1.10
-dotnet run --project src/Nega.Agent -- --simulate 8
+dotnet run --project src/QuanLyPhongMay.Server    # mở http://localhost:5050
+dotnet run --project src/QuanLyPhongMay.Agent     # máy trạm thật, tự tìm Server
+dotnet run --project src/QuanLyPhongMay.Agent -- --server 192.168.1.10
+dotnet run --project src/QuanLyPhongMay.Agent -- --simulate 8
 ```
 
-Server tự bật 1 Agent máy chủ + 5 máy ảo (`NEGA_DEFAULT_SIMULATED_COUNT`), nên **chỉ cần chạy Server là đã có phòng máy demo đầy đủ**.
+Server tự bật 1 Agent máy chủ + 5 máy ảo (`PHONGMAY_DEFAULT_SIMULATED_COUNT`), nên **chỉ cần chạy Server là đã có phòng máy demo đầy đủ**.
 
 ### 9.2. Checklist thêm một loại gói tin mới
 

@@ -107,7 +107,7 @@ Phát lệnh nhiều máy dùng cổng `SemaphoreSlim(MaxDispatchConcurrency = 8
 
 8 test mới + 2 case validate mở rộng: tổng **75/75 pass**, build 0 warning/0 error (lặp 3 lần). Mutation N (dispatch tuần tự), O (đóng phiên khi huỷ lúc chờ lock), P (không đóng khi ghi lỗi), Q (bỏ `_lifetime`) đều làm test đỏ đúng thông điệp. Hai lần mutation đầu cho kết quả sai lệch và đã sửa: seam đếm cả gói ping 5 s, và vòng ping `Close()` hộ test — chi tiết trong `nguyen-log/04-kiem-thu/2026-12-07-wb-05.md` §5.
 
-Trạng thái: **CHỜ REVIEW**, chưa chuyển P2b. Giới hạn: `sentCount` vẫn chỉ là "đã ghi lên socket" (chưa có `CommandId`/ACK timeout/retry); hạn gửi được kiểm bằng seam nên chưa chứng minh hành vi driver NIC Windows; cổng concurrency là per-call, không phải trần toàn server; chưa chạy Windows/30 máy/website/benchmark; 2 000 ms và 8 là quyết định thiết kế, không phải số đo.
+Trạng thái: **CHỜ REVIEW**, chưa chuyển P2b. Giới hạn: `sentCount` vẫn chỉ là "đã ghi lên socket" (chưa có `CommandId`/ACK timeout/retry); hạn gửi được kiểm bằng seam nên chưa chứng minh hành vi driver NIC Windows; cổng concurrency là per-call, không phải trần toàn server; chưa chạy Windows/30 máy/benchmark; 2 000 ms và 8 là quyết định thiết kế, không phải số đo.
 
 ## Codex review WB-05 / giao WB-05R
 
@@ -121,7 +121,7 @@ Bốn test mới: `Dispatch_TargetsExceedConcurrency_NeverExceedsLimit` (5 targe
 
 Mutation: **R** (bỏ gate) đỏ `đỉnh writer đồng thời là 5 nhưng trần mỗi đợt là 2 — trần bị vượt`; **P2** (bỏ `Close()` khi lỗi ghi) đỏ 4/5 — test Stop **vẫn xanh** và đây là điều đúng, vì Stop đóng phiên theo vòng đời chứ không nhờ nhánh đó; **Q2** (bỏ `_lifetime`) làm test Stop treo, đỏ `đợt gửi không kết thúc sau khi Stop — task còn chờ`. Mutation R lần đầu đỏ vì lý do sai (`active == 2` hết giờ khi gate bị bỏ) nên đã đổi sang `active >= 2` + khẳng định đỉnh có thông điệp rõ.
 
-Kết quả: build 0 warning/0 error, **79/79 pass** (lặp 3 lần). Trạng thái: **CHỜ REVIEW vòng 2**, chưa chuyển P2b. Giới hạn giữ nguyên: trần là per-call (không phải giới hạn toàn server khi nhiều request đồng thời); seam chỉ chứng minh cooperative cancellation, không chứng minh huỷ write đang kẹt trong driver; `sentCount` vẫn là "đã ghi lên socket"; chưa Windows/30 máy/website/benchmark.
+Kết quả: build 0 warning/0 error, **79/79 pass** (lặp 3 lần). Trạng thái: **CHỜ REVIEW vòng 2**, chưa chuyển P2b. Giới hạn giữ nguyên: trần là per-call (không phải giới hạn toàn server khi nhiều request đồng thời); seam chỉ chứng minh cooperative cancellation, không chứng minh huỷ write đang kẹt trong driver; `sentCount` vẫn là "đã ghi lên socket"; chưa Windows/30 máy/benchmark.
 
 ## WB-06 / P2b1 — ACK phải thuộc lệnh đã phát
 
@@ -139,7 +139,7 @@ Test: ACK hợp lệ qua đường gửi thật, ACK đúng ClientId nhưng khô
 
 ## WB-06 / P2b1 đã triển khai — CHỜ REVIEW (08/12/2026)
 
-Thêm `PendingCommandLedger` (`src/Nega.Server/TcpServer/PendingCommandLedger.cs`) làm **cổng thứ hai** cho ACK, sau cổng danh tính phiên của WB-03R: một ACK chỉ được đi tới registry/telemetry khi khớp `CommandId` của lệnh đã phát, đúng loại, đúng `ClientId` và đúng **instance phiên TCP** đã nhận lệnh. `CommandId`/`AlertId` đã có sẵn trên wire nên **không đổi wire protocol**; các phương thức lệnh công khai giữ nguyên chữ ký, `sentCount` vẫn là số lần ghi thành công lên socket.
+Thêm `PendingCommandLedger` (`src/QuanLyPhongMay.Server/TcpServer/PendingCommandLedger.cs`) làm **cổng thứ hai** cho ACK, sau cổng danh tính phiên của WB-03R: một ACK chỉ được đi tới registry/telemetry khi khớp `CommandId` của lệnh đã phát, đúng loại, đúng `ClientId` và đúng **instance phiên TCP** đã nhận lệnh. `CommandId`/`AlertId` đã có sẵn trên wire nên **không đổi wire protocol**; các phương thức lệnh công khai giữ nguyên chữ ký, `sentCount` vẫn là số lần ghi thành công lên socket.
 
 Cấu trúc: trần cứng `DefaultCapacity = 1024`, hạn `DefaultTtl = 30 s`, `PurgeExpired` chạy trong mọi thao tác nên sổ không tăng vô hạn khi Agent không ACK. Đăng ký **trước** khi ghi và chỉ sau khi target đã lấy slot cổng dispatch, nên hàng đợi không sinh entry. Thu hồi khi ghi thất bại/huỷ (`registered && !sent`) và khi phiên đóng (`RemoveForSession` trong `finally` của `RunSessionAsync`, trước `_onClosed`).
 
@@ -153,7 +153,7 @@ Cấu trúc: trần cứng `DefaultCapacity = 1024`, hạn `DefaultTtl = 30 s`, 
 
 Test: **93/93 pass** (từ 79), build 0 warning/0 error, lặp 4 lần; 12 case ledger mới trong `PendingAckLedgerTests.cs`, hạ tầng TCP tách sang `TcpTestHarness.cs`. Mutation: **S** (bỏ cổng) đỏ 9/12, **U** (Remove vô điều kiện) đỏ 6/12, **V** (bỏ đăng ký) đỏ 8/12.
 
-Trạng thái: **CHỜ REVIEW**, chưa chuyển P2b2. Giới hạn: chưa có ACK timeout/retry/idempotency phía Agent nên vẫn không phát hiện Agent chết sau khi ghi hoặc thực thi lại; trần 1 024 là toàn cục nên phòng rất lớn có thể bị **từ chối gửi** (có log) thay vì gửi mà không theo dõi; seam `WriteOverride` chỉ chứng minh ACK chen trong lúc `await` của tầng ghi; chưa Windows/30 máy/website/benchmark.
+Trạng thái: **CHỜ REVIEW**, chưa chuyển P2b2. Giới hạn: chưa có ACK timeout/retry/idempotency phía Agent nên vẫn không phát hiện Agent chết sau khi ghi hoặc thực thi lại; trần 1 024 là toàn cục nên phòng rất lớn có thể bị **từ chối gửi** (có log) thay vì gửi mà không theo dõi; seam `WriteOverride` chỉ chứng minh ACK chen trong lúc `await` của tầng ghi; chưa Windows/30 máy/benchmark.
 
 ## Codex review WB-06 — chuyển executor OpenCode / OC-01
 
@@ -406,7 +406,7 @@ Base `1dcc55b`; OC-07/P2d1 đã nghiệm thu loopback. Code/test `8caf06a`; docs
 - **T2.** `PendingAckOutcome.WrongAttempt`; cổng `TryAccept` theo thứ tự **tồn tại → phiên → attempt → loại → lặp**, so **khác** (không chỉ nhỏ hơn) và đứng **trước** bước ghi nhận loại ACK. Spec lấy `Attempt` từ chính payload nên entry và frame không lệch. `PendingCommandResult.Attempt`; `/api/overview` trả `attempt`; log từ chối kèm attempt.
 - **Giữ nguyên.** Không đổi hành vi lệnh thường (mọi entry production hiện có attempt 0); không endpoint retry, descriptor, retry tự động, Agent replay, UI, OS thật; không đổi wire/framing/packet type.
 - **Bất nhất thiết kế đã sửa trong docs:** (1) mục "Bắt buộc môn học" gán retry/`Attempt` thành yêu cầu giảng viên là **sai** — đã chuyển thành tiêu chí nội bộ P2d2 và ghi rõ là **cải tiến nâng cao** (F04 chỉ yêu cầu alert + đếm `ALERT_READ`); (2) attempt key mô tả như khóa 3 thành phần sẽ trái T13; (3) "attempt thấp" chỉ nói một chiều; (4) ranh giới T1/T6 của echo attempt.
-- **Finding chưa sửa:** `TryRegister` chỉ trả `bool` nên T4/T5 chưa phân biệt được "coalesce vì đang pending" với "sổ đầy"; **T5 phải sau T6** (nếu Server gửi attempt 1 khi Agent chưa hiểu attempt thì ACK bị `WrongAttempt` ⇒ `Expired`, không false success nhưng retry vô ích); `CurrentLocked` mới ở trên wire, registry **chưa** áp (T7) nên ca fail-safe chưa hội tụ; chưa có nơi tiêu thụ `commandResults` trong `website/`.
+- **Finding chưa sửa:** `TryRegister` chỉ trả `bool` nên T4/T5 chưa phân biệt được "coalesce vì đang pending" với "sổ đầy"; **T5 phải sau T6** (nếu Server gửi attempt 1 khi Agent chưa hiểu attempt thì ACK bị `WrongAttempt` ⇒ `Expired`, không false success nhưng retry vô ích); `CurrentLocked` mới ở trên wire, registry **chưa** áp (T7) nên ca fail-safe chưa hội tụ; Dashboard hiện tại chưa tiêu thụ `commandResults`.
 - **Bằng chứng.** 11 test mới (5 hợp đồng serialize + 3 ledger + 3 executor) **11/11**; full suite **182/182 pass, 35 s** (171 baseline + 11); build **0 warning/0 error**; `git diff --check` sạch. Mutation: bỏ cổng attempt đỏ 2 test; đặt cổng attempt **sau** `Seen.Add` đỏ đúng test "ACK sai attempt không chiếm loại ACK"; bỏ `Attempt` khỏi result đỏ đúng assertion. Phục hồi + build `--no-incremental` rồi chạy lại full suite.
 - **Giới hạn.** Loopback macOS; chưa LAN/Windows/30 máy/TLS/UI/OS thật/benchmark; projection `/api/overview` kiểm ở tầng DTO + camelCase, **không** qua HTTP host thật; `graphify` vẫn không dùng được (binary chưa cài, repo không có `graphify-out/`, skill thuộc dự án khác) → rà call site thủ công.
 
@@ -568,7 +568,7 @@ nhưng lifecycle/Stop **chưa đủ evidence để chuyển T5**. Chi tiết:
 
 Review SUB-07 được kiểm lại trên HEAD `035bdc3` rồi chốt code/tests tại commit `17a438e` (`fix(retry): bind write-failure cleanup to attempt`). Finding thực tế: callback `onWriteFailure` và các đường `finally` trước đây chỉ xoá theo `(session, commandId)`. Nếu write attempt cũ bị expiry dọn trong lúc còn in-flight rồi retry attempt mới đăng ký cùng ID, cleanup cũ có thể finalize nhầm generation mới. Sửa nhỏ: `PendingCommandLedger.Remove` nhận `expectedAttempt`; callback parse đúng command packet + attempt; `SendOneAsync`, retry failure và coordinator rollback truyền attempt của chính registration. Packet JPEG/PING/packet JSON không nhận dạng được không đi qua callback finalize.
 
-Regression deterministic `RetryDescriptorTests.ExpiredWriteFailure_DoesNotFinalizeNewRetryAttempt` chứng minh interleaving expiry → retry attempt 1 → write attempt 0 fail; targeted `RetryDescriptorTests` **25/25 pass**. Full command độc lập `dotnet test tests/Nega.Tests/Nega.Tests.csproj --no-restore --nologo -m:1 -p:UseSharedCompilation=false`: **222/222 pass, 35 s**; `git diff --check` sạch. HTTP test có auth matrix unauth/Viewer/CoAdmin/Host PIN, input và outcome; ModuleInitializer đặt `NEGA_REQUIRE_PIN_ON_LOCALHOST=true` cho process test trước khi config lazy nạp, không sửa `.env`.
+Regression deterministic `RetryDescriptorTests.ExpiredWriteFailure_DoesNotFinalizeNewRetryAttempt` chứng minh interleaving expiry → retry attempt 1 → write attempt 0 fail; targeted `RetryDescriptorTests` **25/25 pass**. Full command độc lập `dotnet test tests/QuanLyPhongMay.Tests/QuanLyPhongMay.Tests.csproj --no-restore --nologo -m:1 -p:UseSharedCompilation=false`: **222/222 pass, 35 s**; `git diff --check` sạch. HTTP test có auth matrix unauth/Viewer/CoAdmin/Host PIN, input và outcome; ModuleInitializer đặt `PHONGMAY_REQUIRE_PIN_ON_LOCALHOST=true` cho process test trước khi config lazy nạp, không sửa `.env`.
 
 Kết luận chỉ `VERIFIED_LOCAL`: endpoint/caller, callback generation cleanup và HTTP/TCP loopback evidence đã được kiểm chứng trên HEAD hiện tại. Không chứng minh mọi interleaving, socket transaction/exactly-once, TLS/trust, Windows/OS thật, LAN hay benchmark. T6/T7 giữ acceptance độc lập `9f9b628`/`d488aab`; F2 giữ primitive/Stop-Clear scope `d8ab568`, report **2/2**. Bước kế tiếp cụ thể là P3 threat model + trust/cert/fail-closed tests; sau đó người dùng cung cấp manifest Windows/LAN trước P4/P5. Không đánh dấu toàn roadmap complete.
 

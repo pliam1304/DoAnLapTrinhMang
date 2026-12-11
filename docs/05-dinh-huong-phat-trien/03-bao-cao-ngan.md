@@ -5,7 +5,7 @@ title: Báo cáo ngắn sau khảo sát bàn giao
 
 # Báo cáo ngắn — 06/12/2026
 
-**Đánh giá:** Nega có khung mạng phù hợp đồ án và đáng tiếp tục phát triển, nhưng chưa đủ minh chứng để nghiệm thu quản lý 30 máy thật.
+**Đánh giá:** QuanLyPhongMay có khung mạng phù hợp đồ án và đáng tiếp tục phát triển, nhưng chưa đủ minh chứng để nghiệm thu quản lý 30 máy thật.
 
 **Điểm tốt:** UDP discovery, TCP framing đọc đủ byte, JPEG, đồng bộ ghi và hàng đợi giữ frame mới nhất đã có trong code. WorkBuddy báo cáo 34/34 unit test pass; kết quả đó chưa chứng minh hoạt động LAN end-to-end.
 

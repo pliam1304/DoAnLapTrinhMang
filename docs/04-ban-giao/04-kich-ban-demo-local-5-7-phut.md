@@ -11,8 +11,8 @@ Mục tiêu: chứng minh đường mạng và trạng thái trong môi trườn
 
 - Máy có .NET SDK phù hợp; terminal tại repo; không dùng credential thật.
 - Kiểm tra cổng local `5050`, `8888`, `9999` không bị chiếm.
-- Dùng `NEGA_CLUSTER_KEY` demo riêng, `NEGA_ALLOW_REAL_SHUTDOWN=false` và `NEGA_ALLOW_OS_CAPTURE=false`.
-- Server đã có `LabSimulatorService`; không chạy thêm `Nega.Agent --simulate` cùng ID nếu không chủ ý thay thế phiên.
+- Dùng `PHONGMAY_CLUSTER_KEY` demo riêng, `PHONGMAY_ALLOW_REAL_SHUTDOWN=false` và `PHONGMAY_ALLOW_OS_CAPTURE=false`.
+- Server đã có `LabSimulatorService`; không chạy thêm `QuanLyPhongMay.Agent --simulate` cùng ID nếu không chủ ý thay thế phiên.
 
 ### Lệnh tái lập local safe
 
@@ -20,24 +20,24 @@ Từ thư mục repository, mở hai terminal. Terminal A:
 
 ```bash
 cd /Users/caotiendattx/Developer/DoAnLapTrinhMang
-export NEGA_CLUSTER_KEY=nega-demo-local-only
-export NEGA_ALLOW_REAL_SHUTDOWN=false
-export NEGA_ALLOW_OS_CAPTURE=false
-export NEGA_DEFAULT_SIMULATED_COUNT=3
-export NEGA_MASK_HOST_IDENTITY=true
-dotnet build src/Nega.Server/Nega.Server.csproj --no-restore --nologo
-dotnet run --project src/Nega.Server/Nega.Server.csproj --no-restore --no-launch-profile
+export PHONGMAY_CLUSTER_KEY=phongmay-demo-local-only
+export PHONGMAY_ALLOW_REAL_SHUTDOWN=false
+export PHONGMAY_ALLOW_OS_CAPTURE=false
+export PHONGMAY_DEFAULT_SIMULATED_COUNT=3
+export PHONGMAY_MASK_HOST_IDENTITY=true
+dotnet build src/QuanLyPhongMay.Server/QuanLyPhongMay.Server.csproj --no-restore --nologo
+dotnet run --project src/QuanLyPhongMay.Server/QuanLyPhongMay.Server.csproj --no-restore --no-launch-profile
 ```
 
 Mở `http://127.0.0.1:5050`. Server tự tạo Host Agent và 3 Agent mô phỏng in-process. Đây là socket local thật cho TCP/HTTP; endpoint loopback được preseed nên không phải bằng chứng UDP self-discovery.
 
-Terminal B chỉ dùng khi muốn kiểm tra API read-only hoặc xem log; không cần chạy Agent thứ hai. Nếu cần chạy Agent ngoài tiến trình, đặt `NEGA_DEFAULT_SIMULATED_COUNT=0` trước khi khởi động Server rồi chạy:
+Terminal B chỉ dùng khi muốn kiểm tra API read-only hoặc xem log; không cần chạy Agent thứ hai. Nếu cần chạy Agent ngoài tiến trình, đặt `PHONGMAY_DEFAULT_SIMULATED_COUNT=0` trước khi khởi động Server rồi chạy:
 
 ```bash
-export NEGA_CLUSTER_KEY=nega-demo-local-only
-export NEGA_ALLOW_REAL_SHUTDOWN=false
-export NEGA_ALLOW_OS_CAPTURE=false
-dotnet run --project src/Nega.Agent/Nega.Agent.csproj --no-restore -- --simulate 3 --server 127.0.0.1
+export PHONGMAY_CLUSTER_KEY=phongmay-demo-local-only
+export PHONGMAY_ALLOW_REAL_SHUTDOWN=false
+export PHONGMAY_ALLOW_OS_CAPTURE=false
+dotnet run --project src/QuanLyPhongMay.Agent/QuanLyPhongMay.Agent.csproj --no-restore -- --simulate 3 --server 127.0.0.1
 ```
 
 Lệnh `--server 127.0.0.1` là manual/direct fallback, không dùng để claim UDP discovery.
@@ -60,7 +60,7 @@ Lệnh `--server 127.0.0.1` là manual/direct fallback, không dùng để claim
 Đây là acceptance khác với demo local trên:
 
 1. Chuẩn bị hai host cùng subnet: một Server và một workstation Agent; không dùng simulator in-process.
-2. Đặt cùng `NEGA_CLUSTER_KEY` trên hai host; không dùng key rỗng. Mở firewall inbound UDP `9999` và TCP `8888` trên host phù hợp.
+2. Đặt cùng `PHONGMAY_CLUSTER_KEY` trên hai host; không dùng key rỗng. Mở firewall inbound UDP `9999` và TCP `8888` trên host phù hợp.
 3. Chạy Agent không có `--server` hoặc địa chỉ manual; không kết luận từ lần nối loopback ban đầu.
 4. Ghi lại Server phát `DISCOVER`, Agent nhận và phản hồi `ANNOUNCE`, Server cập nhật registry, sau đó Agent mở TCP tới IP Server. Lưu ClientId, IP quan sát được và thời gian từng bước.
 5. Nếu broadcast bị chặn, dừng acceptance và ghi `BLOCKED_ENV`; không chuyển sang manual fallback rồi gọi đó là discovery proof.
@@ -70,11 +70,11 @@ Lệnh `--server 127.0.0.1` là manual/direct fallback, không dùng để claim
 - Có workstation Windows riêng, không phải máy đang trình bày; có quyền admin/accessibility và quyền capture phù hợp.
 - Có kế hoạch khôi phục, cancel và abort; chỉ thử shutdown trên máy có thể mất nguồn, không thử trên máy phát triển.
 - Chụp minh chứng riêng cho capture thật, input hook, alert UI và shutdown/cancel; ACK/overlay không đủ.
-- Chỉ bật `NEGA_ALLOW_REAL_SHUTDOWN` sau khi đã được xác nhận rõ; mặc định giữ `false`.
+- Chỉ bật `PHONGMAY_ALLOW_REAL_SHUTDOWN` sau khi đã được xác nhận rõ; mặc định giữ `false`.
 - Ghi OS version, quyền, firewall, Agent/Server commit và kết quả từng chức năng; không dùng `222/222` hoặc simulator thay evidence OS.
 
 ## Nếu demo lỗi
 
 1. Dừng tại bước hiện tại, chụp log/telemetry và ghi rõ lỗi; không tự đổi cert/key hoặc retry vô hạn.
-2. Không bật `NEGA_ALLOW_REAL_SHUTDOWN`, không thử `BlockInput`/hook trên máy trình bày.
+2. Không bật `PHONGMAY_ALLOW_REAL_SHUTDOWN`, không thử `BlockInput`/hook trên máy trình bày.
 3. Nếu UDP broadcast không chạy trong local demo, dùng direct loopback fallback và nói rõ đó là fallback; không gọi đó là discovery LAN. Nếu đang làm acceptance F01 thì ghi `BLOCKED_ENV` và dừng.

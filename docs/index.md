@@ -1,28 +1,28 @@
 ---
 id: index
-title: Báo Cáo Dự Án Giám Sát Phòng Máy Nega
+title: Báo Cáo Dự Án Quản lí Phòng Máy
 slug: /
 sidebar_position: 1
 ---
 
-# Báo Cáo Dự Án: Phần Mềm Giám Sát Phòng Máy & Remote Control Mini (Nega)
+# Báo Cáo Dự Án: Quản lí Phòng Máy
 
-Tài liệu kỹ thuật, đặc tả giao thức mạng, kiến trúc phần mềm và hồ sơ kiểm chứng quá trình xây dựng hệ thống **Nega** — ứng dụng giám sát phòng máy tính qua mạng LAN/Wi-Fi, truyền luồng màn hình JPEG thời gian thực và điều khiển tập trung nhiều máy trạm trên nền tảng **.NET 8 & Socket thuần**.
+Tài liệu kỹ thuật, đặc tả giao thức mạng, kiến trúc phần mềm và hồ sơ kiểm chứng quá trình xây dựng ứng dụng **Quản lí phòng máy** — giám sát phòng máy tính qua mạng LAN/Wi-Fi, truyền luồng màn hình JPEG thời gian thực và điều khiển tập trung nhiều máy trạm trên nền tảng **.NET 8 & Socket thuần**.
 
 ---
 
 ## 1. Thông Tin Đồ Án Môn Học
 
 * **Học phần:** Lập Trình Mạng (Network Programming)
-* **Tên đề tài:** Xây dựng Phần mềm Giám sát phòng máy & Remote Control mini (Nega)
+* **Tên đề tài:** Xây dựng phần mềm Quản lí phòng máy
 * **Môi trường & Công nghệ cốt lõi:** C# 12, .NET 8.0, `System.Net.Sockets` (`UdpClient`, `TcpListener`, `TcpClient`, `NetworkStream`), ASP.NET Core Minimal API, Bộ mã hóa JPEG Baseline thuần C# (`SimpleJpegEncoder`), Bộ sinh QR Code SVG offline (`QrSvgGenerator`), HTML/CSS/JS thuần (Dark/Light Mode).
-* **Mô hình kiến trúc:** Kiến trúc 3 phân hệ tách biệt (`Nega.Common`, `Nega.Server`, `Nega.Agent`) kết hợp Song song UDP Broadcast Discovery (:9999) + TCP Full-Duplex Binary Streaming (:8888) + Web Dashboard HTTP (:5050).
+* **Mô hình kiến trúc:** Kiến trúc 3 phân hệ tách biệt (`QuanLyPhongMay.Common`, `QuanLyPhongMay.Server`, `QuanLyPhongMay.Agent`) kết hợp Song song UDP Broadcast Discovery (:9999) + TCP Full-Duplex Binary Streaming (:8888) + Web Dashboard HTTP (:5050).
 * **Nhóm thực hiện (3 thành viên):**
   1. **Huỳnh Phúc Lâm**
   2. **Cao Khôi Nguyên**
   3. **Ngô Quyền Linh**
 * **Mã nguồn dự án (GitHub):** [DoAnLapTrinhMang](https://github.com/pliam1304/DoAnLapTrinhMang)
-* **Website tài liệu:** Cấu hình triển khai tự động qua GitHub Pages & Docusaurus (`website/`).
+* **Tài liệu dự án:** Các tệp Markdown được lưu trực tiếp trong `docs/`.
 
 :::note[Ghi chú phân công nhiệm vụ]
 Nhiệm vụ lập trình cụ thể của từng cá nhân tạm thời chưa phân chia cố định trong giai đoạn hiện tại và sẽ được cập nhật khi nhóm chốt bảng phân công chi tiết cuối kỳ. Mọi ghi nhận đóng góp mã nguồn trong tài liệu này được trích xuất nguyên trạng từ lịch sử Git của kho lưu trữ.
@@ -38,7 +38,7 @@ Báo cáo kỹ thuật này được tổ chức thành ba phần trọng tâm t
 Trình bày toàn diện bài toán giám sát phòng máy LAN/Wi-Fi có IP cấp động DHCP, đặc tả kiến trúc 3 phân hệ, cấu trúc gói tin nhị phân `0xAA 0x55` (`PacketFramer`), các mô hình trạng thái bộ nhớ (`WorkstationRegistry`, `AccountManager`, `TelemetryService`), ma trận phân quyền 3 vai trò (`Host` / `CoAdmin` / `Viewer`), hệ thống giao diện Dark/Light UI và chi tiết 8 phân hệ chức năng từ `F01` đến `F08` (bao gồm phần định hướng mở rộng mô hình 2 vai trò thi cử trong đề cương).
 
 ### Phần II: Kết Quả Đạt Được (Deliverables & Results)
-Tổng hợp ma trận đối chiếu mức độ hoàn thiện giữa các tính năng lõi đã chạy thực tế trong mã nguồn hiện tại và các hạng mục định hướng giai đoạn tiếp theo; báo cáo kiểm thử tự động xUnit trong `tests/Nega.Tests` (baseline lịch sử `34/34`, review hiện tại `222/222` trong phạm vi loopback); phân tích tối ưu hóa truyền thông mạng (`LatestFrameSlot` chống Buffer Bloat, chuyển đổi `Grid` / `Zoom HD`, tắt thuật toán Nagle `NoDelay = true`) và hướng dẫn cài đặt chi tiết.
+Tổng hợp ma trận đối chiếu mức độ hoàn thiện giữa các tính năng lõi đã chạy thực tế trong mã nguồn hiện tại và các hạng mục định hướng giai đoạn tiếp theo; báo cáo kiểm thử tự động xUnit trong `tests/QuanLyPhongMay.Tests` (baseline lịch sử `34/34`, review hiện tại `222/222` trong phạm vi loopback); phân tích tối ưu hóa truyền thông mạng (`LatestFrameSlot` chống Buffer Bloat, chuyển đổi `Grid` / `Zoom HD`, tắt thuật toán Nagle `NoDelay = true`) và hướng dẫn cài đặt chi tiết.
 
 ### Phần III: Minh Chứng & Nhật Ký Kỹ Thuật (Engineering Audit Trail)
 Ghi nhận nguyên trạng lịch sử Git Commits từ kho lưu trữ `pliam1304/DoAnLapTrinhMang`, các quyết định thiết kế kiến trúc quan trọng (Architecture Decision Records - ADR) và các sự cố mạng/hệ điều hành thực tế đã phân tích, xử lý trong quá trình phát triển (macOS `SO_REUSEPORT`, `No route to host` khi Broadcast, khung hình khởi tạo ban đầu, khóa an toàn `.env` & MSBuild sandbox).
@@ -56,7 +56,7 @@ Tài liệu dành cho người **tiếp nhận mã nguồn để tiếp tục ph
 | **[Kiến trúc Hệ thống](01-dac-ta-ung-dung/02-kien-truc-he-thong.md)** | Solution 3 phân hệ (`Common`/`Server`/`Agent`), Topology UDP/TCP/HTTP | Thiết kế mạng & tách tầng phần mềm |
 | **[Giao thức & Mô hình Dữ liệu](01-dac-ta-ung-dung/03-giao-thuc-va-du-lieu.md)** | Framing `0xAA55`, `PacketType` `0x01..0x08`, Payload JSON, Models | Độ chặt chẽ tầng Giao vận |
 | **[Ma trận Phân quyền & Bảo mật](01-dac-ta-ung-dung/04-ma-tran-phan-quyen.md)** | RBAC `Host` / `CoAdmin` / `Viewer`, PIN LAN, Cookie, HMAC-SHA256 | An toàn thông tin & chống giả mạo |
-| **[Hệ thống Giao diện UI/UX](01-dac-ta-ung-dung/05-design-system-ui-ux.md)** | Design Tokens Dark/Light (`nega.css`), App Shell 3 cột, SVG thuần | Thẩm mỹ & trải nghiệm vận hành |
+| **[Hệ thống Giao diện UI/UX](01-dac-ta-ung-dung/05-design-system-ui-ux.md)** | Design Tokens Dark/Light (`phongmay.css`), App Shell 3 cột, SVG thuần | Thẩm mỹ & trải nghiệm vận hành |
 | **[Quy chuẩn Lập trình](01-dac-ta-ung-dung/06-quy-chuan-lap-trinh.md)** | Quy chuẩn C# 12/.NET 8, Thread-Safety, `SemaphoreSlim`, Git | Chất lượng mã nguồn nhóm |
 | **[Đặc tả Chức năng F01 - F08](01-dac-ta-ung-dung/chuc-nang/F01-tu-dong-nhan-dien-udp-lan.md)** | Luồng `sequenceDiagram` chi tiết từng chức năng UDP, JPEG, Lock, Alert, Shutdown, QR, Simulator & Roadmap | Chiều sâu kỹ thuật lập trình mạng |
 | **[Tổng kết Chức năng](02-ket-qua-dat-duoc/01-tong-ket-chuc-nang.md)** | Đối chiếu hạng mục đã hoàn thiện `[Hoàn thành]` và định hướng `[Đề xuất]` | Tính minh bạch nghiệm thu |

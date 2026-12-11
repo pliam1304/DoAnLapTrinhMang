@@ -3,7 +3,7 @@ id: danh-gia-va-ke-hoach-phat-trien
 title: Đánh giá và kế hoạch phát triển tầng mạng
 ---
 
-# Đánh giá bàn giao và kế hoạch phát triển Nega
+# Đánh giá bàn giao và kế hoạch phát triển QuanLyPhongMay
 
 Ngày: 06/12/2026. Mốc code: `1a81fddfae905e029987b011052a56babbed1313`.
 
@@ -11,7 +11,7 @@ Tài liệu này là **đánh giá và đề xuất**, chưa phải kết quả 
 
 ## 1. Kết luận và phạm vi
 
-Nega có nền tảng phù hợp môn Lập trình mạng: UDP tìm máy, Agent chủ động kết nối TCP, đóng khung nhị phân, JPEG, khóa ghi và hàng đợi giữ frame mới nhất. Nên tiếp tục trên cấu trúc này. Chưa đủ cơ sở gọi đây là sản phẩm hoàn thiện cho phòng 30 máy: một số hành vi OS là mô phỏng, trạng thái điều khiển chưa đáng tin khi mất mạng và thiếu kiểm thử tích hợp/tải.
+QuanLyPhongMay có nền tảng phù hợp môn Lập trình mạng: UDP tìm máy, Agent chủ động kết nối TCP, đóng khung nhị phân, JPEG, khóa ghi và hàng đợi giữ frame mới nhất. Nên tiếp tục trên cấu trúc này. Chưa đủ cơ sở gọi đây là sản phẩm hoàn thiện cho phòng 30 máy: một số hành vi OS là mô phỏng, trạng thái điều khiển chưa đáng tin khi mất mạng và thiếu kiểm thử tích hợp/tải.
 
 Chọn bài toán một phòng máy, một server quản lý, khoảng 30 Agent, ưu tiên LAN dây trong cùng broadcast domain. Windows là **nền tảng nghiệm thu đề xuất**, cần xác nhận với cấu hình phòng thực tế trước khi triển khai; không suy ra từ máy phát triển macOS. Không mặc định có quyền sửa cấu hình VLAN/AP của trường.
 
@@ -28,17 +28,17 @@ Chọn bài toán một phòng máy, một server quản lý, khoảng 30 Agent,
 
 | Hạng mục | Bằng chứng | Kết luận |
 |---|---|---|
-| Framing | `src/Nega.Common/Protocol/PacketFramer.cs:47`: magic, độ dài, đọc đủ byte | Giữ lại; bổ sung timeout, giới hạn theo loại và trạng thái phiên |
-| Stream | `src/Nega.Agent/TcpClient/TcpClientAgent.cs:163`, `LatestFrameSlot.cs` | Có producer/sender và bỏ frame cũ; chưa chứng minh độ trễ tại 30 máy |
-| Capture thật | `src/Nega.Agent/Capture/ScreenCaptureService.cs:42,68` | Nhánh thật chỉ macOS khi cấu hình cho phép; còn có fallback ảnh dựng. Windows chưa có capture thật ở đường đi này |
-| Khóa và thông báo | `src/Nega.Agent/Control/RemoteControlExecutor.cs:58,91` | Khóa đổi cờ; thông báo đợi rồi gửi ACK đọc. Chưa có tác động input/UI thật |
+| Framing | `src/QuanLyPhongMay.Common/Protocol/PacketFramer.cs:47`: magic, độ dài, đọc đủ byte | Giữ lại; bổ sung timeout, giới hạn theo loại và trạng thái phiên |
+| Stream | `src/QuanLyPhongMay.Agent/TcpClient/TcpClientAgent.cs:163`, `LatestFrameSlot.cs` | Có producer/sender và bỏ frame cũ; chưa chứng minh độ trễ tại 30 máy |
+| Capture thật | `src/QuanLyPhongMay.Agent/Capture/ScreenCaptureService.cs:42,68` | Nhánh thật chỉ macOS khi cấu hình cho phép; còn có fallback ảnh dựng. Windows chưa có capture thật ở đường đi này |
+| Khóa và thông báo | `src/QuanLyPhongMay.Agent/Control/RemoteControlExecutor.cs:58,91` | Khóa đổi cờ; thông báo đợi rồi gửi ACK đọc. Chưa có tác động input/UI thật |
 | Tắt máy | cùng tệp `:143,225` | Có nhánh gọi Windows shutdown; không thu kết quả OS. Hết countdown không chứng minh đã tắt nguồn |
-| Xác thực | `src/Nega.Common/Security/PacketAuthHelper.cs:31` | Khóa rỗng bỏ kiểm tra; HMAC handshake không bảo vệ toàn bộ dữ liệu TCP |
-| ACK | `src/Nega.Server/TcpServer/ClientSession.cs:136` | Chưa buộc handshake trước ACK, chưa ràng buộc ClientId và lệnh chờ |
-| Phát lệnh | `src/Nega.Server/TcpServer/TcpControlServer.cs:215` | Tuần tự; write thiếu deadline riêng, có nguy cơ giữ các máy sau khi buffer đầy |
+| Xác thực | `src/QuanLyPhongMay.Common/Security/PacketAuthHelper.cs:31` | Khóa rỗng bỏ kiểm tra; HMAC handshake không bảo vệ toàn bộ dữ liệu TCP |
+| ACK | `src/QuanLyPhongMay.Server/TcpServer/ClientSession.cs:136` | Chưa buộc handshake trước ACK, chưa ràng buộc ClientId và lệnh chờ |
+| Phát lệnh | `src/QuanLyPhongMay.Server/TcpServer/TcpControlServer.cs:215` | Tuần tự; write thiếu deadline riêng, có nguy cơ giữ các máy sau khi buffer đầy |
 | Phiên | cùng tệp `:75,80`; `ClientSession.cs:44` | Ghi đè phiên và xóa theo ClientId; phiên cũ có thể xóa phiên mới khi kết thúc |
-| Fail-safe | `src/Nega.Agent/TcpClient/TcpClientAgent.cs:138` | Kiểm trong finally, không phải watchdog độc lập; chưa bảo đảm hạn 30 giây |
-| Trạng thái | `src/Nega.Server/State/WorkstationRegistry.cs:37,93` | Online gộp discovery với điều khiển; update UDP bỏ trạng thái khóa |
+| Fail-safe | `src/QuanLyPhongMay.Agent/TcpClient/TcpClientAgent.cs:138` | Kiểm trong finally, không phải watchdog độc lập; chưa bảo đảm hạn 30 giây |
+| Trạng thái | `src/QuanLyPhongMay.Server/State/WorkstationRegistry.cs:37,93` | Online gộp discovery với điều khiển; update UDP bỏ trạng thái khóa |
 
 Mức ưu tiên: **P0** trước khi bật điều khiển OS thật (xác thực, ACK trung thực, cơ chế thoát khóa); **P1** trước nghiệm thu 30 máy (phiên, timeout, định danh, tải); **P2** tối ưu sau baseline. Các lỗi mạng là nguy cơ suy ra từ code, chưa phải sự cố đã tái hiện.
 
@@ -115,12 +115,12 @@ Tối ưu theo thứ tự: nhận đúng ảnh thật → đo kích thước p50
 
 Nguồn chính thức được tra ngày 06/12/2026. Phân biệt lỗi được nhà cung cấp ghi nhận với bài học thiết kế do nhóm suy ra; không suy đoán lịch sử người dùng.
 
-| Nguồn và bằng chứng | Áp dụng cho Nega | Phạm vi |
+| Nguồn và bằng chứng | Áp dụng cho QuanLyPhongMay | Phạm vi |
 |---|---|---|
 | [Veyon release notes](https://docs.veyon.io/en/latest/admin/release-notes.html): cảnh báo cấu hình cũ khi nâng phiên bản có thể làm access rule hoạt động sai; 4.11 bổ sung giới hạn kết nối và hardening | Ghi version giao thức/cấu hình; test tương thích và giới hạn connection; từ chối cấu hình không hợp lệ | Cải tiến độ tin cậy, không chép kiến trúc VNC |
 | [LanSchool: mất thumbnail](https://helpdesk.lanschool.com/portal/en/kb/articles/troubleshooting-missing-student-thumbnails-26-6-2020): kiểm channel, mạng/firewall và dùng công cụ kiểm TCP/UDP | Có roomId, kiểm NIC/cổng, phân biệt discovery/control/frame; hướng dẫn chẩn đoán từng lớp | Ưu tiên vận hành một phòng |
 | [LanSchool Classic FAQ](https://helpdesk.lanschool.com/portal/en/kb/articles/lanschool-classic-general-faq): LCS giảm broadcast và hỗ trợ subnet/VLAN | Nếu phát triển nhiều phòng mới cân nhắc registry trung tâm; hiện tại giữ broadcast đúng đề bài | Nâng cao, ngoài đợt lõi |
-| [NetSupport security update 06/01/2026](https://kb.netsupportsoftware.com/knowledge-base/updating-and-securing-netsupport-school/): cập nhật School 15.12.0001 gồm bản vá thành phần Gateway/Connectivity Server dùng chung | Kiểm tra biên tin cậy của mọi thành phần dùng chung; có quy trình nâng cấp Agent/Server đồng bộ và rollback | Bài học có nguồn sự cố/bản vá; không khẳng định Nega có cùng lỗ hổng |
+| [NetSupport security update 06/01/2026](https://kb.netsupportsoftware.com/knowledge-base/updating-and-securing-netsupport-school/): cập nhật School 15.12.0001 gồm bản vá thành phần Gateway/Connectivity Server dùng chung | Kiểm tra biên tin cậy của mọi thành phần dùng chung; có quy trình nâng cấp Agent/Server đồng bộ và rollback | Bài học có nguồn sự cố/bản vá; không khẳng định QuanLyPhongMay có cùng lỗ hổng |
 
 Chức năng nên học trước là trạng thái kết nối rõ ràng, chẩn đoán, thumbnail thật và thao tác theo nhóm có kết quả từng máy. Truyền file, khóa ứng dụng/web, phát màn hình giáo viên và quản lý thi cử chỉ là định hướng; chúng tăng tải và quyền OS, không giúp sửa các thiếu sót lõi hiện nay.
 

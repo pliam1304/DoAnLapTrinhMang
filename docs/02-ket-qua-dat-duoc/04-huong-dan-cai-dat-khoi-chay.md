@@ -8,15 +8,15 @@ sidebar_position: 4
 
 ## 1. Yêu Cầu Môi Trường
 
-* [.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (hỗ trợ Windows 10/11, macOS Apple Silicon/Intel và Linux).
-* Trình duyệt web hiện đại (Chrome, Edge, Safari, Firefox) để truy cập Nega Dashboard tại cổng `5050`.
-* Nếu chạy thử trong phòng LAN nhiều máy thật: các máy nằm chung dải mạng LAN/Wi-Fi (hoặc sử dụng `--server <IP>` nếu mạng Wi-Fi bật chế độ chặn gói Broadcast).
+* .NET SDK 10.0 để đọc solution `.slnx`; các project ứng dụng target `net8.0` nên cần runtime .NET 8 khi chạy bản build.
+* Trình duyệt web hiện đại (Chrome, Edge, Safari, Firefox) để truy cập QuanLyPhongMay Dashboard tại cổng `5050`.
+* Chế độ `dev` mặc định chỉ bind loopback. Muốn chạy LAN, xem [hướng dẫn cấu hình bảo mật local/LAN](../05-dinh-huong-phat-trien/10-huong-dan-cau-hinh-bao-mat-local-lan.md), provision CA và certificate cho Server cùng từng Agent trước.
 
 ---
 
 ## 2. Cấu Hình Biến Môi Trường Cục Bộ (`.env`)
 
-Hệ thống mặc định chạy an toàn ngay sau khi clone mã nguồn mà không bắt buộc tạo `.env`. Để tùy chỉnh cổng mạng, đặt mã PIN cố định hoặc bật xác thực cụm LAN `HMAC-SHA256`, sao chép tệp mẫu từ thư mục gốc `nega/`:
+Hệ thống mặc định chạy ở profile `dev`, bind `127.0.0.1`, dùng HTTP/plain TCP cho demo local. Để cấu hình, sao chép tệp mẫu từ thư mục gốc:
 
 ```bash
 cp .env.example .env
@@ -26,64 +26,68 @@ Các biến cấu hình quan trọng hỗ trợ trong [`.env.example`](../../.en
 
 | Biến Môi Trường | Giá Trị Mặc Định | Ý Nghĩa |
 |---|---|---|
-| `NEGA_UDP_PORT` | `9999` | Cổng phát và lắng nghe gói UDP Broadcast (`DISCOVER` / `ANNOUNCE`) |
-| `NEGA_TCP_PORT` | `8888` | Cổng máy chủ TCP Control & truyền luồng ảnh nhị phân JPEG |
-| `NEGA_HTTP_PORT` | `5050` | Cổng Web Dashboard & REST API của `Nega.Server` |
-| `NEGA_BIND_HOST` | `0.0.0.0` | Cho phép máy khác trong mạng LAN truy cập vào Dashboard (`127.0.0.1` nếu chỉ mở nội bộ) |
-| `NEGA_ADMIN_PIN` | *(tự sinh ngẫu nhiên)* | Mã PIN đăng nhập tài khoản `admin` (`Host`) từ máy khác trong LAN |
-| `NEGA_REQUIRE_PIN_ON_LOCALHOST` | `false` | Đặt `true` nếu muốn bắt buộc đăng nhập cả khi mở từ `localhost` |
-| `NEGA_CLUSTER_KEY` | *(trống - Dev mở)* | Khóa bí mật chung bật chữ ký `HMAC-SHA256` cho gói tin UDP & TCP Handshake |
-| `NEGA_ALLOW_REAL_SHUTDOWN` | `false` | Giữ `false` để mọi lệnh tắt máy chạy Safe Mode (`DryRun`); chỉ bật `true` khi demo thật |
-| `NEGA_ALLOW_OS_CAPTURE` | `false` | Bật `true` trên macOS thật để chụp màn hình hệ điều hành qua `/usr/sbin/screencapture` |
-| `NEGA_MASK_HOST_IDENTITY` | `true` | Ẩn tên máy tính và tên đăng nhập OS thật khỏi UI và log |
-| `NEGA_DEFAULT_SIMULATED_COUNT` | `5` | Số lượng máy trạm giả lập (`0..16`) tự khởi tạo khi bật `Nega.Server` |
+| `PHONGMAY_UDP_PORT` | `9999` | Cổng phát và lắng nghe gói UDP Broadcast (`DISCOVER` / `ANNOUNCE`) |
+| `PHONGMAY_TCP_PORT` | `8888` | Cổng máy chủ TCP Control & truyền luồng ảnh nhị phân JPEG |
+| `PHONGMAY_HTTP_PORT` | `5050` | Cổng Web Dashboard & REST API của `QuanLyPhongMay.Server` |
+| `PHONGMAY_SECURITY_PROFILE` | `dev` | `dev` chỉ loopback; `lan` yêu cầu HMAC, CA, certificate/key và expected identity hợp lệ, bật HTTPS + TCP mTLS |
+| `PHONGMAY_BIND_HOST` | `127.0.0.1` | Interface bind; profile dev từ chối địa chỉ không loopback |
+| `PHONGMAY_ADMIN_PIN` | *(tự sinh ngẫu nhiên)* | Mã PIN đăng nhập tài khoản `admin` (`Host`) từ máy khác trong LAN |
+| `PHONGMAY_REQUIRE_PIN_ON_LOCALHOST` | `false` | Đặt `true` nếu muốn bắt buộc đăng nhập cả khi mở từ `localhost` |
+| `PHONGMAY_CLUSTER_KEY` | *(trống - Dev mở)* | Khóa bí mật chung bật chữ ký `HMAC-SHA256` cho gói tin UDP & TCP Handshake |
+| `PHONGMAY_ALLOW_REAL_SHUTDOWN` | `false` | Giữ `false` để mọi lệnh tắt máy chạy Safe Mode (`DryRun`); chỉ bật `true` khi demo thật |
+| `PHONGMAY_ALLOW_OS_CAPTURE` | `false` | Bật `true` trên macOS thật để chụp màn hình hệ điều hành qua `/usr/sbin/screencapture` |
+| `PHONGMAY_MASK_HOST_IDENTITY` | `true` | Ẩn tên máy tính và tên đăng nhập OS thật khỏi UI và log |
+| `PHONGMAY_DEFAULT_SIMULATED_COUNT` | `5` | Số máy giả lập tự khởi chạy trong dev; simulator LAN bị tắt vì mỗi Agent cần identity riêng |
 
 ---
 
-## 3. Biên Dịch & Khởi Chạy `Nega.Server`
+## 3. Biên Dịch & Khởi Chạy `QuanLyPhongMay.Server`
 
-Từ thư mục gốc `nega/`:
+Từ thư mục gốc repository:
 
 ```bash
-dotnet build Nega.slnx
-dotnet run --project src/Nega.Server
+dotnet build QuanLyPhongMay.slnx
+dotnet run --project src/QuanLyPhongMay.Server
 ```
 
-Sau khi khởi động, màn hình Console sẽ hiển thị thông tin tổng quan cùng mã PIN phiên (nếu không đặt sẵn trong `.env`). Mở trình duyệt tại:
+Sau khi khởi động profile dev, Console hiển thị thông tin cùng mã PIN phiên nếu tự sinh. Dashboard chỉ mở trên máy này:
 * Trên chính máy chủ: **`http://localhost:5050`**
-* Từ laptop/điện thoại khác trong cùng LAN: **`http://<IP_LAN_SERVER>:5050`** (nhập tài khoản được `Host` cấp hoặc quét mã QR mời).
+
+Không dùng HTTP dev để truy cập từ máy khác. Để mở LAN, cấu hình `PHONGMAY_SECURITY_PROFILE=lan` và toàn bộ biến certificate/identity theo tài liệu bảo mật; Dashboard dùng HTTPS.
 
 ---
 
-## 4. Khởi Chạy `Nega.Agent` Trên Máy Trạm Khác Hoặc Tham Số CLI
+## 4. Khởi Chạy `QuanLyPhongMay.Agent` Trên Máy Trạm Khác Hoặc Tham Số CLI
 
 Chạy trực tiếp trên máy trạm khác trong cùng phòng LAN để tự động tìm Server qua UDP Broadcast (`:9999`):
 
 ```bash
-dotnet run --project src/Nega.Agent
+dotnet run --project src/QuanLyPhongMay.Agent
 ```
 
-Các tham số dòng lệnh được hỗ trợ tại [`src/Nega.Agent/Program.cs`](../../src/Nega.Agent/Program.cs):
+Các tham số dòng lệnh được hỗ trợ tại [`src/QuanLyPhongMay.Agent/Program.cs`](../../src/QuanLyPhongMay.Agent/Program.cs):
 
 * **Chỉ định thủ công IP Server (dùng khi Wi-Fi trường chặn gói Broadcast):**
   ```bash
-  dotnet run --project src/Nega.Agent -- --server 192.168.1.50
+  dotnet run --project src/QuanLyPhongMay.Agent -- --server 192.168.1.50
   ```
 * **Khởi chạy hàng loạt máy trạm giả lập kết nối từ một máy khác (`1..30` máy):**
   ```bash
-  dotnet run --project src/Nega.Agent -- --simulate 8 --server 192.168.1.50
+  dotnet run --project src/QuanLyPhongMay.Agent -- --simulate 8 --server 192.168.1.50
   ```
 * **Định danh tên máy và IP tùy chọn khi demo LAN:**
   ```bash
-  dotnet run --project src/Nega.Agent -- --name LAB-PC-12 --ip 10.10.0.112 --server 192.168.1.50
+  dotnet run --project src/QuanLyPhongMay.Agent -- --name LAB-PC-12 --ip 10.10.0.112 --server 192.168.1.50
   ```
 
 ---
 
 ## 5. Chạy Bộ Kiểm Thử Tự Động (Unit Tests)
 
-Thực thi toàn bộ 34 unit test trong `tests/Nega.Tests`:
+Thực thi toàn bộ test trong `tests/QuanLyPhongMay.Tests`:
 
 ```bash
-dotnet test tests/Nega.Tests/Nega.Tests.csproj
+dotnet test tests/QuanLyPhongMay.Tests/QuanLyPhongMay.Tests.csproj
 ```
+
+CI chạy restore/build solution Release và full test trên Ubuntu với .NET SDK 10.0. LAN broadcast, Windows OS hooks và benchmark 30 máy thật không được bao phủ bởi CI.

@@ -12,7 +12,7 @@ Chức năng `F03` cho phép Giảng viên hoặc Đồng Quản trị (`Host` /
 
 ### Các yêu cầu cốt lõi
 * **Điều phối đơn lẻ hoặc hàng loạt qua TCP Control:** Server gửi gói `0x03 CMD_LOCK_INPUT` (`LockInputPayload`) qua `TcpControlServer.SendLockInputCommandAsync`.
-* **Phản hồi trạng thái tức thì kèm lớp phủ trực quan:** `RemoteControlExecutor.ExecuteLockCommandAsync` cập nhật trạng thái `_isLocked` và gửi ngay gói `0x07 ACK` (`LOCK` hoặc `UNLOCK`) về Server; đồng thời `ScreenCaptureService` vẽ lớp phủ **NEGA SECURITY LOCK** màu đỏ cảnh báo trên luồng màn hình máy trạm để Dashboard nhận diện trực quan.
+* **Phản hồi trạng thái tức thì kèm lớp phủ trực quan:** `RemoteControlExecutor.ExecuteLockCommandAsync` cập nhật trạng thái `_isLocked` và gửi ngay gói `0x07 ACK` (`LOCK` hoặc `UNLOCK`) về Server; đồng thời `ScreenCaptureService` vẽ lớp phủ **PHONGMAY SECURITY LOCK** màu đỏ cảnh báo trên luồng màn hình máy trạm để Dashboard nhận diện trực quan.
 * **Cơ chế An toàn Tự mở khóa (Fail-safe Auto-Unlock 30s):** Nếu máy trạm bị mất kết nối mạng tới Server (rớt Wi-Fi, Server tắt đột ngột) liên tục từ `30 giây` trở lên (`ProtocolConstants.FailSafeAutoUnlockSeconds = 30`) trong khi đang ở trạng thái khóa, vòng đời kết nối ở `TcpClientAgent` tự động kích hoạt `TriggerFailSafeUnlockIfDisconnected()` để không bao giờ giam khóa máy trạm vĩnh viễn.
 * **Ghi nhận dấu vết thao tác:** Nhật ký Server lưu đầy đủ định danh tài khoản đã phát lệnh (`[@username] Đã gửi lệnh Khóa chuột/bàn phím...`).
 
@@ -32,7 +32,7 @@ sequenceDiagram
     API->>API: Kiểm tra CanControl(session) -> 403 nếu Viewer
     API->>TCP_S: SendLockInputCommandAsync(target, locked=true, actor)
     TCP_S->>Exec: 0x03 CmdLockInput (CommandId, Locked=true, FailSafe=30s)
-    Exec->>Exec: _isLocked = true (hiển thị lớp phủ NEGA SECURITY LOCK)
+    Exec->>Exec: _isLocked = true (hiển thị lớp phủ PHONGMAY SECURITY LOCK)
     Exec-->>TCP_S: 0x07 Ack (CommandType="LOCK", Detail)
     TCP_S->>Reg: UpdateAckState(ack) -> StatusBadge = "Locked"
 
@@ -44,7 +44,7 @@ sequenceDiagram
 
 ## 3. Các Tệp Mã Nguồn & Kiểm Thử Triển Khai
 
-* **Endpoint khóa & kiểm tra quyền:** [`src/Nega.Server/Bridge/ServerApiEndpoints.cs`](../../../src/Nega.Server/Bridge/ServerApiEndpoints.cs)
-* **Phát lệnh TCP đa máy:** [`src/Nega.Server/TcpServer/TcpControlServer.cs`](../../../src/Nega.Server/TcpServer/TcpControlServer.cs)
-* **Thực thi khóa & Fail-safe Agent:** [`src/Nega.Agent/Control/RemoteControlExecutor.cs`](../../../src/Nega.Agent/Control/RemoteControlExecutor.cs), [`src/Nega.Agent/TcpClient/TcpClientAgent.cs`](../../../src/Nega.Agent/TcpClient/TcpClientAgent.cs)
-* **Kiểm thử tự động:** [`tests/Nega.Tests/RemoteControlExecutorTests.cs`](../../../tests/Nega.Tests/RemoteControlExecutorTests.cs), [`tests/Nega.Tests/WorkstationRegistryTests.cs`](../../../tests/Nega.Tests/WorkstationRegistryTests.cs)
+* **Endpoint khóa & kiểm tra quyền:** [`src/QuanLyPhongMay.Server/Bridge/ServerApiEndpoints.cs`](../../../src/QuanLyPhongMay.Server/Bridge/ServerApiEndpoints.cs)
+* **Phát lệnh TCP đa máy:** [`src/QuanLyPhongMay.Server/TcpServer/TcpControlServer.cs`](../../../src/QuanLyPhongMay.Server/TcpServer/TcpControlServer.cs)
+* **Thực thi khóa & Fail-safe Agent:** [`src/QuanLyPhongMay.Agent/Control/RemoteControlExecutor.cs`](../../../src/QuanLyPhongMay.Agent/Control/RemoteControlExecutor.cs), [`src/QuanLyPhongMay.Agent/TcpClient/TcpClientAgent.cs`](../../../src/QuanLyPhongMay.Agent/TcpClient/TcpClientAgent.cs)
+* **Kiểm thử tự động:** [`tests/QuanLyPhongMay.Tests/RemoteControlExecutorTests.cs`](../../../tests/QuanLyPhongMay.Tests/RemoteControlExecutorTests.cs), [`tests/QuanLyPhongMay.Tests/WorkstationRegistryTests.cs`](../../../tests/QuanLyPhongMay.Tests/WorkstationRegistryTests.cs)

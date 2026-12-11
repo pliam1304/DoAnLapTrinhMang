@@ -38,11 +38,8 @@ BaoCao*
 *.doc
 *.pdf
 
-# Docusaurus & Node.js (Website tài liệu)
+# Node.js dependencies
 node_modules/
-.docusaurus/
-website/build/
-.cache-loader/
 
 # Local generated artifacts
 /project-graph.html
