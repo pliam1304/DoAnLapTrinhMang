@@ -67,6 +67,10 @@ Tài liệu dành cho người **tiếp nhận mã nguồn để tiếp tục ph
 | **[Quyết định Kỹ thuật (ADR)](03-nhat-ky-va-minh-chung/02-nhat-ky-quyet-dinh-ky-thuat.md)** | 6 quyết định kiến trúc cốt lõi (TCP Reverse Connect, Framing, Pure C# JPEG/QR) | Năng lực phân tích đánh đổi |
 | **[Nhật ký Sự cố & Sửa lỗi](03-nhat-ky-va-minh-chung/03-nhat-ky-su-co-va-sua-loi.md)** | Root Cause Analysis cho các lỗi macOS Broadcast, HTTP 404 frame đầu, Build Sandbox | Kinh nghiệm gỡ lỗi mạng thực chiến |
 | **[Bàn giao Kỹ thuật](04-ban-giao/01-ban-giao-ky-thuat.md)** | Trạng thái đo được, bản đồ tệp, lỗ hổng bảo mật, nợ kỹ thuật `P0`–`P2`, lộ trình tối ưu 5 giai đoạn | Khả năng chuyển giao & duy trì dài hạn |
+| **[Báo cáo ngắn 11/12/2026](04-ban-giao/02-bao-cao-ngan-2026-12-11.md)** | Kết luận, evidence, giới hạn và bước tiếp theo | Tóm tắt để báo cáo |
+| **[Outline thuyết trình 9 slide](04-ban-giao/03-outline-thuyet-trinh-8-10-slide.md)** | Luồng trình bày kiến trúc, test và giới hạn | Chuẩn bị thuyết trình |
+| **[Kịch bản demo local 5–7 phút](04-ban-giao/04-kich-ban-demo-local-5-7-phut.md)** | Demo simulated/local an toàn, không tô hồng OS/LAN | Trình diễn chức năng |
+| **[Ma trận yêu cầu và Q&A](04-ban-giao/05-ma-tran-yeu-cau-va-qa.md)** | Yêu cầu giảng viên, code, evidence, thiếu sót và câu hỏi mạng | Đối chiếu nghiệm thu |
 
 ## 4. Khảo sát bàn giao và định hướng phát triển (06/12/2026)
 
@@ -75,3 +79,4 @@ Các tài liệu dưới đây phân biệt hiện trạng đã đọc từ code
 - [Báo cáo ngắn cho người tiếp nhận](05-dinh-huong-phat-trien/03-bao-cao-ngan.md).
 - [Đánh giá, hiệu chỉnh khảo sát và kế hoạch phát triển tầng mạng](05-dinh-huong-phat-trien/02-danh-gia-va-ke-hoach-phat-trien.md).
 - [Khảo sát gốc WB-01 của WorkBuddy](05-dinh-huong-phat-trien/01-khao-sat-hien-trang-workbuddy.md); đọc cùng mục hiệu chỉnh trong kế hoạch trên.
+- [Thiết kế P3a trust/TLS/fail-closed](05-dinh-huong-phat-trien/08-p3a-thiet-ke-trust-tls-fail-closed.md) là `DESIGN_DRAFT`, chưa phải triển khai production.
