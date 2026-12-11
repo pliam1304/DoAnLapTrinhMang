@@ -22,7 +22,7 @@ Ghi chép chi tiết quá trình làm việc theo từng ngày hoặc từng phi
 * **Việc tiếp theo:** Bắt đầu ghi nhận quá trình nghiên cứu mã nguồn, lên ý tưởng và lập kế hoạch test/đo đạc thực tế.
 
 ---
-
+q
 ### `[YYYY-MM-DD]` — *(Tiêu đề phiên làm việc tiếp theo)*
 
 * **Thời gian:** `HH:MM` – `HH:MM`
