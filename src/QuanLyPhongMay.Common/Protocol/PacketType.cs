@@ -27,5 +27,10 @@ public enum PacketType : byte
     Ack = 0x07,
 
     /// <summary>Gói kiểm tra kết nối sống (chống TCP Half-Open) và đo độ trễ mạng RTT (ms).</summary>
-    PingPong = 0x08
+    PingPong = 0x08,
+
+    ClassroomFile = 0x09,
+
+    /// <summary>Server gửi JPEG màn hình giảng viên. Payload rỗng kết thúc phiên trình chiếu.</summary>
+    TeacherScreenFrame = 0x0A
 }

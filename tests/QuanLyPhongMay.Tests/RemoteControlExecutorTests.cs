@@ -261,7 +261,7 @@ public sealed class RemoteControlExecutorTests
         });
 
         Assert.Null(executor.ShutdownRemainingSeconds);
-        Assert.Contains(acks, a => a.CommandType == "CANCEL_SHUTDOWN" && a.CommandId == "sd2");
+        Assert.Contains(acks, a => a.CommandType == "CANCEL_SHUTDOWN" && a.CommandId == "sd2" && a.Success);
     }
 
     [Fact]

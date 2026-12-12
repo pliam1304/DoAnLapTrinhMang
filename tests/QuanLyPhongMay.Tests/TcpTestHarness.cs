@@ -180,7 +180,8 @@ internal sealed class Peer : IAsyncDisposable
         return new Peer(client);
     }
 
-    public async Task SendHandshakeAsync(string clientId, string? authTag = null)
+    public async Task SendHandshakeAsync(
+        string clientId, string? authTag = null, bool isSimulated = true, bool supportsTeacherScreen = false)
     {
         long timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var payload = new HandshakePayload
@@ -190,7 +191,8 @@ internal sealed class Peer : IAsyncDisposable
             OsDescription = "Test",
             Username = "tester",
             IpAddress = string.Empty,
-            IsSimulated = true,
+            IsSimulated = isSimulated,
+            SupportsTeacherScreen = supportsTeacherScreen,
             TimestampUnixMs = timestamp,
             AuthTag = authTag ?? PacketAuthHelper.ComputeTag(
                 QuanLyPhongMayRuntimeConfig.Current.ClusterKey,

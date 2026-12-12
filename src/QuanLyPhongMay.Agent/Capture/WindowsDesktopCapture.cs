@@ -4,13 +4,14 @@ namespace QuanLyPhongMay.Agent.Capture;
 
 internal static class WindowsDesktopCapture
 {
-    public static byte[]? TryCaptureJpeg(int maxWidth, int quality)
+    public static byte[]? TryCaptureJpeg(int maxWidth, int maxHeight, int quality)
     {
         if (!OperatingSystem.IsWindows()) return null;
         int sourceWidth = GetSystemMetrics(0);
         int sourceHeight = GetSystemMetrics(1);
         if (sourceWidth <= 0 || sourceHeight <= 0) return null;
-        int width = Math.Min(sourceWidth, maxWidth);
+        int width = Math.Max(1, Math.Min(Math.Min(sourceWidth, maxWidth),
+            (int)((long)maxHeight * sourceWidth / sourceHeight)));
         int height = Math.Max(1, (int)((long)sourceHeight * width / sourceWidth));
         IntPtr desktop = GetDC(IntPtr.Zero);
         if (desktop == IntPtr.Zero) return null;
@@ -21,11 +22,20 @@ internal static class WindowsDesktopCapture
         {
             memory = CreateCompatibleDC(desktop);
             if (memory == IntPtr.Zero) return null;
-            bitmap = CreateCompatibleBitmap(desktop, sourceWidth, sourceHeight);
+            bitmap = CreateCompatibleBitmap(desktop, width, height);
             if (bitmap == IntPtr.Zero) return null;
             previous = SelectObject(memory, bitmap);
-            if (previous == IntPtr.Zero) return null;
-            if (!BitBlt(memory, 0, 0, sourceWidth, sourceHeight, desktop, 0, 0, 0x00CC0020)) return null;
+            if (previous == IntPtr.Zero || previous == new IntPtr(-1))
+            {
+                previous = IntPtr.Zero;
+                return null;
+            }
+            // Resize in GDI before copying pixels to managed memory.
+            SetStretchBltMode(memory, 3);
+            if (!StretchBlt(memory, 0, 0, width, height, desktop, 0, 0, sourceWidth, sourceHeight, 0x00CC0020))
+            {
+                return null;
+            }
             SelectObject(memory, previous);
             previous = IntPtr.Zero;
 
@@ -34,27 +44,21 @@ internal static class WindowsDesktopCapture
                 Header = new BitmapInfoHeader
                 {
                     Size = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
-                    Width = sourceWidth,
-                    Height = -sourceHeight,
+                    Width = width,
+                    Height = -height,
                     Planes = 1,
                     BitCount = 32,
                     Compression = 0
                 }
             };
-            byte[] bgra = new byte[checked(sourceWidth * sourceHeight * 4)];
-            if (GetDIBits(memory, bitmap, 0, (uint)sourceHeight, bgra, ref info, 0) == 0) return null;
+            byte[] bgra = new byte[checked(width * height * 4)];
+            if (GetDIBits(memory, bitmap, 0, (uint)height, bgra, ref info, 0) != height) return null;
             byte[] rgb = new byte[checked(width * height * 3)];
-            for (int y = 0; y < height; y++)
+            for (int source = 0, target = 0; source < bgra.Length; source += 4, target += 3)
             {
-                int sourceY = y * sourceHeight / height;
-                for (int x = 0; x < width; x++)
-                {
-                    int source = (sourceY * sourceWidth + x * sourceWidth / width) * 4;
-                    int target = (y * width + x) * 3;
-                    rgb[target] = bgra[source + 2];
-                    rgb[target + 1] = bgra[source + 1];
-                    rgb[target + 2] = bgra[source];
-                }
+                rgb[target] = bgra[source + 2];
+                rgb[target + 1] = bgra[source + 1];
+                rgb[target + 2] = bgra[source];
             }
             return SimpleJpegEncoder.EncodeRgbToJpeg(rgb, width, height, quality);
         }
@@ -102,6 +106,7 @@ internal static class WindowsDesktopCapture
     [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr dc, IntPtr bitmap);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
     [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr dc);
-    [DllImport("gdi32.dll")] private static extern bool BitBlt(IntPtr target, int x, int y, int width, int height, IntPtr source, int sourceX, int sourceY, uint operation);
+    [DllImport("gdi32.dll")] private static extern int SetStretchBltMode(IntPtr dc, int mode);
+    [DllImport("gdi32.dll")] private static extern bool StretchBlt(IntPtr target, int x, int y, int width, int height, IntPtr source, int sourceX, int sourceY, int sourceWidth, int sourceHeight, uint operation);
     [DllImport("gdi32.dll")] private static extern int GetDIBits(IntPtr dc, IntPtr bitmap, uint start, uint lines, byte[] bits, ref BitmapInfo info, uint usage);
 }

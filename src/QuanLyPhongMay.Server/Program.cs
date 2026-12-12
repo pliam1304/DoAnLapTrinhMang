@@ -69,6 +69,7 @@ app.Lifetime.ApplicationStopping.Register(() => demoTelemetry.Trace("STARTUP", "
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
+app.UseWebSockets();
 
 // 5. Tầng Cầu nối API & Luồng JPEG cho QuanLyPhongMay Dashboard UI (kèm xác thực PIN từ LAN)
 app.MapQuanLyPhongMayApi();

@@ -45,7 +45,7 @@ public sealed class ScreenCaptureService
             string.IsNullOrEmpty(activeAlertTitle) &&
             shutdownRemainingSeconds is null)
         {
-            byte[]? osJpeg = await TryCaptureRealOsScreenJpegAsync(width, quality, ct).ConfigureAwait(false);
+            byte[]? osJpeg = await TryCaptureRealOsScreenJpegAsync(width, height, quality, ct).ConfigureAwait(false);
             if (osJpeg is { Length: > 200 })
             {
                 return osJpeg;
@@ -65,11 +65,11 @@ public sealed class ScreenCaptureService
         return SimpleJpegEncoder.EncodeRgbToJpeg(rgb, width, height, quality);
     }
 
-    private static async Task<byte[]?> TryCaptureRealOsScreenJpegAsync(int maxWidth, int quality, CancellationToken ct)
+    private static async Task<byte[]?> TryCaptureRealOsScreenJpegAsync(int maxWidth, int maxHeight, int quality, CancellationToken ct)
     {
         if (OperatingSystem.IsWindows())
         {
-            return await Task.Run(() => WindowsDesktopCapture.TryCaptureJpeg(maxWidth, quality), ct)
+            return await Task.Run(() => WindowsDesktopCapture.TryCaptureJpeg(maxWidth, maxHeight, quality), ct)
                 .ConfigureAwait(false);
         }
 

@@ -549,7 +549,15 @@ public sealed class RemoteControlExecutor
     private async Task StartShutdownAsync(ShutdownCommandPayload cmd, CommandKey? key, CommandRecord? record)
     {
         int delaySec = Math.Clamp(cmd.DelaySeconds, 5, 300);
-        bool effectiveDryRun = cmd.DryRun || !QuanLyPhongMayRuntimeConfig.Current.AllowRealShutdown;
+        bool effectiveDryRun = cmd.DryRun || _isSimulated;
+        if (!effectiveDryRun && (!OperatingSystem.IsWindows() || !QuanLyPhongMayRuntimeConfig.Current.AllowRealShutdown))
+        {
+            await SendRejectionAsync(cmd.CommandId, "SHUTDOWN",
+                "Tắt thật yêu cầu Windows Agent với PHONGMAY_ALLOW_REAL_SHUTDOWN=true.", cmd.Attempt).ConfigureAwait(false);
+            if (key is { } rejectedKey && record is not null) Complete(rejectedKey, record);
+            return;
+        }
+
         var cts = new CancellationTokenSource();
 
         CancellationTokenSource? previous;
@@ -577,12 +585,6 @@ public sealed class RemoteControlExecutor
             Detail = $"{_hostname} bắt đầu đếm ngược tắt máy ({delaySec}s) - {modeLabel}"
         }, callback).ConfigureAwait(false);
 
-        if (!_isSimulated && !effectiveDryRun && RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-        {
-            string safeReason = SanitizeShutdownComment(cmd.Reason);
-            TryRunOsCommand("shutdown", $"/s /t {delaySec} /c \"{safeReason}\"");
-        }
-
         _ = Task.Run(async () =>
         {
             try
@@ -590,32 +592,51 @@ public sealed class RemoteControlExecutor
                 await _delayAsync(TimeSpan.FromSeconds(delaySec), cts.Token).ConfigureAwait(false);
                 cts.Token.ThrowIfCancellationRequested();
 
-                bool isCurrent;
+                Process? shutdown = null;
+                string? error = null;
                 lock (_shutdownGate)
                 {
-                    isCurrent = ReferenceEquals(_shutdownCts, cts);
-                    if (isCurrent)
+                    if (!ReferenceEquals(_shutdownCts, cts)) return;
+                    _shutdownTargetUtc = null;
+                    if (!effectiveDryRun)
                     {
-                        _shutdownTargetUtc = null;
+                        try
+                        {
+                            shutdown = StartWindowsShutdown(cmd.Reason);
+                            if (shutdown is null) error = "Windows không khởi chạy được shutdown.exe.";
+                        }
+                        catch (System.ComponentModel.Win32Exception ex)
+                        {
+                            error = $"Không khởi chạy được shutdown.exe (mã {ex.NativeErrorCode}).";
+                        }
                     }
                 }
 
-                if (isCurrent)
+                using (shutdown)
                 {
-                    (int attempt, Func<AckResponsePayload, Task> callback) = GetReplySnapshot(record!);
-                    await SendAckSafeAsync(new AckResponsePayload
+                    if (shutdown is not null)
                     {
-                        CommandId = cmd.CommandId,
-                        Attempt = attempt,
-                        ClientId = _clientId,
-                        Hostname = _hostname,
-                        CommandType = "SHUTDOWN_COMPLETED",
-                        Success = true,
-                        Detail = effectiveDryRun
-                            ? $"{_hostname} đã hoàn tất đếm ngược tắt máy (Safe Mode - không tắt nguồn thật)"
-                            : $"{_hostname} đang thực thi lệnh tắt nguồn hệ điều hành"
-                    }, callback).ConfigureAwait(false);
+                        await shutdown.WaitForExitAsync().ConfigureAwait(false);
+                        if (shutdown.ExitCode != 0)
+                        {
+                            error = $"Windows từ chối tắt máy (shutdown.exe trả mã {shutdown.ExitCode}).";
+                        }
+                    }
                 }
+
+                (int finalAttempt, Func<AckResponsePayload, Task> finalCallback) = GetReplySnapshot(record!);
+                await SendAckSafeAsync(new AckResponsePayload
+                {
+                    CommandId = cmd.CommandId,
+                    Attempt = finalAttempt,
+                    ClientId = _clientId,
+                    Hostname = _hostname,
+                    CommandType = "SHUTDOWN_COMPLETED",
+                    Success = error is null,
+                    Detail = error ?? (effectiveDryRun
+                        ? $"{_hostname} đã hoàn tất đếm ngược tắt máy (Safe Mode - không tắt nguồn thật)"
+                        : $"{_hostname}: Windows đã tiếp nhận yêu cầu tắt nguồn.")
+                }, finalCallback).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -646,20 +667,18 @@ public sealed class RemoteControlExecutor
         CancellationTokenSource? cts;
         lock (_shutdownGate)
         {
-            cts = _shutdownCts;
-            _shutdownCts = null;
-            _shutdownTargetUtc = null;
+            cts = _shutdownTargetUtc is not null ? _shutdownCts : null;
+            if (cts is not null)
+            {
+                _shutdownCts = null;
+                _shutdownTargetUtc = null;
+            }
         }
 
         if (cts is not null)
         {
             // Countdown có thể đã tự kết thúc và dispose trước khi lệnh huỷ tới.
             TryCancel(cts);
-        }
-
-        if (!_isSimulated && RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-        {
-            TryRunOsCommand("shutdown", "/a");
         }
 
         (int attempt, Func<AckResponsePayload, Task> callback) = GetReplySnapshot(record);
@@ -670,8 +689,10 @@ public sealed class RemoteControlExecutor
             ClientId = _clientId,
             Hostname = _hostname,
             CommandType = "CANCEL_SHUTDOWN",
-            Success = true,
-            Detail = $"Đã hủy lệnh tắt máy trên {_hostname}"
+            Success = cts is not null,
+            Detail = cts is not null
+                ? $"Đã hủy lệnh tắt máy trên {_hostname}"
+                : $"Không có đếm ngược tắt máy đang chờ trên {_hostname}."
         }, callback).ConfigureAwait(false);
     }
 
@@ -941,28 +962,28 @@ public sealed class RemoteControlExecutor
         }
     }
 
-    private static string SanitizeShutdownComment(string? raw)
+    private static Process? StartWindowsShutdown(string? reason)
     {
-        if (string.IsNullOrWhiteSpace(raw)) return "Phong May Maintenance";
-        var filtered = new string(raw.Where(c => !char.IsControl(c) && c != '"' && c != '&' && c != '|' && c != ';').ToArray());
-        return filtered.Length > 80 ? filtered[..80] : filtered;
-    }
-
-    private static void TryRunOsCommand(string fileName, string arguments)
-    {
-        try
+        var info = new ProcessStartInfo
         {
-            Process.Start(new ProcessStartInfo
+            FileName = Path.Combine(Environment.SystemDirectory, "shutdown.exe"),
+            CreateNoWindow = true,
+            UseShellExecute = false
+        };
+        // Windows tự bật chế độ buộc đóng ứng dụng nếu /t lớn hơn 0.
+        info.ArgumentList.Add("/s");
+        info.ArgumentList.Add("/t");
+        info.ArgumentList.Add("0");
+        if (!string.IsNullOrWhiteSpace(reason))
+        {
+            string comment = new(reason.Where(c => !char.IsControl(c)).Take(80).ToArray());
+            if (!string.IsNullOrWhiteSpace(comment))
             {
-                FileName = fileName,
-                Arguments = arguments,
-                CreateNoWindow = true,
-                UseShellExecute = false
-            });
+                info.ArgumentList.Add("/c");
+                info.ArgumentList.Add(comment);
+            }
         }
-        catch
-        {
-            // Ignore privilege / OS errors
-        }
+
+        return Process.Start(info);
     }
 }

@@ -5,12 +5,12 @@ let statusFilter = 'ALL';
 let searchQuery = '';
 let workstationsCache = [];
 let zoomedClientId = null;
-let frameTick = 0;
 let isAuthenticated = false;
 let currentUser = { username: 'host', role: 'Host', canControl: true, isHost: true };
 let accountsCache = [];
 let lanBaseUrl = window.location.origin;
 let pollTimer = null;
+let allowRealShutdown = false;
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -50,6 +50,7 @@ function initTheme() {
 
 function applyRolePermissionsToUi(user) {
   currentUser = user || { username: 'viewer', role: 'Viewer', canControl: false, isHost: false };
+  setScreenBroadcastAccess(currentUser.isHost);
   const roleLabel =
     currentUser.role === 'Host'
       ? 'Host Admin'
@@ -76,6 +77,7 @@ function applyRolePermissionsToUi(user) {
   if (simNav) {
     simNav.style.display = currentUser.canControl ? 'flex' : 'none';
   }
+  setFileTransferAccess(currentUser.canControl);
 
   const shareBtn = document.getElementById('btn-share-access');
   if (shareBtn) {
@@ -106,12 +108,12 @@ function setStatusFilter(filter) {
       btn.className = f === filter ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-secondary';
     }
   });
-  renderWorkstations(workstationsCache, false);
+  renderWorkstations(workstationsCache);
 }
 
 function onSearchInput(val) {
   searchQuery = (val || '').trim().toLowerCase();
-  renderWorkstations(workstationsCache, false);
+  renderWorkstations(workstationsCache);
 }
 
 function matchesFilter(ws) {
@@ -131,12 +133,16 @@ async function fetchOverview() {
     const res = await fetch('/api/overview', { cache: 'no-store' });
     if (res.status === 401) {
       isAuthenticated = false;
+      setScreenBroadcastAccess(false);
+      setFileTransferAccess(false);
+      closeZoomModal();
       document.getElementById('auth-modal').classList.add('open');
       return;
     }
     if (!res.ok) return;
     const data = await res.json();
-    frameTick++;
+
+    allowRealShutdown = data.security?.allowRealShutdown === true;
 
     if (data.currentUser) {
       applyRolePermissionsToUi(data.currentUser);
@@ -157,7 +163,7 @@ async function fetchOverview() {
     document.getElementById('metric-cmd-count').textContent = `${data.metrics.commandsSent} lệnh`;
 
     workstationsCache = data.workstations || [];
-    renderWorkstations(workstationsCache, true);
+    renderWorkstations(workstationsCache);
     renderTable(workstationsCache);
     renderAlertsHistory(data.alerts || []);
     renderActivityLogs(data.logs || []);
@@ -167,7 +173,7 @@ async function fetchOverview() {
   }
 }
 
-function renderWorkstations(list, refreshImages) {
+function renderWorkstations(list) {
   const container = document.getElementById('workstation-grid-container');
   const filtered = list.filter(matchesFilter);
   const validIds = new Set(filtered.map((w) => w.clientId));
@@ -196,19 +202,22 @@ function renderWorkstations(list, refreshImages) {
           </div>
           <span class="status-pill"></span>
         </div>
-        <div class="ws-screen-box" onclick="openZoomModal('${ws.clientId}')" title="Bấm để phóng to màn hình HD (Zoom View)">
-          <img class="ws-img" alt="Screen Stream" />
-          <div class="ws-overlay-meta"></div>
-        </div>
+        <button type="button" class="ws-screen-box">
+          <img class="ws-img" alt="" />
+          <span class="ws-overlay-meta"></span>
+        </button>
         <div class="ws-card-footer">
           <div style="font-size:0.71rem;color:hsl(var(--muted-foreground));overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" class="ws-ack-text"></div>
           <div class="ws-action-btns" style="display:flex;gap:0.35rem;flex-shrink:0;">
             <button class="btn btn-secondary btn-sm ws-lock-btn"></button>
-            <button class="btn btn-secondary btn-sm" onclick="openAlertModal('${ws.clientId}')" title="Gửi thông báo khẩn tới máy này">TB</button>
-            <button class="btn btn-destructive btn-sm" onclick="openShutdownModal('${ws.clientId}')" title="Tắt máy hoặc hủy tắt máy">Tắt</button>
+            <button class="btn btn-secondary btn-sm ws-alert-btn" title="Gửi thông báo khẩn tới máy này">TB</button>
+            <button class="btn btn-destructive btn-sm ws-shutdown-btn" title="Tắt máy hoặc hủy tắt máy">Tắt</button>
           </div>
         </div>
       `;
+      card.querySelector('.ws-screen-box').onclick = () => openZoomModal(ws.clientId);
+      card.querySelector('.ws-alert-btn').onclick = () => openAlertModal(ws.clientId);
+      card.querySelector('.ws-shutdown-btn').onclick = () => openShutdownModal(ws.clientId);
       container.appendChild(card);
     }
 
@@ -229,8 +238,11 @@ function renderWorkstations(list, refreshImages) {
       pill.textContent = 'OFFLINE';
     }
 
+    const screenButton = card.querySelector('.ws-screen-box');
+    screenButton.disabled = !ws.isTcpConnected;
+    screenButton.setAttribute('aria-label', `Theo dõi màn hình ${ws.hostname}`);
     card.querySelector('.ws-overlay-meta').textContent =
-      `${ws.streamMode === 'zoom' ? 'HD 960×540' : '480×270'} • ${ws.currentFps} FPS • ${ws.bandwidthKbps} KB/s • ${ws.pingMs}ms`;
+      `${ws.streamMode === 'paused' ? 'Đã tạm dừng' : ws.streamMode === 'zoom' ? 'HD' : 'Ảnh tổng quan'} • ${ws.currentFps} FPS • ${ws.bandwidthKbps} KB/s • ${ws.pingMs}ms`;
 
     card.querySelector('.ws-ack-text').textContent = ws.lastAckDetail || 'Sẵn sàng';
 
@@ -243,9 +255,10 @@ function renderWorkstations(list, refreshImages) {
     lockBtn.textContent = ws.isLocked ? 'Mở khóa' : 'Khóa';
     lockBtn.onclick = () => sendLockCommand(ws.clientId, !ws.isLocked);
 
-    if (refreshImages && ws.hasFrame) {
+    if (currentView === 'grid' && !zoomedClientId && ws.hasFrame && ws.streamMode !== 'paused') {
       const img = card.querySelector('.ws-img');
-      img.src = `/api/frame/${encodeURIComponent(ws.clientId)}?t=${frameTick}`;
+      const frameUrl = `/api/frame/${encodeURIComponent(ws.clientId)}?v=${ws.totalFramesReceived}`;
+      if (img.getAttribute('src') !== frameUrl) img.src = frameUrl;
     }
   });
 }
@@ -348,28 +361,25 @@ async function sendLockCommand(targetClientId, locked) {
 }
 
 // --- ZOOM MODAL ---
-async function openZoomModal(clientId) {
+function openZoomModal(clientId) {
+  if (zoomedClientId) return;
   zoomedClientId = clientId;
   document.getElementById('zoom-modal').classList.add('open');
-  await fetch('/api/control/stream-mode', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ clientId, mode: 'zoom' })
-  });
+  const img = document.getElementById('zoom-stream-img');
+  img.onerror = () => {
+    closeZoomModal();
+    showToast('Không mở được luồng. Kiểm tra kết nối hoặc xem phòng đang theo dõi máy khác.');
+  };
+  img.src = `/api/frame/${encodeURIComponent(clientId)}/live`;
   updateZoomModalIfOpen();
 }
 
-async function closeZoomModal() {
-  const prevId = zoomedClientId;
+function closeZoomModal() {
   zoomedClientId = null;
+  const img = document.getElementById('zoom-stream-img');
+  img.onerror = null;
+  img.removeAttribute('src');
   document.getElementById('zoom-modal').classList.remove('open');
-  if (prevId) {
-    await fetch('/api/control/stream-mode', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ clientId: prevId, mode: 'grid' })
-    });
-  }
 }
 
 function updateZoomModalIfOpen() {
@@ -382,11 +392,6 @@ function updateZoomModalIfOpen() {
   document.getElementById('zoom-subtitle').textContent =
     `Chế độ ${ws.streamMode.toUpperCase()} • ${ws.currentFps} FPS • ${ws.bandwidthKbps} KB/s • Ping ${ws.pingMs} ms`;
   document.getElementById('zoom-ack-status').textContent = ws.lastAckDetail;
-
-  if (ws.hasFrame) {
-    document.getElementById('zoom-stream-img').src =
-      `/api/frame/${encodeURIComponent(ws.clientId)}?t=${frameTick}`;
-  }
 }
 
 function zoomToggleLock(locked) {
@@ -430,6 +435,10 @@ async function submitAlertCommand() {
 // --- SHUTDOWN MODAL ---
 function openShutdownModal(targetClientId) {
   document.getElementById('shutdown-target').value = targetClientId || 'ALL';
+  const dryRun = document.getElementById('shutdown-dryrun');
+  dryRun.checked = true;
+  dryRun.disabled = !allowRealShutdown;
+  document.getElementById('shutdown-config-note').hidden = allowRealShutdown;
   document.getElementById('shutdown-modal').classList.add('open');
 }
 function closeShutdownModal() {
@@ -447,8 +456,8 @@ async function submitShutdownCommand(action) {
     body: JSON.stringify({ targetClientId, action, delaySeconds, dryRun, reason })
   });
   const data = await res.json();
-  closeShutdownModal();
-  showToast(data.message || 'Đã gửi lệnh tắt máy');
+  if (res.ok) closeShutdownModal();
+  showToast(data.message || (res.ok ? 'Đã gửi lệnh tắt máy' : 'Gửi lệnh tắt máy thất bại'));
   fetchOverview();
 }
 
@@ -672,6 +681,9 @@ async function submitAdminPin() {
 }
 
 async function logoutSession() {
+  setScreenBroadcastAccess(false);
+  setFileTransferAccess(false);
+  closeZoomModal();
   await fetch('/api/auth/logout', { method: 'POST' });
   isAuthenticated = false;
   document.getElementById('auth-modal').classList.add('open');

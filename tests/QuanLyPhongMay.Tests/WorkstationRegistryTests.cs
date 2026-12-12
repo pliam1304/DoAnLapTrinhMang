@@ -57,6 +57,30 @@ public sealed class WorkstationRegistryTests
     }
 
     [Fact]
+    public void FailedShutdownCompletion_ClearsPendingIndicator()
+    {
+        var registry = new WorkstationRegistry();
+        var state = registry.UpsertFromTcpHandshake(new HandshakePayload
+        {
+            ClientId = "shutdown-ack",
+            Hostname = "WINDOWS"
+        }, "127.0.0.1");
+        registry.UpdateAckState(new AckResponsePayload
+        {
+            ClientId = state.ClientId, CommandType = "SHUTDOWN", Success = true
+        });
+        Assert.True(state.IsShutdownPending);
+
+        registry.UpdateAckState(new AckResponsePayload
+        {
+            ClientId = state.ClientId, CommandType = "SHUTDOWN_COMPLETED",
+            Success = false, Detail = "Windows từ chối tắt máy"
+        });
+        Assert.False(state.IsShutdownPending);
+        Assert.Equal("Windows từ chối tắt máy", state.LastAckDetail);
+    }
+
+    [Fact]
     public void UpsertFromUdpDiscovery_RegistersNewAndUpdatesExisting()
     {
         var registry = new WorkstationRegistry();

@@ -5,6 +5,32 @@ namespace QuanLyPhongMay.Agent;
 
 public static class Program
 {
+    private static async Task ReadClassroomFileCommandsAsync(WorkstationAgentInstance agent, CancellationToken ct)
+    {
+        const string command = "nop-tep ";
+        Console.WriteLine("[Tệp lớp học] Để nộp tệp (tối đa 5 MiB), nhập nop-tep rồi đến đường dẫn của một tệp.");
+        while (!ct.IsCancellationRequested && Console.ReadLine() is string line)
+        {
+            if (!line.StartsWith(command, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            try
+            {
+                string path = line[command.Length..].Trim().Trim('"');
+                bool sent = await agent.SubmitClassroomFileAsync(path, ct);
+                Console.WriteLine(sent
+                    ? "[Tệp lớp học] Đã truyền tệp tới kết nối máy chủ."
+                    : "[Tệp lớp học] Chưa thể gửi tệp. Hãy kiểm tra kết nối.");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                Console.WriteLine($"[Tệp lớp học] Không thể gửi tệp: {ex.Message}");
+            }
+        }
+    }
+
     public static async Task Main(string[] args)
     {
         var cfg = QuanLyPhongMayRuntimeConfig.Current;
@@ -126,6 +152,11 @@ public static class Program
 
         try
         {
+            if (instances.Count == 1 && instances[0].SupportsClassroomFiles && !Console.IsInputRedirected)
+            {
+                _ = Task.Run(() => ReadClassroomFileCommandsAsync(instances[0], cts.Token));
+            }
+
             await Task.Delay(Timeout.Infinite, cts.Token);
         }
         catch (OperationCanceledException)

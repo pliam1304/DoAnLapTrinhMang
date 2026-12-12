@@ -59,7 +59,9 @@ public sealed class ClientSession : IAsyncDisposable
     private int _closed;
 
     public string? ClientId { get; private set; }
+    internal bool AcceptsClassroomFiles { get; private set; }
     public string RemoteIp { get; }
+    internal bool SupportsTeacherScreen { get; private set; }
 
     internal bool IsClosedForRetry => Volatile.Read(ref _closed) != 0;
 
@@ -401,7 +403,7 @@ public sealed class ClientSession : IAsyncDisposable
                     await PacketFramer.WriteFrameAsync(stream, envelope.Type, envelope.Payload, sendCts.Token)
                         .ConfigureAwait(false);
                 }
-                if (envelope.Type != PacketType.PingPong)
+                if (envelope.Type is not (PacketType.PingPong or PacketType.TeacherScreenFrame))
                     _telemetry.Trace("COMMAND", $"TX peer={RemoteIp} type={envelope.Type} bytes={envelope.Payload.Length}; write complete, awaiting ACK if required");
                 return true;
             }
@@ -464,6 +466,23 @@ public sealed class ClientSession : IAsyncDisposable
                     {
                         _registry.UpdateScreenFrame(ClientId, packet.Payload);
                         _telemetry.IncrementTcpFrames();
+                    }
+                    break;
+                }
+
+                case PacketType.ClassroomFile when AcceptsClassroomFiles:
+                {
+                    if (ClassroomFile.TryDecode(packet.Payload, out string name, out var content))
+                    {
+                        try
+                        {
+                            await ClassroomFileInbox.SaveAsync(ClientId, name, content, ct).ConfigureAwait(false);
+                            _telemetry.AddLog("FILE", $"Đã nhận tệp {name} từ {ClientId}");
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            _telemetry.AddLog("FILE", $"Không lưu được tệp {name} từ {ClientId}");
+                        }
                     }
                     break;
                 }
@@ -596,7 +615,11 @@ public sealed class ClientSession : IAsyncDisposable
             }
         }
 
+        AcceptsClassroomFiles = _tlsOptions is not null && !hs.IsSimulated && hs.SupportsClassroomFiles;
         ClientId = hs.ClientId;
+        SupportsTeacherScreen = hs.SupportsTeacherScreen && !hs.IsSimulated
+            && (_tlsOptions is not null ||
+                (IPAddress.TryParse(RemoteIp, out IPAddress? address) && IPAddress.IsLoopback(address)));
         // Server đăng ký phiên và cập nhật registry trong cùng một mục; chờ tại đây để phiên cũ kịp đóng.
         // Token truyền xuống là token liên kết (hạn handshake + dừng server) để callback không chờ vô hạn.
         await _onHandshake(hs, this, ct).ConfigureAwait(false);

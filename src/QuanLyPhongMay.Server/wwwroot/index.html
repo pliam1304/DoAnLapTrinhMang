@@ -64,6 +64,9 @@
           <span>Chia sẻ &amp; Cấp TK</span>
         </button>
 
+        <button class="btn btn-secondary" id="btn-teacher-screen" type="button" style="display:none;" onclick="toggleTeacherScreen()">Chiếu màn hình</button>
+        <span id="teacher-screen-status" role="status" style="position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;"></span>
+
         <span class="phongmay-brand-tag" id="current-user-pill" style="display:inline-flex;align-items:center;gap:0.35rem;">@host</span>
 
         <button class="btn btn-ghost btn-sm" id="btn-logout" onclick="logoutSession()" style="display:none;" title="Đăng xuất tài khoản">
@@ -137,9 +140,26 @@
           <button class="btn btn-sm btn-secondary" id="filter-Offline" onclick="setStatusFilter('Offline')">Offline</button>
         </div>
         <div style="font-size:0.76rem;color:hsl(var(--muted-foreground));">
-          Bấm vào màn hình bất kỳ để <b>Phóng to HD (Zoom View 960×540 @ 10 FPS)</b>
+          Chọn ảnh máy trạm để xem riêng.
         </div>
       </div>
+
+      <section id="classroom-files" class="phongmay-card" hidden style="padding:1rem;">
+        <h2>Chuyển tệp lớp học</h2>
+        <form id="classroom-file-form">
+          <label for="classroom-file-input">Tệp gửi tới máy trạm Windows đang kết nối (tối đa 5 MiB)</label>
+          <div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.5rem;">
+            <input id="classroom-file-input" type="file" required />
+            <button class="btn btn-primary" type="submit">Gửi tới cả lớp</button>
+          </div>
+        </form>
+        <p id="classroom-file-status" role="status"></p>
+        <details id="classroom-submissions">
+          <summary>Bài nộp từ máy trạm</summary>
+          <button id="refresh-classroom-submissions" class="btn btn-sm btn-secondary" type="button">Làm mới</button>
+          <ul id="classroom-submission-list"></ul>
+        </details>
+      </section>
 
       <!-- VIEW 1: GRID VIEW -->
       <section id="view-grid">
@@ -260,13 +280,13 @@
         <div>
           <div style="font-size:1rem;font-weight:700;" id="zoom-title">Giám sát chi tiết máy trạm</div>
           <div style="font-size:0.75rem;color:hsl(var(--muted-foreground));" id="zoom-subtitle">
-            Chế độ Zoom HD (960×540 • JPEG Quality 75% • 10 FPS)
+            Xem riêng · tối đa 960×540 · mục tiêu 18 FPS
           </div>
         </div>
-        <button class="btn btn-secondary btn-sm" onclick="closeZoomModal()">Đóng (Hạ về Grid)</button>
+        <button class="btn btn-secondary btn-sm" onclick="closeZoomModal()">Đóng</button>
       </div>
       <div class="modal-body" style="background-color:#070b14;padding:0.75rem;display:flex;justify-content:center;">
-        <img id="zoom-stream-img" src="" alt="Zoom Stream" style="width:100%;max-height:540px;object-fit:contain;border-radius:0.65rem;" />
+        <img id="zoom-stream-img" alt="Màn hình máy đang theo dõi" style="width:100%;max-height:540px;object-fit:contain;border-radius:0.65rem;" />
       </div>
       <div class="modal-footer" style="justify-content:space-between;flex-wrap:wrap;">
         <div style="font-size:0.76rem;color:hsl(var(--muted-foreground));" id="zoom-ack-status">Sẵn sàng</div>
@@ -351,8 +371,11 @@
           </label>
         </div>
       </div>
+      <p id="shutdown-config-note" class="text-muted" hidden>
+        Tắt thật yêu cầu bật PHONGMAY_ALLOW_REAL_SHUTDOWN trên Server và Windows Agent.
+      </p>
       <div class="modal-footer" style="justify-content:space-between;">
-        <button class="btn btn-secondary" onclick="submitShutdownCommand('cancel')">Hủy lệnh tắt máy (shutdown /a)</button>
+        <button class="btn btn-secondary" onclick="submitShutdownCommand('cancel')">Hủy đếm ngược tắt máy</button>
         <div style="display:flex;gap:0.5rem;">
           <button class="btn btn-ghost" onclick="closeShutdownModal()">Đóng</button>
           <button class="btn btn-destructive" onclick="submitShutdownCommand('shutdown')">Xác nhận Tắt máy</button>
@@ -499,6 +522,8 @@
   <!-- TOAST CONTAINER -->
   <div class="toast-container" id="toast-container"></div>
 
+  <script src="/js/classroom-files.js"></script>
+  <script src="/js/teacher-screen.js"></script>
   <script src="/js/phongmay-app.js"></script>
 </body>
 </html>

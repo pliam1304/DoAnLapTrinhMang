@@ -454,6 +454,16 @@ public sealed class TcpControlServer : BackgroundService
                 }
             }
         }
+        await _screenModeGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await ApplyScreenModeAsync(session).ConfigureAwait(false);
+        }
+        finally
+        {
+            _screenModeGate.Release();
+        }
+
     }
 
     /// <summary>
@@ -665,30 +675,125 @@ public sealed class TcpControlServer : BackgroundService
         return sentCount;
     }
 
-    /// <summary>
-    /// Điều chỉnh chất lượng luồng JPEG (0x06 CMD_STREAM_CONFIG): chuyển giữa Grid View (480x270) và Zoom HD (960x540).
-    /// </summary>
-    public async Task<bool> SetClientStreamModeAsync(string clientId, string mode, CancellationToken ct = default)
+    private readonly SemaphoreSlim _screenModeGate = new(1, 1);
+    private ClientSession? _focusedSession;
+
+    /// <summary>Giữ một luồng Zoom cho cả phòng trong vòng đời kết nối HTTP theo dõi.</summary>
+    internal async Task<ClientSession?> TryStartScreenFocusAsync(string clientId, CancellationToken ct)
     {
-        bool isZoom = string.Equals(mode, "zoom", StringComparison.OrdinalIgnoreCase);
-        StreamConfigPayload cfg = isZoom
-            ? StreamConfigPayload.CreateZoomHd()
-            : StreamConfigPayload.CreateGridDefault();
-
-        _registry.SetStreamMode(clientId, cfg.Mode);
-
-        if (_sessions.TryGetValue(clientId, out ClientSession? session))
+        await _screenModeGate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            PacketEnvelope packet = PacketEnvelope.FromJson(PacketType.CmdStreamConfig, cfg);
-            bool ok = await session.SendPacketAsync(packet, ct).ConfigureAwait(false);
-            if (ok)
+            if (_focusedSession is not null ||
+                !_sessions.TryGetValue(clientId, out ClientSession? session))
             {
-                _telemetry.IncrementCommandsSent();
-                _telemetry.AddLog("TCP", $"Chuyển luồng {clientId} sang chế độ {(isZoom ? "ZOOM HD (960x540 @ 10 FPS)" : "GRID (480x270 @ 3 FPS)")}");
+                return null;
             }
-            return ok;
+
+            _focusedSession = session;
+            await ApplyRoomScreenModeAsync().ConfigureAwait(false);
+            return session;
         }
-        return false;
+        finally
+        {
+            _screenModeGate.Release();
+        }
+    }
+
+    internal async Task StopScreenFocusAsync(ClientSession session)
+    {
+        await _screenModeGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (!ReferenceEquals(_focusedSession, session))
+            {
+                return;
+            }
+            _focusedSession = null;
+            await ApplyRoomScreenModeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _screenModeGate.Release();
+        }
+    }
+
+    private Task ApplyRoomScreenModeAsync() => Parallel.ForEachAsync(
+        _sessions.Values,
+        new ParallelOptions { MaxDegreeOfParallelism = _dispatchConcurrency },
+        async (session, _) => await ApplyScreenModeAsync(session).ConfigureAwait(false));
+
+    private async Task ApplyScreenModeAsync(ClientSession session)
+    {
+        if (session.ClientId is not { } clientId ||
+            !_sessions.TryGetValue(clientId, out ClientSession? current) || !ReferenceEquals(current, session))
+        {
+            return;
+        }
+
+        StreamConfigPayload cfg = _focusedSession switch
+        {
+            null => StreamConfigPayload.CreateGridDefault(),
+            var focused when ReferenceEquals(focused, session) => StreamConfigPayload.CreateZoomHd(),
+            _ => new StreamConfigPayload { Mode = "paused", Fps = 0 }
+        };
+
+        if (_registry.GetById(clientId)?.StreamMode == cfg.Mode)
+        {
+            return;
+        }
+
+        bool sent = await session.SendPacketAsync(
+            PacketEnvelope.FromJson(PacketType.CmdStreamConfig, cfg)).ConfigureAwait(false);
+        if (sent)
+        {
+            lock (_sessionGate)
+            {
+                if (_sessions.TryGetValue(clientId, out current) && ReferenceEquals(current, session))
+                {
+                    _registry.SetStreamMode(clientId, cfg.Mode);
+                }
+            }
+        }
+        else
+        {
+            session.Close();
+        }
+    }
+
+    public async Task<int> BroadcastClassroomFileAsync(PacketEnvelope packet, CancellationToken ct)
+    {
+        int sent = 0;
+        var targets = _sessions.Values.Where(session => session.AcceptsClassroomFiles);
+        await Parallel.ForEachAsync(targets, new ParallelOptions
+        {
+            MaxDegreeOfParallelism = _dispatchConcurrency,
+            CancellationToken = ct
+        }, async (session, token) =>
+        {
+            if (await session.SendPacketAsync(packet, token).ConfigureAwait(false))
+            {
+                Interlocked.Increment(ref sent);
+            }
+        }).ConfigureAwait(false);
+        return sent;
+    }
+
+    internal async Task<int> SendTeacherScreenAsync(byte[] jpeg)
+    {
+        var packet = new PacketEnvelope(PacketType.TeacherScreenFrame, jpeg);
+        int sent = 0;
+        await Parallel.ForEachAsync(
+            _sessions.Values.Where(session => session.SupportsTeacherScreen),
+            new ParallelOptions { MaxDegreeOfParallelism = _dispatchConcurrency },
+            async (session, _) =>
+            {
+                if (await session.SendPacketAsync(packet).ConfigureAwait(false))
+                {
+                    Interlocked.Increment(ref sent);
+                }
+            }).ConfigureAwait(false);
+        return sent;
     }
 
     private IReadOnlyList<ClientSession> ResolveTargetSessions(string targetClientId)

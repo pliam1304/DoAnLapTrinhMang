@@ -25,6 +25,9 @@ public sealed class WorkstationAgentInstance : IAsyncDisposable
     private Task? _runningTask;
 
     public bool IsConnected => _tcpAgent.IsConnected;
+    public bool SupportsClassroomFiles => _tcpAgent.SupportsClassroomFiles;
+    public Task<bool> SubmitClassroomFileAsync(string path, CancellationToken ct) =>
+        _tcpAgent.SubmitClassroomFileAsync(path, ct);
     public bool IsLocked => _tcpAgent.ControlExecutor.IsLocked;
 
     public WorkstationAgentInstance(

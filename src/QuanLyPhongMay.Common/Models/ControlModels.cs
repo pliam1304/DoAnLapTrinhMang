@@ -13,6 +13,8 @@ public sealed class HandshakePayload
     public int ScreenWidth { get; set; } = 1920;
     public int ScreenHeight { get; set; } = 1080;
     public bool IsSimulated { get; set; }
+    public bool SupportsTeacherScreen { get; set; }
+    public bool SupportsClassroomFiles { get; set; }
     public long TimestampUnixMs { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     public string AuthTag { get; set; } = string.Empty;
 }
@@ -25,15 +27,15 @@ public sealed class StreamConfigPayload
     public int Width { get; set; } = 480;
     public int Height { get; set; } = 270;
     public int Quality { get; set; } = 45;
-    public int Fps { get; set; } = 3;
-    public string Mode { get; set; } = "grid"; // "grid" | "zoom"
+    public int Fps { get; set; } = 1;
+    public string Mode { get; set; } = "grid"; // "grid" | "zoom" | "paused"
 
     public static StreamConfigPayload CreateGridDefault() => new()
     {
         Width = 480,
         Height = 270,
         Quality = 45,
-        Fps = 3,
+        Fps = 1,
         Mode = "grid"
     };
 
@@ -42,7 +44,7 @@ public sealed class StreamConfigPayload
         Width = 960,
         Height = 540,
         Quality = 75,
-        Fps = 10,
+        Fps = 18,
         Mode = "zoom"
     };
 }

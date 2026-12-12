@@ -12,7 +12,6 @@ public sealed record CreateAccountRequestDto(string Username, string Password, s
 public sealed record LockRequestDto(string TargetClientId, bool Locked, string? Message);
 public sealed record AlertRequestDto(string TargetClientId, string Title, string Message, string? Severity);
 public sealed record ShutdownRequestDto(string TargetClientId, string Action, int DelaySeconds, bool DryRun, string? Reason);
-public sealed record StreamModeRequestDto(string ClientId, string Mode);
 public sealed record SimulatorCountRequestDto(int Count);
 public sealed record RetryRequestDto(string? ClientId, string? CommandId);
 
@@ -29,7 +28,7 @@ public static class ServerApiEndpoints
         return remoteIp is not null && IPAddress.IsLoopback(remoteIp);
     }
 
-    private static ActiveSessionInfo? ResolveCallerSession(HttpContext ctx, AccountManager accounts)
+    internal static ActiveSessionInfo? ResolveCallerSession(HttpContext ctx, AccountManager accounts)
     {
         var cfg = QuanLyPhongMayRuntimeConfig.Current;
 
@@ -99,8 +98,82 @@ public static class ServerApiEndpoints
         r.Attempt
     };
 
+    private static async Task WriteFocusedScreenAsync(
+        string clientId,
+        HttpContext ctx,
+        AccountManager accounts,
+        WorkstationRegistry registry,
+        TcpControlServer tcpServer)
+    {
+        if (ctx.Request.Headers.TryGetValue("Sec-Fetch-Site", out var fetchSite) &&
+            fetchSite.ToString() != "same-origin")
+        {
+            ctx.Response.StatusCode = 403;
+            return;
+        }
+
+        CancellationToken ct = ctx.RequestAborted;
+        if (await tcpServer.TryStartScreenFocusAsync(clientId, ct) is not { } session)
+        {
+            ctx.Response.StatusCode = 409;
+            return;
+        }
+
+        try
+        {
+            ctx.Response.Headers.CacheControl = "no-store";
+            ctx.Response.ContentType = "multipart/x-mixed-replace; boundary=phongmay-frame";
+            byte[]? lastFrame = null;
+            long nextSessionCheck = 0;
+            long lastFrameTick = Environment.TickCount64;
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(20));
+            while (tcpServer.TryGetCurrentSession(clientId, out var current) &&
+                ReferenceEquals(current, session))
+            {
+                long now = Environment.TickCount64;
+                if (now >= nextSessionCheck)
+                {
+                    if (ResolveCallerSession(ctx, accounts) is null)
+                    {
+                        break;
+                    }
+                    nextSessionCheck = now + 5000;
+                }
+
+                byte[]? jpeg = registry.GetById(clientId)?.LatestJpegFrame;
+                if (jpeg is { Length: > 0 } && !ReferenceEquals(jpeg, lastFrame))
+                {
+                    lastFrame = jpeg;
+                    lastFrameTick = now;
+                    byte[] header = System.Text.Encoding.ASCII.GetBytes(
+                        $"--phongmay-frame\r\nContent-Type: image/jpeg\r\nContent-Length: {jpeg.Length}\r\n\r\n");
+                    await ctx.Response.Body.WriteAsync(header, ct).ConfigureAwait(false);
+                    await ctx.Response.Body.WriteAsync(jpeg, ct).ConfigureAwait(false);
+                    await ctx.Response.Body.WriteAsync("\r\n"u8.ToArray(), ct).ConfigureAwait(false);
+                    await ctx.Response.Body.FlushAsync(ct).ConfigureAwait(false);
+                }
+
+                if (now - lastFrameTick >= 5000 || !await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+                {
+                    break;
+                }
+            }
+
+            if (!ctx.Response.HasStarted)
+            {
+                ctx.Response.StatusCode = 503;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally
+        {
+            await tcpServer.StopScreenFocusAsync(session).ConfigureAwait(false);
+        }
+    }
+
     public static void MapQuanLyPhongMayApi(this WebApplication app)
     {
+        app.MapTeacherScreen();
         // 0. Kiểm tra trạng thái đăng nhập & vai trò hiện tại
         app.MapGet("/api/auth/status", (HttpContext ctx, AccountManager accounts) =>
         {
@@ -202,6 +275,8 @@ public static class ServerApiEndpoints
                 return await next(context);
             });
 
+        protectedApi.MapClassroomFileEndpoints(CanControl);
+
         // 1. Tổng quan trạng thái toàn bộ phòng máy
         protectedApi.MapGet("/overview", (
             HttpContext ctx,
@@ -295,11 +370,7 @@ public static class ServerApiEndpoints
         });
 
         // 3. Chuyển đổi chế độ luồng ảnh JPEG Grid/Zoom (Viewer cũng được phép phóng to để quan sát)
-        protectedApi.MapPost("/control/stream-mode", async (StreamModeRequestDto req, TcpControlServer tcpServer) =>
-        {
-            bool ok = await tcpServer.SetClientStreamModeAsync(req.ClientId, req.Mode);
-            return Results.Ok(new { ok });
-        });
+        protectedApi.MapGet("/frame/{clientId}/live", WriteFocusedScreenAsync);
 
         protectedApi.MapPost("/control/retry", async (HttpContext ctx, RetryRequestDto req, TcpControlServer tcpServer) =>
         {
@@ -407,11 +478,22 @@ public static class ServerApiEndpoints
             }
 
             string target = string.IsNullOrWhiteSpace(req.TargetClientId) ? "ALL" : req.TargetClientId;
-            string action = string.IsNullOrWhiteSpace(req.Action) ? "shutdown" : req.Action;
+            string action = string.IsNullOrWhiteSpace(req.Action) ? "shutdown" : req.Action.Trim().ToLowerInvariant();
+            if (action is not ("shutdown" or "cancel") || string.IsNullOrWhiteSpace(req.TargetClientId))
+            {
+                return Results.BadRequest(new { ok = false, message = "Chọn máy trạm và thao tác tắt máy hợp lệ." });
+            }
+
+            if (action == "shutdown" && !req.DryRun && !QuanLyPhongMayRuntimeConfig.Current.AllowRealShutdown)
+            {
+                return Results.BadRequest(new { ok = false, message = "Bật PHONGMAY_ALLOW_REAL_SHUTDOWN=true trên Server và Agent để tắt thật." });
+            }
+
+            int delaySeconds = Math.Clamp(req.DelaySeconds > 0 ? req.DelaySeconds : 15, 5, 300);
             int affected = await tcpServer.SendShutdownCommandAsync(
                 target,
                 action,
-                req.DelaySeconds > 0 ? req.DelaySeconds : 15,
+                delaySeconds,
                 req.DryRun,
                 req.Reason ?? "Kết thúc ca thực hành phòng máy",
                 session!.Username);
@@ -422,7 +504,7 @@ public static class ServerApiEndpoints
                 affected,
                 message = action == "cancel"
                     ? $"[@{session.Username}] Đã gửi lệnh HỦY TẮT MÁY tới {affected} máy trạm"
-                    : $"[@{session.Username}] Đã gửi lệnh TẮT MÁY ({req.DelaySeconds}s) tới {affected} máy trạm"
+                    : $"[@{session.Username}] Đã gửi lệnh TẮT MÁY ({delaySeconds}s, {(req.DryRun ? "Demo" : "Tắt thật")}) tới {affected} máy trạm"
             });
         });
 

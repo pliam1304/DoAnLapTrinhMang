@@ -21,7 +21,7 @@ public sealed class WorkstationState
     public bool IsTcpConnected { get; set; }
     public bool IsLocked { get; set; }
     public bool IsShutdownPending { get; set; }
-    public string StreamMode { get; set; } = "grid"; // "grid" | "zoom"
+    public string StreamMode { get; set; } = "grid"; // "grid" | "zoom" | "paused"
 
     public long PingMs { get; set; } = 1;
     public double CurrentFps { get; set; }
@@ -142,6 +142,8 @@ public sealed class WorkstationRegistry
                 return existing;
             });
 
+        state.StreamMode = "grid";
+
         OnWorkstationUpdated?.Invoke(state, false);
         return state;
     }
@@ -151,7 +153,7 @@ public sealed class WorkstationRegistry
     /// </summary>
     public void UpdateScreenFrame(string clientId, byte[] jpegBytes)
     {
-        if (!_workstations.TryGetValue(clientId, out WorkstationState? state))
+        if (!_workstations.TryGetValue(clientId, out WorkstationState? state) || state.StreamMode == "paused")
         {
             return;
         }
@@ -159,7 +161,7 @@ public sealed class WorkstationRegistry
         DateTimeOffset now = DateTimeOffset.UtcNow;
         if (state.LastFrameUtc != DateTimeOffset.MinValue)
         {
-            double deltaSec = Math.Max(0.05, (now - state.LastFrameUtc).TotalSeconds);
+            double deltaSec = Math.Max(0.01, (now - state.LastFrameUtc).TotalSeconds);
             double instantFps = 1.0 / deltaSec;
             state.CurrentFps = Math.Round(state.CurrentFps * 0.65 + instantFps * 0.35, 1);
             double instantKbps = (jpegBytes.Length / 1024.0) / deltaSec;
@@ -167,8 +169,8 @@ public sealed class WorkstationRegistry
         }
         else
         {
-            state.CurrentFps = 3.0;
-            state.BandwidthKbps = Math.Round((jpegBytes.Length / 1024.0) * 3.0, 1);
+            state.CurrentFps = 1.0;
+            state.BandwidthKbps = Math.Round(jpegBytes.Length / 1024.0, 1);
         }
 
         state.LatestJpegFrame = jpegBytes;
@@ -195,6 +197,10 @@ public sealed class WorkstationRegistry
         {
             state.IsLocked = snapshot;
         }
+        else if (ack.CommandType == "SHUTDOWN_COMPLETED")
+        {
+            state.IsShutdownPending = false;
+        }
         else if (ack.Success)
         {
             switch (ack.CommandType)
@@ -209,7 +215,6 @@ public sealed class WorkstationRegistry
                     state.IsShutdownPending = true;
                     break;
                 case "CANCEL_SHUTDOWN":
-                case "SHUTDOWN_COMPLETED":
                     state.IsShutdownPending = false;
                     break;
             }
@@ -232,6 +237,11 @@ public sealed class WorkstationRegistry
         if (_workstations.TryGetValue(clientId, out WorkstationState? state))
         {
             state.StreamMode = mode;
+            if (mode == "paused")
+            {
+                state.CurrentFps = 0;
+                state.BandwidthKbps = 0;
+            }
         }
     }
 

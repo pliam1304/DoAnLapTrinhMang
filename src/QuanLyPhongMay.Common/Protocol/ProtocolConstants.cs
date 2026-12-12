@@ -42,4 +42,5 @@ public static class ProtocolConstants
 
     // Giới hạn kích thước gói tối đa (10 MB) để chống tràn bộ nhớ khi frame bị lỗi
     public const int MaxPayloadSizeBytes = 10 * 1024 * 1024;
+    public const int MaxTeacherScreenBytes = 512 * 1024;
 }

@@ -43,6 +43,7 @@ public sealed class TcpClientAgent
     private readonly AsyncLocal<TcpConnection?> _ackConnection = new();
     private long _nextConnectionGeneration;
 
+    private readonly SemaphoreSlim _captureChanged = new(0, 1);
     private StreamConfigPayload _streamConfig = StreamConfigPayload.CreateGridDefault();
     // Endpoint là MỘT reference bất biến: discovery đổi IP/port luôn publish cặp mới cùng lúc,
     // lần thử kế tiếp đọc đúng một cặp, không thể ghép IP mới với port cũ.
@@ -72,6 +73,33 @@ public sealed class TcpClientAgent
     private int _watchdogLoopRunning;
 
     public bool IsConnected => _isConnected;
+    public bool SupportsClassroomFiles => OperatingSystem.IsWindows() && !_isSimulated && _tlsOptions is not null;
+
+    public async Task<bool> SubmitClassroomFileAsync(string path, CancellationToken ct)
+    {
+        TcpConnection? connection = Volatile.Read(ref _activeConnection);
+        if (!SupportsClassroomFiles || !_isConnected || connection is null)
+        {
+            return false;
+        }
+
+        using var file = File.OpenRead(path);
+        string name = Path.GetFileName(path);
+        if (file.Length > ClassroomFile.MaxBytes || !ClassroomFile.IsSafeName(name))
+        {
+            throw new ArgumentException("Tên tệp không hợp lệ hoặc tệp lớn hơn 5 MiB.");
+        }
+
+        byte[] data = new byte[file.Length];
+        await file.ReadExactlyAsync(data, ct).ConfigureAwait(false);
+        if (file.ReadByte() != -1)
+        {
+            throw new IOException("Tệp đã thay đổi trong khi đọc.");
+        }
+
+        PacketEnvelope packet = ClassroomFile.Encode(name, data);
+        return await TryWriteAsync(connection, packet.Type, packet.Payload, ct).ConfigureAwait(false);
+    }
     public RemoteControlExecutor ControlExecutor => _controlExecutor;
 
     /// <summary>Seam test: thay bước ghi đang giữ write lock của phiên để kiểm chứng deadline/ghi dở.</summary>
@@ -450,7 +478,7 @@ public sealed class TcpClientAgent
 
         try
         {
-            _streamConfig = StreamConfigPayload.CreateGridDefault();
+            SetCaptureConfig(StreamConfigPayload.CreateGridDefault());
 
             // 1. Gửi gói 0x01 HANDSHAKE ngay khi kết nối thành công
             long hsTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -466,6 +494,8 @@ public sealed class TcpClientAgent
                 ScreenWidth = 1920,
                 ScreenHeight = 1080,
                 IsSimulated = _isSimulated,
+                SupportsTeacherScreen = OperatingSystem.IsWindows() && !_isSimulated,
+                SupportsClassroomFiles = SupportsClassroomFiles,
                 TimestampUnixMs = hsTs,
                 AuthTag = PacketAuthHelper.ComputeTag(cfgSec.ClusterKey, _clientId, _hostname, hsTs.ToString())
             });
@@ -491,13 +521,8 @@ public sealed class TcpClientAgent
                 return;
             }
 
-            // Frame còn trong slot thuộc phiên trước; capture chỉ chạy khi _isConnected nên frame
-            // publish sau đây thuộc phiên mới. Mốc activation/liveness đã được khởi tạo trước khi
-            // publish _activeConnection, không reset lại ở đây (tránh nới grace sau frame đầu).
-            _frameSlot.Clear();
             _isConnected = true;
-            // Không đánh dấu liveness/fail-safe ở đây: connect/handshake/ghi frame thành công không phải
-            // bằng chứng Server còn đáp ứng inbound. Chỉ gói inbound hợp lệ mới gia hạn fail-safe.
+            WakeCapture();
 
             // 2. Chạy song song luồng Gửi JPEG Frame và luồng Nhận Lệnh Điều khiển
             Interlocked.Increment(ref _liveSessionTasks);
@@ -619,38 +644,88 @@ public sealed class TcpClientAgent
         }
     }
 
+    private void SetCaptureConfig(StreamConfigPayload config)
+    {
+        Volatile.Write(ref _streamConfig, config);
+        _frameSlot.Clear();
+        WakeCapture();
+    }
+
+    private void WakeCapture()
+    {
+        try { _captureChanged.Release(); }
+        catch (SemaphoreFullException) { }
+    }
+
     private async Task CaptureProducerLoopAsync(CancellationToken ct)
     {
         Interlocked.Exchange(ref _captureLoopRunning, 1);
+        // 1,000 stable slots work without redistributing schedules every time a client joins.
+        int phaseMs = (int)(System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(_clientId))) % 1000);
+        long nextTick = 0;
+        StreamConfigPayload? previousConfig = null;
         try
         {
             while (!ct.IsCancellationRequested)
             {
                 try
                 {
-                    if (_isConnected)
+                    StreamConfigPayload cfg = Volatile.Read(ref _streamConfig);
+                    if (!_isConnected || cfg.Fps <= 0)
                     {
-                        StreamConfigPayload cfg = _streamConfig;
-                        byte[] jpeg = await _captureService.CaptureJpegFrameAsync(
-                            cfg,
-                            _controlExecutor.IsLocked,
-                            _controlExecutor.ActiveAlertTitle,
-                            _controlExecutor.ActiveAlertMessage,
-                            _controlExecutor.ShutdownRemainingSeconds,
-                            ct).ConfigureAwait(false);
+                        await _captureChanged.WaitAsync(ct).ConfigureAwait(false);
+                        previousConfig = null;
+                        continue;
+                    }
 
-                        // Đẩy vào Single-Slot Conflation Queue (ghi đè frame cũ nếu mạng chưa kịp gửi)
+                    int fps = Math.Clamp(cfg.Fps, 1, 24);
+                    long now = Environment.TickCount64;
+                    if (!ReferenceEquals(cfg, previousConfig))
+                    {
+                        long secondPosition = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() % 1000;
+                        long gridDelayMs = (phaseMs - secondPosition + 1500) % 1000 + 500;
+                        nextTick = now + (fps == 1 ? gridDelayMs : 0);
+                        previousConfig = cfg;
+                    }
+
+                    int waitMs = (int)Math.Max(0, nextTick - now);
+                    if (waitMs > 0 && await _captureChanged.WaitAsync(waitMs, ct).ConfigureAwait(false))
+                    {
+                        continue;
+                    }
+
+                    if (!_isConnected || !ReferenceEquals(cfg, Volatile.Read(ref _streamConfig)))
+                    {
+                        continue;
+                    }
+
+                    now = Environment.TickCount64;
+                    byte[] jpeg = await _captureService.CaptureJpegFrameAsync(
+                        cfg,
+                        _controlExecutor.IsLocked,
+                        _controlExecutor.ActiveAlertTitle,
+                        _controlExecutor.ActiveAlertMessage,
+                        _controlExecutor.ShutdownRemainingSeconds,
+                        ct).ConfigureAwait(false);
+
+                    if (_isConnected && ReferenceEquals(cfg, Volatile.Read(ref _streamConfig)))
+                    {
                         _frameSlot.PublishFrame(jpeg);
+                    }
 
-                        int fps = Math.Clamp(cfg.Fps, 1, 20);
-                        await Task.Delay(1000 / fps, ct).ConfigureAwait(false);
+                    // Missed slots are dropped rather than queued under load.
+                    long end = Environment.TickCount64;
+                    if (fps == 1)
+                    {
+                        nextTick += (Math.Max(0, end - nextTick) / 1000 + 1) * 1000;
                     }
                     else
                     {
-                        await Task.Delay(500, ct).ConfigureAwait(false);
+                        nextTick = now + 1000 / fps;
                     }
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
                     break;
                 }
@@ -671,7 +746,7 @@ public sealed class TcpClientAgent
         while (!ct.IsCancellationRequested)
         {
             byte[]? jpegBytes = await _frameSlot.WaitAndTakeFrameAsync(ct).ConfigureAwait(false);
-            if (jpegBytes is { Length: > 0 })
+            if (jpegBytes is { Length: > 0 } && Volatile.Read(ref _streamConfig).Fps > 0)
             {
                 if (!await TryWriteAsync(connection, PacketType.ScreenFrame, jpegBytes, ct).ConfigureAwait(false))
                 {
@@ -683,6 +758,12 @@ public sealed class TcpClientAgent
 
     private async Task CommandReceiverLoopAsync(TcpConnection connection, CancellationToken ct)
     {
+        await using var teacherScreen = OperatingSystem.IsWindows() && !_isSimulated
+            && (_tlsOptions is not null || (System.Net.IPAddress.TryParse(connection.Endpoint.Ip, out var address)
+                && System.Net.IPAddress.IsLoopback(address)))
+            ? new TeacherScreenViewer()
+            : null;
+
         while (!ct.IsCancellationRequested)
         {
             PacketEnvelope? packet = await PacketFramer.ReadPacketAsync(connection.Stream, ct).ConfigureAwait(false);
@@ -745,8 +826,43 @@ public sealed class TcpClientAgent
                         if (cfg is not null)
                         {
                             // Không có sổ chống lặp cho cấu hình: payload parse được là inbound hợp lệ.
-                            _streamConfig = cfg;
+                            SetCaptureConfig(cfg);
                             MarkInboundLiveness(connection, RemoteControlExecutor.CommandDisposition.Applied);
+                        }
+                        break;
+                    }
+
+                    case PacketType.ClassroomFile when SupportsClassroomFiles:
+                    {
+                        if (!ClassroomFile.TryDecode(packet.Payload, out string name, out var content))
+                        {
+                            break;
+                        }
+
+                        MarkInboundLiveness(connection, RemoteControlExecutor.CommandDisposition.Applied);
+                        try
+                        {
+                            string folder = Path.Combine(Environment.GetFolderPath(
+                                Environment.SpecialFolder.LocalApplicationData), "QuanLyPhongMay", "ReceivedFiles");
+                            string path = await ClassroomFile.SaveAsync(folder, name, content, ct).ConfigureAwait(false);
+                            Console.WriteLine($"[Tệp lớp học] Đã lưu: {path}");
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            Console.WriteLine($"[Tệp lớp học] Không lưu được {name}: {ex.Message}");
+                        }
+                        break;
+                    }
+
+                    case PacketType.TeacherScreenFrame when teacherScreen is not null:
+                    {
+                        if (packet.Payload.Length == 0)
+                        {
+                            await teacherScreen.StopAsync().ConfigureAwait(false);
+                        }
+                        else if (packet.Payload.Length <= ProtocolConstants.MaxTeacherScreenBytes)
+                        {
+                            teacherScreen.Show(packet.Payload);
                         }
                         break;
                     }
