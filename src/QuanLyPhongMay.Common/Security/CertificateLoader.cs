@@ -43,7 +43,38 @@ public static class CertificateLoader
             throw new ArgumentException("private key path is required", nameof(privateKeyPath));
         }
 
-        return X509Certificate2.CreateFromPemFile(certificatePath, privateKeyPath);
+        // CreateFromPemFile returns an ephemeral private key. SslStream on Windows Schannel
+        // rejects that key with "platform does not support ephemeral keys". Re-import the
+        // PEM pair through a short-lived PKCS#12 blob and persist the key in the user key store.
+        using X509Certificate2 certificate = new(certificatePath);
+        string privateKeyPem = File.ReadAllText(privateKeyPath);
+        X509Certificate2 withKey;
+        if (certificate.GetRSAPublicKey() is not null)
+        {
+            using RSA key = RSA.Create();
+            key.ImportFromPem(privateKeyPem);
+            using X509Certificate2 paired = certificate.CopyWithPrivateKey(key);
+            withKey = new X509Certificate2(
+                paired.Export(X509ContentType.Pkcs12),
+                (string?)null,
+                X509KeyStorageFlags.PersistKeySet | X509KeyStorageFlags.Exportable);
+        }
+        else if (certificate.GetECDsaPublicKey() is not null)
+        {
+            using ECDsa key = ECDsa.Create();
+            key.ImportFromPem(privateKeyPem);
+            using X509Certificate2 paired = certificate.CopyWithPrivateKey(key);
+            withKey = new X509Certificate2(
+                paired.Export(X509ContentType.Pkcs12),
+                (string?)null,
+                X509KeyStorageFlags.PersistKeySet | X509KeyStorageFlags.Exportable);
+        }
+        else
+        {
+            throw new CryptographicException("Unsupported identity certificate public key algorithm");
+        }
+
+        return withKey;
     }
 
     public static X509Certificate2 LoadTrustAnchor(string caCertificatePath)
