@@ -31,6 +31,8 @@ public sealed class RemoteControlExecutor
     private readonly string _clientId;
     private readonly string _hostname;
     private readonly bool _isSimulated;
+    private readonly IInputLockAdapter _inputLockAdapter;
+    private readonly IAlertAdapter _alertAdapter;
     private readonly Func<AckResponsePayload, Task> _sendAckCallback;
     private readonly Func<Func<AckResponsePayload, Task>>? _ackCallbackProvider;
     private readonly Func<long>? _ackOwnerGenerationProvider;
@@ -101,7 +103,9 @@ public sealed class RemoteControlExecutor
         Action<LockInputPayload>? onLockApplied = null,
         Func<bool>? isLockedProvider = null,
         Func<Func<AckResponsePayload, Task>>? ackCallbackProvider = null,
-        Func<long>? ackOwnerGenerationProvider = null)
+        Func<long>? ackOwnerGenerationProvider = null,
+        IInputLockAdapter? inputLockAdapter = null,
+        IAlertAdapter? alertAdapter = null)
     {
         if (dedupCapacity < 1)
         {
@@ -117,6 +121,12 @@ public sealed class RemoteControlExecutor
         _clientId = clientId;
         _hostname = hostname;
         _isSimulated = isSimulated;
+        _inputLockAdapter = inputLockAdapter ?? (isSimulated
+            ? new SimulatedInputLockAdapter()
+            : new UnsupportedInputLockAdapter());
+        _alertAdapter = alertAdapter ?? (isSimulated
+            ? new SimulatedAlertAdapter()
+            : new UnsupportedAlertAdapter());
         _sendAckCallback = sendAckCallback;
         _now = now ?? (() => DateTimeOffset.UtcNow);
         _dedupCapacity = dedupCapacity;
@@ -159,6 +169,8 @@ public sealed class RemoteControlExecutor
         public Func<AckResponsePayload, Task> ReplyCallback { get; set; }
 
         public long OwnerGeneration { get; set; }
+
+        public string? FailureDetail { get; set; }
     }
 
     private enum DedupDecision
@@ -227,6 +239,19 @@ public sealed class RemoteControlExecutor
                 return CommandDisposition.Rejected;
 
             case DedupDecision.Execute:
+                InputLockResult lockResult = _inputLockAdapter.SetLocked(cmd.Locked);
+                if (!lockResult.Applied)
+                {
+                    Complete(key, record!);
+                    await SendRejectionAsync(
+                        cmd.CommandId,
+                        actionName,
+                        $"Input lock adapter failed ({lockResult.FailureCode ?? "unknown"}); OS state was not changed.",
+                        cmd.Attempt,
+                        IsLocked).ConfigureAwait(false);
+                    return CommandDisposition.Rejected;
+                }
+
                 try
                 {
                     // Callback commit snapshot fail-safe (locked + policy + mốc) và, khi Agent dùng
@@ -283,19 +308,25 @@ public sealed class RemoteControlExecutor
     /// Khi executor có <c>isLockedProvider</c>, caller sở hữu nguồn trạng thái duy nhất và phải hạ
     /// snapshot trước khi gọi; method không giữ bản sao khóa thứ hai để tự hạ.
     /// </summary>
-    public void TriggerFailSafeUnlockIfDisconnected()
+    public InputLockResult TriggerFailSafeUnlockIfDisconnected()
     {
-        if (_isLockedProvider is not null)
+        if (!IsLocked)
         {
-            // Caller sở hữu nguồn trạng thái duy nhất và đã hạ snapshot trước khi gọi; executor
-            // không được giữ bản sao thứ hai để tự hạ.
-            return;
+            return InputLockResult.Success;
         }
 
-        if (_isLocked)
+        InputLockResult result = _inputLockAdapter.SetLocked(false);
+        if (!result.Applied)
+        {
+            return result;
+        }
+
+        if (_isLockedProvider is null)
         {
             _isLocked = false;
         }
+
+        return result;
     }
 
     /// <summary>
@@ -323,6 +354,25 @@ public sealed class RemoteControlExecutor
         switch (decision)
         {
             case DedupDecision.Execute:
+                AlertDisplayResult displayResult = _alertAdapter.Show(alert.Title, alert.Message);
+                if (!displayResult.Applied)
+                {
+                    string failureDetail =
+                        $"Alert adapter failed ({displayResult.FailureCode ?? "unknown"}); native UI was not shown.";
+                    record!.FailureDetail = failureDetail;
+                    Complete(key, record!);
+                    if (alert.RequireAck)
+                    {
+                        _ = SendRejectionAsync(
+                            alert.AlertId,
+                            "ALERT_READ",
+                            failureDetail,
+                            alert.Attempt);
+                    }
+
+                    return CommandDisposition.Rejected;
+                }
+
                 StartAlert(alert, key, record);
                 return CommandDisposition.Applied;
 
@@ -335,24 +385,33 @@ public sealed class RemoteControlExecutor
                 if (alert.RequireAck)
                 {
                     (int attempt, Func<AckResponsePayload, Task> snapshot) = GetReplySnapshot(record!);
-                    _ = SendAckSafeAsync(BuildAlertAck(alert, attempt), snapshot);
+                    AckResponsePayload ack = record!.FailureDetail is { } failure
+                        ? BuildAlertFailureAck(alert, attempt, failure)
+                        : BuildAlertAck(alert, attempt);
+                    _ = SendAckSafeAsync(ack, snapshot);
                 }
                 return CommandDisposition.Duplicate;
 
             case DedupDecision.Conflict:
-                _ = SendRejectionAsync(
-                    alert.AlertId,
-                    "ALERT_READ",
-                    $"AlertId '{alert.AlertId}' đã được dùng cho nội dung khác; không mở popup mới.",
-                    alert.Attempt);
+                if (alert.RequireAck)
+                {
+                    _ = SendRejectionAsync(
+                        alert.AlertId,
+                        "ALERT_READ",
+                        $"AlertId '{alert.AlertId}' đã được dùng cho nội dung khác; không mở popup mới.",
+                        alert.Attempt);
+                }
                 return CommandDisposition.Rejected;
 
             case DedupDecision.CapacityFull:
-                _ = SendRejectionAsync(
-                    alert.AlertId,
-                    "ALERT_READ",
-                    "Sổ chống lặp đã đầy; không mở popup mới để giữ đúng cửa sổ chống lặp.",
-                    alert.Attempt);
+                if (alert.RequireAck)
+                {
+                    _ = SendRejectionAsync(
+                        alert.AlertId,
+                        "ALERT_READ",
+                        "Sổ chống lặp đã đầy; không mở popup mới để giữ đúng cửa sổ chống lặp.",
+                        alert.Attempt);
+                }
                 return CommandDisposition.Rejected;
 
             default:
@@ -826,6 +885,17 @@ public sealed class RemoteControlExecutor
         CommandType = "ALERT_READ",
         Success = true,
         Detail = $"{_hostname} đã xác nhận đọc thông báo: \"{alert.Title}\""
+    };
+
+    private AckResponsePayload BuildAlertFailureAck(EmergencyAlertPayload alert, int attempt, string detail) => new()
+    {
+        CommandId = alert.AlertId,
+        Attempt = attempt,
+        ClientId = _clientId,
+        Hostname = _hostname,
+        CommandType = "ALERT_READ",
+        Success = false,
+        Detail = detail
     };
 
     private static string FingerprintLock(LockInputPayload cmd) =>

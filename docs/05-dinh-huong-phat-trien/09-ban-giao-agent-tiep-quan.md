@@ -2,6 +2,15 @@
 
 Cập nhật: 11/12/2026, Asia/Ho_Chi_Minh. Đây là snapshot điều phối, không thay thế kiểm tra Git và báo cáo test mới nhất.
 
+## Cập nhật ưu tiên sau audit lại P0–P6
+
+- Baseline mới theo report23: P4-A/P4-B focused `55/55` pass; full Release **273/273 pass, 0 skip, khoảng 44s** sau review. Restore/hosted CI chưa verified. Lifecycle test synchronization/fixture và P4-A/P4-B adapters đã được review; Windows native acceptance vẫn chưa đạt.
+- Guard Agent identity canonical URI có targeted Release 11/11 pass (report16); audit_current đang review độc lập, đồng thời cập nhật docs13/15 và report19.
+- Graphify đã chạy code-only local mới (report14), graph cũ stale.
+- P4-A input lock/unlock capability/result adapter + fake/simulated/unsupported explicit đã review độc lập tại report21; không hook OS thật, report20. Capture/alert/shutdown native còn backlog.
+- audit_current đã review độc lập P4-B, sau đó chạy focused **55/55** và full Release cuối **273/273**. Không gán local pass thành Windows/LAN/hosted CI acceptance.
+- P4 còn thiếu implementation Windows; P5 loopback chưa là LAN evidence. Không commit unrelated hoặc tác động OS/LAN thật.
+
 ## Mục tiêu và cách làm đã được người dùng yêu cầu
 
 - Hoàn thành roadmap cải tiến đồ án Lập trình mạng quản lý phòng máy LAN khoảng 30 máy; tập trung tầng mạng. Ban đầu chỉ viết kế hoạch, sau đó người dùng đã yêu cầu triển khai code, docs, test và commit.

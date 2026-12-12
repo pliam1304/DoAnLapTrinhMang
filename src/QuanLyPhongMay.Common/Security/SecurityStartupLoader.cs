@@ -83,12 +83,26 @@ public static class SecurityStartupLoader
             return new(profile, null);
         }
 
+        // The server currently has no identity manifest: it maps every ClientId
+        // to this canonical URI. Reject a custom value before loading material
+        // or opening a connection instead of accepting a configuration that can
+        // never complete the server-side mTLS identity check.
+        string expectedAgentIdentity = DefaultAgentIdentity(clientId);
+        if (!string.Equals(config.AgentIdentityType.Trim(), "uri", StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrWhiteSpace(config.AgentIdentity)
+            && !string.Equals(config.AgentIdentity.Trim(), expectedAgentIdentity, StringComparison.Ordinal))
+        )
+        {
+            throw new InvalidOperationException(
+                $"Configured agent identity must be URI '{expectedAgentIdentity}' until the server identity manifest is configured");
+        }
+
         X509Certificate2 ca = LoadCa(config.CaCertificatePath);
         X509Certificate2 clientCertificate = LoadIdentity(config.AgentCertificatePath, config.AgentPrivateKeyPath, "agent");
         CertificateIdentity clientIdentity = ParseIdentity(
             config.AgentIdentityType,
             string.IsNullOrWhiteSpace(config.AgentIdentity)
-                ? $"urn:phongmay:agent:{clientId}"
+                ? expectedAgentIdentity
                 : config.AgentIdentity,
             "agent identity");
         CertificateIdentity expectedServerIdentity = ParseIdentity(
@@ -105,6 +119,8 @@ public static class SecurityStartupLoader
         TcpTlsOptionsValidator.ValidateClient(tls);
         return new(profile, tls);
     }
+
+    private static string DefaultAgentIdentity(string clientId) => $"urn:phongmay:agent:{clientId}";
 
     private static SecurityProfileMode ParseAndValidateProfile(
         QuanLyPhongMayRuntimeConfig config,

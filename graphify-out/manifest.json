@@ -1,0 +1,770 @@
+{
+  ".github/workflows/deploy-docs.yml": {
+    "mtime": 1796219740.3349495,
+    "seen": 1796960199.514152,
+    "ast_hash": "8e737af7d6b03acdf25018452c74928c",
+    "semantic_hash": "8e737af7d6b03acdf25018452c74928c"
+  },
+  "website/docusaurus.config.ts": {
+    "mtime": 1796959872.138933,
+    "seen": 1796960199.514157,
+    "ast_hash": "40300fc2ffdf650a7dcc5ce6127674f1",
+    "semantic_hash": "40300fc2ffdf650a7dcc5ce6127674f1"
+  },
+  "website/package.json": {
+    "mtime": 1796959823.0330908,
+    "seen": 1796960199.5141592,
+    "ast_hash": "d7aee357102b2007f0e25e3004dae67a",
+    "semantic_hash": "d7aee357102b2007f0e25e3004dae67a"
+  },
+  "website/sidebars.ts": {
+    "mtime": 1796220810.0758114,
+    "seen": 1796960199.5141602,
+    "ast_hash": "8fe8e3bd7b247c7f536cdda159cb5338",
+    "semantic_hash": "8fe8e3bd7b247c7f536cdda159cb5338"
+  },
+  "website/tsconfig.json": {
+    "mtime": 1796219740.3564267,
+    "seen": 1796960199.5141609,
+    "ast_hash": "f8df209ddbadb6e4d1a7ef44c8035353",
+    "semantic_hash": "f8df209ddbadb6e4d1a7ef44c8035353"
+  },
+  ".workbuddy-ai/memory/2026-12-02.md": {
+    "mtime": 1796959858.9870465,
+    "seen": 1796960199.5141618,
+    "ast_hash": "36cd16efac45abdc8d86b6a568dc321c",
+    "semantic_hash": "36cd16efac45abdc8d86b6a568dc321c"
+  },
+  ".workbuddy-ai/memory/2026-12-03.md": {
+    "mtime": 1796959858.9873524,
+    "seen": 1796960199.514163,
+    "ast_hash": "616d204d229183160241e446819d1f42",
+    "semantic_hash": "616d204d229183160241e446819d1f42"
+  },
+  ".workbuddy-ai/memory/2026-12-06.md": {
+    "mtime": 1796547235.0983772,
+    "seen": 1796960199.514165,
+    "ast_hash": "5bef2a427a98b32671e9d1c92b9d4d75",
+    "semantic_hash": "5bef2a427a98b32671e9d1c92b9d4d75"
+  },
+  ".workbuddy-ai/memory/2026-12-07.md": {
+    "mtime": 1796631901.8656056,
+    "seen": 1796960199.514167,
+    "ast_hash": "b61210b7e321c227c06e4fa6d18f3fe2",
+    "semantic_hash": "b61210b7e321c227c06e4fa6d18f3fe2"
+  },
+  ".workbuddy-ai/memory/2026-12-08.md": {
+    "mtime": 1796782163.8339942,
+    "seen": 1796960199.514168,
+    "ast_hash": "4100dccb642924431e892b48305868b0",
+    "semantic_hash": "4100dccb642924431e892b48305868b0"
+  },
+  ".workbuddy-ai/memory/2026-12-09.md": {
+    "mtime": 1796782169.8560162,
+    "seen": 1796960199.514171,
+    "ast_hash": "b33167a8d118d1f497407bf1213a89af",
+    "semantic_hash": "b33167a8d118d1f497407bf1213a89af"
+  },
+  ".workbuddy-ai/memory/2026-12-10.md": {
+    "mtime": 1796893441.5977645,
+    "seen": 1796960199.5141718,
+    "ast_hash": "4c13aa21243e57fd9ffc9aec3709e112",
+    "semantic_hash": "4c13aa21243e57fd9ffc9aec3709e112"
+  },
+  "README.md": {
+    "mtime": 1796957592.644394,
+    "seen": 1796960199.514173,
+    "ast_hash": "df599a8c441de59263c61fe32b143711",
+    "semantic_hash": "df599a8c441de59263c61fe32b143711"
+  },
+  "docs/01-dac-ta-ung-dung/01-tong-quan-yeu-cau.md": {
+    "mtime": 1796959822.9979038,
+    "seen": 1796960199.514174,
+    "ast_hash": "2e08957266b1c61dfde1af60ea69cf04",
+    "semantic_hash": "2e08957266b1c61dfde1af60ea69cf04"
+  },
+  "docs/01-dac-ta-ung-dung/02-kien-truc-he-thong.md": {
+    "mtime": 1796959822.998163,
+    "seen": 1796960199.514175,
+    "ast_hash": "342510b50b4aba2b223121015aaa2841",
+    "semantic_hash": "342510b50b4aba2b223121015aaa2841"
+  },
+  "docs/01-dac-ta-ung-dung/03-giao-thuc-va-du-lieu.md": {
+    "mtime": 1796959822.998505,
+    "seen": 1796960199.514176,
+    "ast_hash": "5883163e8eeba8fed2a3409efc6502c8",
+    "semantic_hash": "5883163e8eeba8fed2a3409efc6502c8"
+  },
+  "docs/01-dac-ta-ung-dung/04-ma-tran-phan-quyen.md": {
+    "mtime": 1796959822.998795,
+    "seen": 1796960199.514177,
+    "ast_hash": "1ad943395359d2337bb9254fc0a0f0c1",
+    "semantic_hash": "1ad943395359d2337bb9254fc0a0f0c1"
+  },
+  "docs/01-dac-ta-ung-dung/05-design-system-ui-ux.md": {
+    "mtime": 1796959822.9990394,
+    "seen": 1796960199.514178,
+    "ast_hash": "d037b8108679c6bad2a490ae9f9b18c5",
+    "semantic_hash": "d037b8108679c6bad2a490ae9f9b18c5"
+  },
+  "docs/01-dac-ta-ung-dung/06-quy-chuan-lap-trinh.md": {
+    "mtime": 1796959822.9992921,
+    "seen": 1796960199.514178,
+    "ast_hash": "76f220189158ecc39217260c28032ee7",
+    "semantic_hash": "76f220189158ecc39217260c28032ee7"
+  },
+  "docs/01-dac-ta-ung-dung/chuc-nang/F01-tu-dong-nhan-dien-udp-lan.md": {
+    "mtime": 1796959822.9995327,
+    "seen": 1796960199.514179,
+    "ast_hash": "0b007933e928322da1ae3e5b9f3fbc50",
+    "semantic_hash": "0b007933e928322da1ae3e5b9f3fbc50"
+  },
+  "docs/01-dac-ta-ung-dung/chuc-nang/F02-truyen-luong-jpeg-tcp-va-zoom-hd.md": {
+    "mtime": 1796959822.9996965,
+    "seen": 1796960199.5141802,
+    "ast_hash": "eacbb8b6a48473ed1540a162a05e3f2d",
+    "semantic_hash": "eacbb8b6a48473ed1540a162a05e3f2d"
+  },
+  "docs/01-dac-ta-ung-dung/chuc-nang/F03-khoa-chuot-ban-phim-fail-safe.md": {
+    "mtime": 1796959822.9999018,
+    "seen": 1796960199.5141802,
+    "ast_hash": "77d79e30f5df054d09a4c7ecfe17f4c3",
+    "semantic_hash": "77d79e30f5df054d09a4c7ecfe17f4c3"
+  },
+  "docs/01-dac-ta-ung-dung/chuc-nang/F04-thong-bao-khan-va-xac-nhan-ack.md": {
+    "mtime": 1796959823.0000374,
+    "seen": 1796960199.5141819,
+    "ast_hash": "2af3a8348625389969dcd5fb4a63d638",
+    "semantic_hash": "2af3a8348625389969dcd5fb4a63d638"
+  },
+  "docs/01-dac-ta-ung-dung/chuc-nang/F05-tat-may-tu-xa-va-safe-mode.md": {
+    "mtime": 1796959823.0001743,
+    "seen": 1796960199.5141819,
+    "ast_hash": "9a4be40f7e9aa9ca0b868a17bc8f695a",
+    "semantic_hash": "9a4be40f7e9aa9ca0b868a17bc8f695a"
+  },
+  "docs/01-dac-ta-ung-dung/chuc-nang/F06-cap-tai-khoan-phan-quyen-va-qr-code.md": {
+    "mtime": 1796959823.0003157,
+    "seen": 1796960199.5141828,
+    "ast_hash": "6cbb8fda95670cb1253cca69e0d07c7d",
+    "semantic_hash": "6cbb8fda95670cb1253cca69e0d07c7d"
+  },
+  "docs/01-dac-ta-ung-dung/chuc-nang/F07-cum-gia-lap-va-telemetry.md": {
+    "mtime": 1796959823.0005233,
+    "seen": 1796960199.514184,
+    "ast_hash": "6a8d1f92069ac920905af4485090c10b",
+    "semantic_hash": "6a8d1f92069ac920905af4485090c10b"
+  },
+  "docs/01-dac-ta-ung-dung/chuc-nang/F08-dinh-huong-thi-cu-2-vai-tro.md": {
+    "mtime": 1796959823.001178,
+    "seen": 1796960199.514184,
+    "ast_hash": "94b446d4904d670c0e0e4dcf35b0e6bc",
+    "semantic_hash": "94b446d4904d670c0e0e4dcf35b0e6bc"
+  },
+  "docs/02-ket-qua-dat-duoc/01-tong-ket-chuc-nang.md": {
+    "mtime": 1796959823.0029094,
+    "seen": 1796960199.514185,
+    "ast_hash": "c1bfa1359e44b918130bc7a62a4c94cd",
+    "semantic_hash": "c1bfa1359e44b918130bc7a62a4c94cd"
+  },
+  "docs/02-ket-qua-dat-duoc/02-kiem-thu-unit-test.md": {
+    "mtime": 1796959823.0032668,
+    "seen": 1796960199.514186,
+    "ast_hash": "ee63f1157f887c4ccf3f57851efefa6a",
+    "semantic_hash": "ee63f1157f887c4ccf3f57851efefa6a"
+  },
+  "docs/02-ket-qua-dat-duoc/03-toi-uu-hieu-nang.md": {
+    "mtime": 1796959823.0035653,
+    "seen": 1796960199.514187,
+    "ast_hash": "18664363a37ed0e91a8c302aecef6aab",
+    "semantic_hash": "18664363a37ed0e91a8c302aecef6aab"
+  },
+  "docs/02-ket-qua-dat-duoc/04-huong-dan-cai-dat-khoi-chay.md": {
+    "mtime": 1796959823.0038564,
+    "seen": 1796960199.514187,
+    "ast_hash": "579d6f235f7d6a86945203d79f7c27bb",
+    "semantic_hash": "579d6f235f7d6a86945203d79f7c27bb"
+  },
+  "docs/03-nhat-ky-va-minh-chung/01-lich-su-commit-github.md": {
+    "mtime": 1796219740.346344,
+    "seen": 1796960199.514188,
+    "ast_hash": "42934905efc106eecd8a854e4b343556",
+    "semantic_hash": "42934905efc106eecd8a854e4b343556"
+  },
+  "docs/03-nhat-ky-va-minh-chung/02-nhat-ky-quyet-dinh-ky-thuat.md": {
+    "mtime": 1796219740.3466723,
+    "seen": 1796960199.514189,
+    "ast_hash": "bc46330b087ef619f1ae993ae881c461",
+    "semantic_hash": "bc46330b087ef619f1ae993ae881c461"
+  },
+  "docs/03-nhat-ky-va-minh-chung/03-nhat-ky-su-co-va-sua-loi.md": {
+    "mtime": 1796219740.3470035,
+    "seen": 1796960199.514189,
+    "ast_hash": "094cdbe1d6cda0c22abcb81e8724be67",
+    "semantic_hash": "094cdbe1d6cda0c22abcb81e8724be67"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/00-bao-cao-du-an/54eb871-danh-gia-kien-truc-va-lo-trinh-phat-trien.md": {
+    "mtime": 1796271615.5150354,
+    "seen": 1796960199.5141902,
+    "ast_hash": "54a58ef77cff2c972c18bc68a40bc4d2",
+    "semantic_hash": "54a58ef77cff2c972c18bc68a40bc4d2"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/01-tien-trinh/2026-12-06-wb-02.md": {
+    "mtime": 1796546472.1742094,
+    "seen": 1796960199.5141912,
+    "ast_hash": "fabcac2b501a48e48c2054574c2802a2",
+    "semantic_hash": "fabcac2b501a48e48c2054574c2802a2"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/01-tien-trinh/2026-12-06-wb-03.md": {
+    "mtime": 1796547175.7097232,
+    "seen": 1796960199.5141919,
+    "ast_hash": "44129ef06707420ed5186828c6d74a2b",
+    "semantic_hash": "44129ef06707420ed5186828c6d74a2b"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/01-tien-trinh/2026-12-07-wb-04.md": {
+    "mtime": 1796628203.3959908,
+    "seen": 1796960199.5141928,
+    "ast_hash": "8b6b74a452ca8eef17c984a3770201ad",
+    "semantic_hash": "8b6b74a452ca8eef17c984a3770201ad"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/01-tien-trinh/2026-12-07-wb-05.md": {
+    "mtime": 1796629559.8472714,
+    "seen": 1796960199.5141928,
+    "ast_hash": "a4398e2b8b100ae50d126fa75b9f5051",
+    "semantic_hash": "a4398e2b8b100ae50d126fa75b9f5051"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/01-tien-trinh/2026-12-08-wb-06.md": {
+    "mtime": 1796631808.2048616,
+    "seen": 1796960199.514194,
+    "ast_hash": "eb62249f9dec34bf66bc69c16d9a6124",
+    "semantic_hash": "eb62249f9dec34bf66bc69c16d9a6124"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/01-tien-trinh/ke-hoach-va-tien-do.md": {
+    "mtime": 1796268717.0614996,
+    "seen": 1796960199.514195,
+    "ast_hash": "b823d0461f49f6f22a77d26ee0442cd9",
+    "semantic_hash": "b823d0461f49f6f22a77d26ee0442cd9"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/01-tien-trinh/nhat-ky-lam-viec.md": {
+    "mtime": 1796383069.797716,
+    "seen": 1796960199.514195,
+    "ast_hash": "ee434b8ff5322f5f81fa9a9283817028",
+    "semantic_hash": "ee434b8ff5322f5f81fa9a9283817028"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/02-y-tuong/danh-sach-y-tuong.md": {
+    "mtime": 1796268741.965839,
+    "seen": 1796960199.514196,
+    "ast_hash": "53bebe3e39b2bcfc03086af89e8ce5f8",
+    "semantic_hash": "53bebe3e39b2bcfc03086af89e8ce5f8"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/03-loi-va-khac-phuc/nhat-ky-loi.md": {
+    "mtime": 1796268743.233562,
+    "seen": 1796960199.514197,
+    "ast_hash": "0b026f5a0e77928de83072c4afbfadfa",
+    "semantic_hash": "0b026f5a0e77928de83072c4afbfadfa"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-06-review-wb-02.md": {
+    "mtime": 1796546878.859484,
+    "seen": 1796960199.514198,
+    "ast_hash": "10c0b19c22aef8cb0a8371460d2c0bb6",
+    "semantic_hash": "10c0b19c22aef8cb0a8371460d2c0bb6"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-06-review-wb-03.md": {
+    "mtime": 1796547927.6374137,
+    "seen": 1796960199.514199,
+    "ast_hash": "ce201d463b949032043ac54504e56816",
+    "semantic_hash": "ce201d463b949032043ac54504e56816"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-06-wb-02.md": {
+    "mtime": 1796546447.5112085,
+    "seen": 1796960199.514199,
+    "ast_hash": "4d2232522394fd4f3bff18dce5049796",
+    "semantic_hash": "4d2232522394fd4f3bff18dce5049796"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-06-wb-03.md": {
+    "mtime": 1796547183.7854707,
+    "seen": 1796960199.5142,
+    "ast_hash": "f836f854035a502005aceb33a8963a3b",
+    "semantic_hash": "f836f854035a502005aceb33a8963a3b"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-07-oc-01.md": {
+    "mtime": 1796633300.6547399,
+    "seen": 1796960199.5142012,
+    "ast_hash": "dfbaac95ea2f3de2bfa7d4021d521ddc",
+    "semantic_hash": "dfbaac95ea2f3de2bfa7d4021d521ddc"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-07-oc-02.md": {
+    "mtime": 1796646961.1190553,
+    "seen": 1796960199.514202,
+    "ast_hash": "bafca0a246c625735ecfa345677148db",
+    "semantic_hash": "bafca0a246c625735ecfa345677148db"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-07-oc-02r.md": {
+    "mtime": 1796646956.0817962,
+    "seen": 1796960199.514202,
+    "ast_hash": "a4ab2fa0c32cf7f2f643793591d98671",
+    "semantic_hash": "a4ab2fa0c32cf7f2f643793591d98671"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-07-oc-03.md": {
+    "mtime": 1796695921.0732884,
+    "seen": 1796960199.5142028,
+    "ast_hash": "477ba00d5b3527e029f2e137f85a22da",
+    "semantic_hash": "477ba00d5b3527e029f2e137f85a22da"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-07-oc-04.md": {
+    "mtime": 1796698060.790277,
+    "seen": 1796960199.5142038,
+    "ast_hash": "3ccdaac10a38960b2a677bfd3ff657c3",
+    "semantic_hash": "3ccdaac10a38960b2a677bfd3ff657c3"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-07-review-oc-02.md": {
+    "mtime": 1796647094.5446432,
+    "seen": 1796960199.514205,
+    "ast_hash": "3fb95eab9c71a33380029b74724616df",
+    "semantic_hash": "3fb95eab9c71a33380029b74724616df"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-07-review-oc-03.md": {
+    "mtime": 1796648219.555283,
+    "seen": 1796960199.514206,
+    "ast_hash": "9683f7fc823612418d9c743923e6fb01",
+    "semantic_hash": "9683f7fc823612418d9c743923e6fb01"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-07-review-wb-04.md": {
+    "mtime": 1796628446.6436303,
+    "seen": 1796960199.514206,
+    "ast_hash": "40f41e1e17eb70e56ee9973e7b0e72a9",
+    "semantic_hash": "40f41e1e17eb70e56ee9973e7b0e72a9"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-07-review-wb-05.md": {
+    "mtime": 1796629733.7523198,
+    "seen": 1796960199.514207,
+    "ast_hash": "bb4892e76d49816c4063f611a597832c",
+    "semantic_hash": "bb4892e76d49816c4063f611a597832c"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-07-review-wb-06.md": {
+    "mtime": 1796645384.0275126,
+    "seen": 1796960199.514208,
+    "ast_hash": "abce76bbd52cfe5431f0dd53fa2b7071",
+    "semantic_hash": "abce76bbd52cfe5431f0dd53fa2b7071"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-07-wb-04.md": {
+    "mtime": 1796628188.2681136,
+    "seen": 1796960199.514209,
+    "ast_hash": "ad1ec11cc5342e8a928b2a73da235fe0",
+    "semantic_hash": "ad1ec11cc5342e8a928b2a73da235fe0"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-07-wb-05.md": {
+    "mtime": 1796629570.0578394,
+    "seen": 1796960199.514209,
+    "ast_hash": "668f4f8b0fb91227429ef2046c0e8859",
+    "semantic_hash": "668f4f8b0fb91227429ef2046c0e8859"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-08-oc-04r.md": {
+    "mtime": 1796698731.754511,
+    "seen": 1796960199.51421,
+    "ast_hash": "d76ea54c556b8fd0b93c8b928bf82e0e",
+    "semantic_hash": "d76ea54c556b8fd0b93c8b928bf82e0e"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-08-oc-05.md": {
+    "mtime": 1796699989.7329438,
+    "seen": 1796960199.5142112,
+    "ast_hash": "f4e11948b72a52330d15b869065fd68c",
+    "semantic_hash": "f4e11948b72a52330d15b869065fd68c"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-08-oc-05r.md": {
+    "mtime": 1796782042.9433584,
+    "seen": 1796960199.5142121,
+    "ast_hash": "fe8294e071b97a140803ea034862a2a4",
+    "semantic_hash": "fe8294e071b97a140803ea034862a2a4"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-08-oc-05r2.md": {
+    "mtime": 1796784095.0873013,
+    "seen": 1796960199.5142121,
+    "ast_hash": "5c128590c0efa042df62b47451b1aadb",
+    "semantic_hash": "5c128590c0efa042df62b47451b1aadb"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-08-review-oc-04.md": {
+    "mtime": 1796698515.9107113,
+    "seen": 1796960199.514213,
+    "ast_hash": "d212a39c96b997923147e28081493c42",
+    "semantic_hash": "d212a39c96b997923147e28081493c42"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-08-review-oc-05.md": {
+    "mtime": 1796700324.5366187,
+    "seen": 1796960199.5142138,
+    "ast_hash": "79c09a47c7349a407f497b8f154e3b47",
+    "semantic_hash": "79c09a47c7349a407f497b8f154e3b47"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-08-wb-06.md": {
+    "mtime": 1796631832.4337375,
+    "seen": 1796960199.5142138,
+    "ast_hash": "898a727cee38ed5a4df45af1f848e9a6",
+    "semantic_hash": "898a727cee38ed5a4df45af1f848e9a6"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-09-oc-05r3.md": {
+    "mtime": 1796784003.4935,
+    "seen": 1796960199.514215,
+    "ast_hash": "e0550dbb32787f7ec5c0d34197e708a5",
+    "semantic_hash": "e0550dbb32787f7ec5c0d34197e708a5"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-09-oc-05r4.md": {
+    "mtime": 1796784732.3379664,
+    "seen": 1796960199.514216,
+    "ast_hash": "185ab92de79a494e4522f0d5215867af",
+    "semantic_hash": "185ab92de79a494e4522f0d5215867af"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-09-oc-06.md": {
+    "mtime": 1796786191.337982,
+    "seen": 1796960199.514217,
+    "ast_hash": "bf5c1fbc0c4c6e5aa2177ea9a6875ed7",
+    "semantic_hash": "bf5c1fbc0c4c6e5aa2177ea9a6875ed7"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-09-oc-06r.md": {
+    "mtime": 1796786162.237929,
+    "seen": 1796960199.514217,
+    "ast_hash": "eae6d989e00a52eb4d713f4ae75c3d56",
+    "semantic_hash": "eae6d989e00a52eb4d713f4ae75c3d56"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-09-review-oc-05r3.md": {
+    "mtime": 1796784216.4938016,
+    "seen": 1796960199.514218,
+    "ast_hash": "900e6b37144169a6c2df333eaa4fa8e2",
+    "semantic_hash": "900e6b37144169a6c2df333eaa4fa8e2"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-09-review-oc-05r4.md": {
+    "mtime": 1796784908.4892845,
+    "seen": 1796960199.514219,
+    "ast_hash": "4048e11e016039582920b5a349c9362f",
+    "semantic_hash": "4048e11e016039582920b5a349c9362f"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-09-review-oc-06.md": {
+    "mtime": 1796785756.650939,
+    "seen": 1796960199.514219,
+    "ast_hash": "0be44d59beaf832359b2f239a15217aa",
+    "semantic_hash": "0be44d59beaf832359b2f239a15217aa"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-oc-07.md": {
+    "mtime": 1796874778.4478548,
+    "seen": 1796960199.51422,
+    "ast_hash": "cc9ffcbcfc93eee8e88660a9cc0ed8fb",
+    "semantic_hash": "cc9ffcbcfc93eee8e88660a9cc0ed8fb"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-review-oc-06r.md": {
+    "mtime": 1796873658.8395002,
+    "seen": 1796960199.514221,
+    "ast_hash": "ca46609bbd03b819acceb45d6fd29f44",
+    "semantic_hash": "ca46609bbd03b819acceb45d6fd29f44"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-review-oc-07.md": {
+    "mtime": 1796876253.2520485,
+    "seen": 1796960199.5142221,
+    "ast_hash": "cde2f3d2118d4266bd7f68aa8255dc77",
+    "semantic_hash": "cde2f3d2118d4266bd7f68aa8255dc77"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-review-sub-01-03.md": {
+    "mtime": 1796898728.8697028,
+    "seen": 1796960199.5142221,
+    "ast_hash": "33e459fc55afa423866ef7f16ef3e60d",
+    "semantic_hash": "33e459fc55afa423866ef7f16ef3e60d"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-review-sub-04-01.md": {
+    "mtime": 1796901037.0638373,
+    "seen": 1796960199.514223,
+    "ast_hash": "0a522c086b8137b0dd5064fcd9723b70",
+    "semantic_hash": "0a522c086b8137b0dd5064fcd9723b70"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-review-sub-04r-01.md": {
+    "mtime": 1796917616.8104987,
+    "seen": 1796960199.514224,
+    "ast_hash": "7d45de32c38f15a1bc96db6717aa1e92",
+    "semantic_hash": "7d45de32c38f15a1bc96db6717aa1e92"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-review-sub-05-01.md": {
+    "mtime": 1796919193.7450454,
+    "seen": 1796960199.514225,
+    "ast_hash": "c8e9a27e656b684b30f46b4553c9f22e",
+    "semantic_hash": "c8e9a27e656b684b30f46b4553c9f22e"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-review-sub-05r-01.md": {
+    "mtime": 1796919954.7750733,
+    "seen": 1796960199.514225,
+    "ast_hash": "9286c675230019e4be2304f8da80821d",
+    "semantic_hash": "9286c675230019e4be2304f8da80821d"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-review-sub-05r4-01.md": {
+    "mtime": 1796958546.8291872,
+    "seen": 1796960199.514226,
+    "ast_hash": "374edb936adc540e44d4f2585d7ca51a",
+    "semantic_hash": "374edb936adc540e44d4f2585d7ca51a"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-review-wb-09.md": {
+    "mtime": 1796894006.483443,
+    "seen": 1796960199.514227,
+    "ast_hash": "dc5eb8444d93d011d0abd70c9e80bbc8",
+    "semantic_hash": "dc5eb8444d93d011d0abd70c9e80bbc8"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-review-wb-10.md": {
+    "mtime": 1796895335.9775972,
+    "seen": 1796960199.5142279,
+    "ast_hash": "c1e941bcbfd04cd65f81f9e0603d1100",
+    "semantic_hash": "c1e941bcbfd04cd65f81f9e0603d1100"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-sub-04.md": {
+    "mtime": 1796901309.6197066,
+    "seen": 1796960199.5142279,
+    "ast_hash": "a948a610f07d2aff4cfcef77c328a2d4",
+    "semantic_hash": "a948a610f07d2aff4cfcef77c328a2d4"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-sub-05.md": {
+    "mtime": 1796918582.1896403,
+    "seen": 1796960199.51423,
+    "ast_hash": "51b54f396c46d77604d4e2c27c2950ca",
+    "semantic_hash": "51b54f396c46d77604d4e2c27c2950ca"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-sub-05r.md": {
+    "mtime": 1796920105.0173721,
+    "seen": 1796960199.51423,
+    "ast_hash": "bb0362b8c556ab22f44d32ee30df65ad",
+    "semantic_hash": "bb0362b8c556ab22f44d32ee30df65ad"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-sub-05r3.md": {
+    "mtime": 1796920690.6494484,
+    "seen": 1796960199.514231,
+    "ast_hash": "691f184d8381920fbcbbaa081182cd53",
+    "semantic_hash": "691f184d8381920fbcbbaa081182cd53"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-t4.md": {
+    "mtime": 1796895737.8480308,
+    "seen": 1796960199.5142322,
+    "ast_hash": "d86469335692776aacd7e86f14e514bb",
+    "semantic_hash": "d86469335692776aacd7e86f14e514bb"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-t6.md": {
+    "mtime": 1796896339.2350347,
+    "seen": 1796960199.514233,
+    "ast_hash": "f8347b149ee8279bab2caf53a0c73f85",
+    "semantic_hash": "f8347b149ee8279bab2caf53a0c73f85"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-t7.md": {
+    "mtime": 1796897774.0530355,
+    "seen": 1796960199.514233,
+    "ast_hash": "1199120af4740ad3b28fd6ade2bbed92",
+    "semantic_hash": "1199120af4740ad3b28fd6ade2bbed92"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-wb-09.md": {
+    "mtime": 1796893399.3212516,
+    "seen": 1796960199.514234,
+    "ast_hash": "7833822a121281f0e03152f807fb5c3b",
+    "semantic_hash": "7833822a121281f0e03152f807fb5c3b"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-wb-10.md": {
+    "mtime": 1796895336.0027747,
+    "seen": 1796960199.5142348,
+    "ast_hash": "3ac01b07a0f21e0ed6add2483c891487",
+    "semantic_hash": "3ac01b07a0f21e0ed6add2483c891487"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-10-wb-10r.md": {
+    "mtime": 1796895300.022635,
+    "seen": 1796960199.5142348,
+    "ast_hash": "17f50fee8b18b74ea4a920502762c909",
+    "semantic_hash": "17f50fee8b18b74ea4a920502762c909"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/2026-12-11-review-p2d2-final.md": {
+    "mtime": 1796958406.2488658,
+    "seen": 1796960199.514236,
+    "ast_hash": "f9e50d0bf6ff544a6fe93c9c7a836260",
+    "semantic_hash": "f9e50d0bf6ff544a6fe93c9c7a836260"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/ke-hoach-va-ket-qua-test.md": {
+    "mtime": 1796268744.1473897,
+    "seen": 1796960199.514237,
+    "ast_hash": "0983b684bc62089bd805bcbe030214a5",
+    "semantic_hash": "0983b684bc62089bd805bcbe030214a5"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/sub-06-t5-draft.md": {
+    "mtime": 1796958546.8541067,
+    "seen": 1796960199.5142379,
+    "ast_hash": "5e647e235cd2e03b93d460ee616cf6bc",
+    "semantic_hash": "5e647e235cd2e03b93d460ee616cf6bc"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/04-kiem-thu/sub-07-review-tong-p2d2.md": {
+    "mtime": 1796958567.3132489,
+    "seen": 1796960199.5142379,
+    "ast_hash": "e2b890f7266e170db533de623dbe689a",
+    "semantic_hash": "e2b890f7266e170db533de623dbe689a"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/05-do-dac-du-lieu/du-lieu-tho/README.md": {
+    "mtime": 1796268746.975827,
+    "seen": 1796960199.514239,
+    "ast_hash": "1b73fc6f37f6ac488aaad8e952611355",
+    "semantic_hash": "1b73fc6f37f6ac488aaad8e952611355"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/05-do-dac-va-du-lieu/bao-cao-do-dac.md": {
+    "mtime": 1796268745.7502441,
+    "seen": 1796960199.51424,
+    "ast_hash": "e85a92ef8ac97de85f69c2381cb09e47",
+    "semantic_hash": "e85a92ef8ac97de85f69c2381cb09e47"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/06-minh-chung/danh-muc-minh-chung.md": {
+    "mtime": 1796268748.1649225,
+    "seen": 1796960199.51424,
+    "ast_hash": "fc6ccdbc71a222a6e2be745a3d7003cd",
+    "semantic_hash": "fc6ccdbc71a222a6e2be745a3d7003cd"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/06-minh-chung/hinh-anh/README.md": {
+    "mtime": 1796268749.0279007,
+    "seen": 1796960199.514241,
+    "ast_hash": "f51dbabaa30505d6cb26cf0b2567abde",
+    "semantic_hash": "f51dbabaa30505d6cb26cf0b2567abde"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/06-minh-chung/logs/README.md": {
+    "mtime": 1796268750.074783,
+    "seen": 1796960199.514242,
+    "ast_hash": "0ee7f458f950ed4529b706405a8de612",
+    "semantic_hash": "0ee7f458f950ed4529b706405a8de612"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/07-ghi-chu-ky-thuat/ghi-chu-va-lenh-hay-dung.md": {
+    "mtime": 1796268751.279815,
+    "seen": 1796960199.5142431,
+    "ast_hash": "4ff0c84314fa9b88291f2d0bc6718d48",
+    "semantic_hash": "4ff0c84314fa9b88291f2d0bc6718d48"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/07-ghi-chu-ky-thuat/so-tay-agent.md": {
+    "mtime": 1796958282.8151333,
+    "seen": 1796960199.5142431,
+    "ast_hash": "27d335f58b3d56396262413429b5b3f6",
+    "semantic_hash": "27d335f58b3d56396262413429b5b3f6"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/README.md": {
+    "mtime": 1796268715.851446,
+    "seen": 1796960199.514244,
+    "ast_hash": "a66944cb82b4edf811c597cfcc4801d6",
+    "semantic_hash": "a66944cb82b4edf811c597cfcc4801d6"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/_templates/mau-do-dac-du-lieu.md": {
+    "mtime": 1796268767.7719517,
+    "seen": 1796960199.514245,
+    "ast_hash": "00c2a8db94550be75e9466b894dbc6bf",
+    "semantic_hash": "00c2a8db94550be75e9466b894dbc6bf"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/_templates/mau-loi-va-khac-phuc.md": {
+    "mtime": 1796268766.0956306,
+    "seen": 1796960199.514245,
+    "ast_hash": "11d2fc7b11abadb091b6508c8ffe7ec1",
+    "semantic_hash": "11d2fc7b11abadb091b6508c8ffe7ec1"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/_templates/mau-phien-lam-viec.md": {
+    "mtime": 1796268768.7102308,
+    "seen": 1796960199.514246,
+    "ast_hash": "1aa20ff346d2c0d688068e4bd2318166",
+    "semantic_hash": "1aa20ff346d2c0d688068e4bd2318166"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/_templates/mau-phien-test.md": {
+    "mtime": 1796268766.966022,
+    "seen": 1796960199.514247,
+    "ast_hash": "ac8f131982f8ccaf6f81e8fab9687620",
+    "semantic_hash": "ac8f131982f8ccaf6f81e8fab9687620"
+  },
+  "docs/03-nhat-ky-va-minh-chung/nguyen-log/_templates/mau-y-tuong.md": {
+    "mtime": 1796268765.232782,
+    "seen": 1796960199.514247,
+    "ast_hash": "b2f5e2ceafa06cb2997d2dbdc8a585e9",
+    "semantic_hash": "b2f5e2ceafa06cb2997d2dbdc8a585e9"
+  },
+  "docs/04-ban-giao/01-ban-giao-ky-thuat.md": {
+    "mtime": 1796959823.0048728,
+    "seen": 1796960199.514248,
+    "ast_hash": "eda70ad2d6c4ae7cb26e3324cc001a16",
+    "semantic_hash": "eda70ad2d6c4ae7cb26e3324cc001a16"
+  },
+  "docs/04-ban-giao/02-bao-cao-ngan-2026-12-11.md": {
+    "mtime": 1796959823.0051966,
+    "seen": 1796960199.5142488,
+    "ast_hash": "80d2bb070708f4f05900cf05759148c3",
+    "semantic_hash": "80d2bb070708f4f05900cf05759148c3"
+  },
+  "docs/04-ban-giao/03-outline-thuyet-trinh-8-10-slide.md": {
+    "mtime": 1796959823.0055206,
+    "seen": 1796960199.51425,
+    "ast_hash": "7f8d6cb836ba8f5103e903b7f1bfac8f",
+    "semantic_hash": "7f8d6cb836ba8f5103e903b7f1bfac8f"
+  },
+  "docs/04-ban-giao/04-kich-ban-demo-local-5-7-phut.md": {
+    "mtime": 1796959823.005717,
+    "seen": 1796960199.51425,
+    "ast_hash": "c1566301928f4ecd03d63e068974fcf2",
+    "semantic_hash": "c1566301928f4ecd03d63e068974fcf2"
+  },
+  "docs/04-ban-giao/05-ma-tran-yeu-cau-va-qa.md": {
+    "mtime": 1796959823.0059257,
+    "seen": 1796960199.514251,
+    "ast_hash": "37a23b67d360c9e70250972cb0f9d455",
+    "semantic_hash": "37a23b67d360c9e70250972cb0f9d455"
+  },
+  "docs/05-dinh-huong-phat-trien/01-khao-sat-hien-trang-workbuddy.md": {
+    "mtime": 1796959823.0073652,
+    "seen": 1796960199.514252,
+    "ast_hash": "7571ec2ae3e3c4d38bcea33489070e4f",
+    "semantic_hash": "7571ec2ae3e3c4d38bcea33489070e4f"
+  },
+  "docs/05-dinh-huong-phat-trien/02-danh-gia-va-ke-hoach-phat-trien.md": {
+    "mtime": 1796959823.0079162,
+    "seen": 1796960199.5142531,
+    "ast_hash": "b72c4d91b001bdc1df4ee9d571548e1d",
+    "semantic_hash": "b72c4d91b001bdc1df4ee9d571548e1d"
+  },
+  "docs/05-dinh-huong-phat-trien/03-bao-cao-ngan.md": {
+    "mtime": 1796959823.0087204,
+    "seen": 1796960199.5142531,
+    "ast_hash": "9026fdacdae9fac710021a0ecf62a427",
+    "semantic_hash": "9026fdacdae9fac710021a0ecf62a427"
+  },
+  "docs/05-dinh-huong-phat-trien/04-theo-doi-trien-khai.md": {
+    "mtime": 1796959823.0095465,
+    "seen": 1796960199.514254,
+    "ast_hash": "23aec4a447e6c1b7cec192ca71b8cb7e",
+    "semantic_hash": "23aec4a447e6c1b7cec192ca71b8cb7e"
+  },
+  "docs/05-dinh-huong-phat-trien/05-hop-dong-ack-replay-va-retry.md": {
+    "mtime": 1796959823.0113547,
+    "seen": 1796960199.514255,
+    "ast_hash": "cafdaa9aeaa187e52506c8fc704c97a4",
+    "semantic_hash": "cafdaa9aeaa187e52506c8fc704c97a4"
+  },
+  "docs/05-dinh-huong-phat-trien/06-trang-thai-ban-giao-hien-tai.md": {
+    "mtime": 1796959823.0117085,
+    "seen": 1796960199.514255,
+    "ast_hash": "297c1e0bfad6b13b1f5e504ded2f8fe2",
+    "semantic_hash": "297c1e0bfad6b13b1f5e504ded2f8fe2"
+  },
+  "docs/05-dinh-huong-phat-trien/07-ke-hoach-kiem-tra-tong-hop.md": {
+    "mtime": 1796958546.9024625,
+    "seen": 1796960199.5142558,
+    "ast_hash": "2ff1f212505097ae691110b30ff4fd0b",
+    "semantic_hash": "2ff1f212505097ae691110b30ff4fd0b"
+  },
+  "docs/05-dinh-huong-phat-trien/08-p3a-thiet-ke-trust-tls-fail-closed.md": {
+    "mtime": 1796959823.0123806,
+    "seen": 1796960199.514257,
+    "ast_hash": "47fef14254180f2a908e90de48d1b0d4",
+    "semantic_hash": "47fef14254180f2a908e90de48d1b0d4"
+  },
+  "docs/index.md": {
+    "mtime": 1796959872.15053,
+    "seen": 1796960199.514258,
+    "ast_hash": "44dc49ce3b7cc8b4c9121bfab1eb3ebb",
+    "semantic_hash": "44dc49ce3b7cc8b4c9121bfab1eb3ebb"
+  },
+  "assets/logo.png": {
+    "mtime": 1796219740.3370745,
+    "seen": 1796960199.514258,
+    "ast_hash": "5d28a9b9312c04394535e1dacd908fd8",
+    "semantic_hash": "5d28a9b9312c04394535e1dacd908fd8"
+  },
+  "website/static/img/logo.png": {
+    "mtime": 1796219740.356224,
+    "seen": 1796960199.5142589,
+    "ast_hash": "5d28a9b9312c04394535e1dacd908fd8",
+    "semantic_hash": "5d28a9b9312c04394535e1dacd908fd8"
+  }
+}

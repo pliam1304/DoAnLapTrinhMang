@@ -238,8 +238,10 @@ public sealed class TcpClientAgent
             {
                 lock (_failSafeGate)
                 {
-                    _failSafeState = _failSafeState with { Locked = false };
-                    _controlExecutor.TriggerFailSafeUnlockIfDisconnected();
+                    if (_controlExecutor.TriggerFailSafeUnlockIfDisconnected().Applied)
+                    {
+                        _failSafeState = _failSafeState with { Locked = false };
+                    }
                 }
             }
         }
@@ -895,10 +897,13 @@ public sealed class TcpClientAgent
                     {
                         if (ReferenceEquals(_failSafeState, state))
                         {
-                            _failSafeState = state with { Locked = false };
                             // Gọi trong cùng gate: LOCK mới (publish state dưới gate này) không thể
-                            // chen giữa quyết định và việc hạ cờ khóa của executor.
-                            _controlExecutor.TriggerFailSafeUnlockIfDisconnected();
+                            // chen giữa quyết định và việc hạ cờ khóa của executor. Chỉ hạ snapshot
+                            // khi adapter xác nhận side effect; unsupported OS không ACK Applied giả.
+                            if (_controlExecutor.TriggerFailSafeUnlockIfDisconnected().Applied)
+                            {
+                                _failSafeState = state with { Locked = false };
+                            }
                         }
                     }
                 }

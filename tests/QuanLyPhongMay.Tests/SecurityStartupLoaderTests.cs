@@ -94,6 +94,77 @@ public sealed class SecurityStartupLoaderTests
     }
 
     [Fact]
+    public void LanCustomAgentIdentityMismatchFailsBeforeCertificateLoad()
+    {
+        var config = new QuanLyPhongMayRuntimeConfig
+        {
+            SecurityProfile = "lan",
+            BindHost = "127.0.0.1",
+            ClusterKey = "startup-test-key",
+            CaCertificatePath = Path.Combine(Path.GetTempPath(), "qpm-agent-ca-missing.pem"),
+            AgentCertificatePath = Path.Combine(Path.GetTempPath(), "qpm-agent-missing.pem"),
+            AgentPrivateKeyPath = Path.Combine(Path.GetTempPath(), "qpm-agent-missing.key.pem"),
+            AgentIdentityType = "uri",
+            AgentIdentity = "urn:phongmay:custom:agent-01",
+            ExpectedServerIdentityType = "dns",
+            ExpectedServerIdentity = "server.lab"
+        };
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(
+            () => SecurityStartupLoader.LoadAgent(config, "agent-01"));
+
+        Assert.Contains("URI 'urn:phongmay:agent:agent-01'", error.Message);
+        Assert.DoesNotContain("CA certificate", error.Message);
+    }
+
+    [Fact]
+    public void LanDefaultAgentIdentityUsesCanonicalUriBeforeCertificateLoad()
+    {
+        var config = new QuanLyPhongMayRuntimeConfig
+        {
+            SecurityProfile = "lan",
+            BindHost = "127.0.0.1",
+            ClusterKey = "startup-test-key",
+            CaCertificatePath = Path.Combine(Path.GetTempPath(), "qpm-agent-default-ca-missing.pem"),
+            AgentCertificatePath = Path.Combine(Path.GetTempPath(), "qpm-agent-default-missing.pem"),
+            AgentPrivateKeyPath = Path.Combine(Path.GetTempPath(), "qpm-agent-default.key.pem"),
+            AgentIdentityType = "uri",
+            AgentIdentity = string.Empty,
+            ExpectedServerIdentityType = "dns",
+            ExpectedServerIdentity = "server.lab"
+        };
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(
+            () => SecurityStartupLoader.LoadAgent(config, "agent-default"));
+
+        Assert.Contains("CA certificate", error.Message);
+    }
+
+    [Fact]
+    public void LanAgentIdentityWrongKindFailsBeforeCertificateLoad()
+    {
+        var config = new QuanLyPhongMayRuntimeConfig
+        {
+            SecurityProfile = "lan",
+            BindHost = "127.0.0.1",
+            ClusterKey = "startup-test-key",
+            CaCertificatePath = Path.Combine(Path.GetTempPath(), "qpm-agent-kind-ca-missing.pem"),
+            AgentCertificatePath = Path.Combine(Path.GetTempPath(), "qpm-agent-kind-missing.pem"),
+            AgentPrivateKeyPath = Path.Combine(Path.GetTempPath(), "qpm-agent-kind.key.pem"),
+            AgentIdentityType = "dns",
+            AgentIdentity = "urn:phongmay:agent:agent-kind",
+            ExpectedServerIdentityType = "dns",
+            ExpectedServerIdentity = "server.lab"
+        };
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(
+            () => SecurityStartupLoader.LoadAgent(config, "agent-kind"));
+
+        Assert.Contains("URI 'urn:phongmay:agent:agent-kind'", error.Message);
+        Assert.DoesNotContain("CA certificate", error.Message);
+    }
+
+    [Fact]
     public async Task LanStartupCertificateCanBackAnActualHttpsLoopbackHost()
     {
         var now = DateTimeOffset.UtcNow;

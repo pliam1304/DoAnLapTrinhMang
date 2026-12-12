@@ -9,6 +9,7 @@ namespace QuanLyPhongMay.Tests;
 /// OC-05 / P2c3: watchdog liveness Agent + fail-safe unlock độc lập reconnect.
 /// Agent thật + fake framed server loopback + simulated capture/effects.
 /// </summary>
+[Collection("NetworkLifecycle")]
 public sealed class TcpClientAgentWatchdogTests
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(6);
@@ -147,10 +148,26 @@ public sealed class TcpClientAgentWatchdogTests
     {
         await using var server = new FakeServer();
         using var stop = new CancellationTokenSource();
-        // Liveness 1200 ms -> grace phiên mới = 2.4 s; Agent được tạo sớm hơn ~4 s nên cả mốc
+        // Liveness 5000 ms -> grace phiên mới = 10 s; Agent được tạo sớm hơn ~8 s nên đồng hồ
+        // global cũ đã quá hạn, còn phiên mới vẫn có đủ headroom cho scheduler của full suite.
         // _lastInboundTicks lẫn _activeSessionActivatedTicks đều đã cũ hơn grace ngay khi Run.
-        var agent = CreateAgent(server.Port, inboundLivenessTimeoutMs: 1200, failSafeUnlockSeconds: 30);
-        await Task.Delay(TimeSpan.FromSeconds(4));
+        var agent = CreateAgent(server.Port, inboundLivenessTimeoutMs: 5000, failSafeUnlockSeconds: 30);
+        await Task.Delay(TimeSpan.FromSeconds(8));
+
+        // Không để scheduler delay phần setup qua hết grace: dừng đúng decision đầu tiên,
+        // hoàn tất handshake rồi mới cho watchdog đánh giá phiên mới.
+        var watchdogDecisionEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseWatchdogDecision = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int firstDecision = 0;
+        agent.WatchdogBeforeDecisionForTest = async ct =>
+        {
+            if (Interlocked.Exchange(ref firstDecision, 1) == 0)
+            {
+                watchdogDecisionEntered.TrySetResult();
+                await releaseWatchdogDecision.Task.WaitAsync(ct);
+            }
+        };
+        agent.ReconnectDelayForTest = (_, ct) => Task.Delay(Timeout.InfiniteTimeSpan, ct);
 
         Task run = agent.RunAsync(stop.Token);
         try
@@ -158,10 +175,13 @@ public sealed class TcpClientAgentWatchdogTests
             ServerPeer peer = await server.AcceptAsync(Wait, "kết nối");
             await ReadHandshakeAndInitialFrameAsync(peer, "agent-watchdog");
 
-            // Quan sát gần trọn grace (2 s < 2.4 s): phiên phải còn sống, không có reconnect nào.
-            // Với đồng hồ global (đã 4 s > liveness 1.2 s), phiên bị abort ngay tick đầu -> test đỏ.
+            await watchdogDecisionEntered.Task.WaitAsync(Wait);
+            releaseWatchdogDecision.TrySetResult();
+
+            // Quan sát một phần grace (2 s < 10 s): phiên phải còn sống.
+            // Nếu đồng hồ global cũ làm abort, vòng reconnect bị chặn ở seam nhưng attempt count tăng lên 2.
             await WaitNoNewConnectionAsync(server, TimeSpan.FromSeconds(2), "phiên mới bị abort trước grace của chính nó");
-            Assert.True(agent.IsConnected);
+            Assert.Equal(1, agent.ConnectionAttemptsForTest);
         }
         finally
         {

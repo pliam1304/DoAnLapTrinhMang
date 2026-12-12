@@ -1,35 +1,52 @@
 # QuanLyPhongMay
 
-Đồ án Lập trình mạng: giám sát phòng máy qua UDP discovery, TCP stream JPEG và lệnh điều khiển có ACK. Đây là ứng dụng phòng máy trong LAN; các chức năng hệ điều hành thật và nghiệm thu 30 máy cần đánh giá theo đúng nền tảng/môi trường.
+Đồ án Lập trình mạng: giám sát phòng máy bằng UDP discovery, kết nối TCP song công, truyền ảnh JPEG và điều khiển có ACK. Bản demo local chạy được với simulator; LAN thật, Windows native input/capture/UI và tải 30 máy vật lý vẫn phải nghiệm thu riêng trên môi trường đích.
 
-## Chạy demo local
+## Chạy nhanh
 
-Cần .NET SDK 10 để build solution `.slnx`; các project target .NET 8.
+Code target **.NET 8**, còn solution `.slnx` cần **.NET SDK 10** để build/điều phối.
 
 ```sh
 dotnet build QuanLyPhongMay.slnx
 dotnet run --project src/QuanLyPhongMay.Server
 ```
 
-Mở `http://127.0.0.1:5050`. Profile mặc định `dev` chỉ bind loopback. Để thêm Agent giả lập, trong terminal khác:
+Mở dashboard tại `http://127.0.0.1:5050` (profile `dev`, loopback). Server đã có simulator nội bộ; không cần mở thêm Agent trùng ID. Xem [hướng dẫn Windows](docs/04-ban-giao/06-huong-dan-chay-va-test-windows.md) để cấu hình môi trường và chạy Agent ngoài tiến trình.
 
-```sh
-dotnet run --project src/QuanLyPhongMay.Agent -- --simulate 10 --server 127.0.0.1
+Profile `lan` yêu cầu CA, certificate/key, identity và cluster key hợp lệ trước khi mở listener. Xem [hướng dẫn cài đặt](docs/02-ket-qua-dat-duoc/04-huong-dan-cai-dat-khoi-chay.md) và [cấu hình bảo mật local/LAN](docs/05-dinh-huong-phat-trien/10-huong-dan-cau-hinh-bao-mat-local-lan.md). Không expose profile `dev` ra LAN.
+
+## Mô hình mạng
+
+```mermaid
+flowchart LR
+    A[Agent / simulator] -- "UDP ANNOUNCE<br/>heartbeat :9999" --> S[Server]
+    S -- "UDP DISCOVER<br/>broadcast :9999" --> A
+    A <-->|"TCP song công :8888<br/>HANDSHAKE · JPEG · command · ACK"| S
+    S <--> D[Dashboard HTTP :5050<br/>HTTPS ở profile lan]
 ```
 
-Để chạy LAN, cần provision CA và certificate riêng cho Server/Agent, đặt profile `lan`, cấu hình các identity và cluster key. Xem [hướng dẫn cài đặt](docs/02-ket-qua-dat-duoc/04-huong-dan-cai-dat-khoi-chay.md) và [cấu hình bảo mật local/LAN](docs/05-dinh-huong-phat-trien/10-huong-dan-cau-hinh-bao-mat-local-lan.md). Không expose HTTP profile dev ra mạng.
+UDP broadcast không bảo đảm giao hàng, thứ tự hay chống giả mạo; nó chỉ mang `DISCOVER`/`ANNOUNCE` và heartbeat để gợi ý endpoint, sau đó Server vẫn phải kiểm tra handshake, identity và quyền. `ANNOUNCE` hiện mang `ClientId`, hostname, OS, địa chỉ IP, kích thước màn hình, trạng thái lock/simulator, timestamp và auth tag; TCP port dùng theo cấu hình discovery hiện hành, không phải một trường trong ANNOUNCE.
 
-## Kiểm thử
+TCP là byte stream nên một lần `Write` không đồng nghĩa một packet đến nguyên vẹn. `PacketFramer` dùng magic `[AA55]`, `PacketType`, độ dài payload big-endian và payload để xử lý dính/tách byte; payload JPEG có thể bị chia qua nhiều lần đọc nhưng được tái lập thành một `SCREEN_FRAME`. `LatestFrameSlot` ưu tiên frame mới nhất để tránh dồn trễ, còn command/ACK được giữ theo `ClientId`, command ID và attempt.
+
+Ví dụ trên lớp: Server phát `DISCOVER`, Agent trả `ANNOUNCE` với metadata nhận diện, sau đó Agent mở TCP theo port đã cấu hình và gửi `HANDSHAKE` + frame JPEG đầu tiên. Khi giáo viên bấm LOCK, Server ghi lệnh vào ledger; Agent kiểm tra dedup/attempt, áp dụng simulator policy hoặc báo unsupported native OS, rồi trả `ACK`. Mất kết nối kích hoạt watchdog/fail-safe theo snapshot; retry phải giữ đúng `ClientId`, command ID và attempt.
+
+## Kiểm thử và giới hạn
 
 ```sh
 dotnet test tests/QuanLyPhongMay.Tests/QuanLyPhongMay.Tests.csproj
 ```
 
-CI workflow ở `.github/workflows/ci.yml` chạy restore, Release build và full test. LAN thật, Windows input/capture hooks và tải 30 máy vật lý chưa được xác nhận bởi test local.
+CI ở `.github/workflows/ci.yml` chạy restore, Release build và test. Test local không tự chứng minh UDP hai host, certificate provisioning/rotation, Windows input hook, native alert/capture, firewall/NIC hay benchmark 1/10/30 máy vật lý.
 
-## Hồ sơ
+## Hồ sơ báo cáo
 
+- [Tổng quan chức năng](docs/06-bao-cao-mon-hoc/01-tong-quan-chuc-nang.md)
+- [Chi tiết chức năng](docs/06-bao-cao-mon-hoc/02-chi-tiet-chuc-nang.md)
+- [Câu hỏi ôn tập và bảo vệ](docs/06-bao-cao-mon-hoc/03-cau-hoi-on-tap-va-bao-ve.md)
+- [Nội dung sơ đồ](docs/06-bao-cao-mon-hoc/04-noi-dung-so-do.md)
+- [Nội dung báo cáo Word](docs/06-bao-cao-mon-hoc/05-noi-dung-bao-cao-word.md)
+- [Tuyên bố AI và vai trò sinh viên](docs/06-bao-cao-mon-hoc/06-tuyen-bo-ai-va-vai-tro-sinh-vien.md)
 - [Tài liệu dự án](docs/README.md)
-- [Báo cáo ngắn](docs/04-ban-giao/02-bao-cao-ngan-2026-12-11.md)
-- [Trạng thái và bàn giao agent](docs/05-dinh-huong-phat-trien/09-ban-giao-agent-tiep-quan.md)
-
+- [Bàn giao kỹ thuật](docs/04-ban-giao/01-ban-giao-ky-thuat.md)
+- [Trạng thái bàn giao agent](docs/05-dinh-huong-phat-trien/09-ban-giao-agent-tiep-quan.md)

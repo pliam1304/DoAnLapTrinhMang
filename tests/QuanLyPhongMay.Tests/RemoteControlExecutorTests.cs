@@ -188,6 +188,37 @@ public sealed class RemoteControlExecutorTests
     }
 
     [Fact]
+    public async Task RealInputLockWithoutOsAdapterFailsWithoutAppliedAckOrStateChange()
+    {
+        var acks = new List<AckResponsePayload>();
+        var executor = new RemoteControlExecutor(
+            "real-01", "REAL-01", isSimulated: false,
+            ack => { acks.Add(ack); return Task.CompletedTask; });
+
+        RemoteControlExecutor.CommandDisposition disposition = await executor.ExecuteLockCommandAsync(
+            new LockInputPayload { CommandId = "real-lock", Locked = true });
+
+        Assert.Equal(RemoteControlExecutor.CommandDisposition.Rejected, disposition);
+        Assert.False(executor.IsLocked);
+        Assert.Contains(acks, ack => !ack.Success && ack.Detail.Contains("unsupported-real-input-lock", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task InputLockDuplicateDoesNotInvokeAdapterTwice()
+    {
+        var adapter = new CountingInputLockAdapter();
+        var executor = new RemoteControlExecutor(
+            "sim-01", "SIM-01", isSimulated: true, _ => Task.CompletedTask,
+            inputLockAdapter: adapter);
+
+        await executor.ExecuteLockCommandAsync(new LockInputPayload { CommandId = "same-lock", Locked = true });
+        await executor.ExecuteLockCommandAsync(new LockInputPayload { CommandId = "same-lock", Locked = true, Attempt = 1 });
+
+        Assert.Equal(1, adapter.SetLockedCalls);
+        Assert.True(executor.IsLocked);
+    }
+
+    [Fact]
     public async Task TriggerFailSafeUnlockIfDisconnected_UnlocksLockedWorkstation()
     {
         var executor = new RemoteControlExecutor("sim-may-01", "MAY-01", isSimulated: true, _ => Task.CompletedTask);
@@ -257,6 +288,98 @@ public sealed class RemoteControlExecutorTests
         Assert.Equal("THÔNG BÁO THI", executor.ActiveAlertTitle);
         Assert.Equal("Còn 5 phút", executor.ActiveAlertMessage);
         await Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task RealAlertWithoutNativeUiFailsAsAlertReadAndDoesNotStartOverlay()
+    {
+        var ackTcs = new TaskCompletionSource<AckResponsePayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executor = new RemoteControlExecutor(
+            "real-01", "REAL-01", isSimulated: false,
+            ack =>
+            {
+                ackTcs.TrySetResult(ack);
+                return Task.CompletedTask;
+            });
+
+        RemoteControlExecutor.CommandDisposition disposition = executor.ExecuteEmergencyAlert(
+            new EmergencyAlertPayload
+            {
+                AlertId = "real-alert",
+                Title = "Native UI required",
+                Message = "Not shown",
+                RequireAck = true
+            });
+
+        Assert.Equal(RemoteControlExecutor.CommandDisposition.Rejected, disposition);
+        Assert.Null(executor.ActiveAlertTitle);
+        AckResponsePayload failure = await ackTcs.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal("ALERT_READ", failure.CommandType);
+        Assert.False(failure.Success);
+        Assert.Contains("unsupported-real-alert-ui", failure.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RealAlertFailureDuplicateStaysFailedAndDoesNotStartOverlay()
+    {
+        var acks = new List<AckResponsePayload>();
+        var twoAcks = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executor = new RemoteControlExecutor(
+            "real-01", "REAL-01", isSimulated: false,
+            ack =>
+            {
+                acks.Add(ack);
+                if (acks.Count == 2) twoAcks.TrySetResult();
+                return Task.CompletedTask;
+            });
+
+        var alert = new EmergencyAlertPayload
+        {
+            AlertId = "real-alert-duplicate",
+            Title = "Native UI required",
+            Message = "Not shown",
+            RequireAck = true
+        };
+        executor.ExecuteEmergencyAlert(alert);
+        executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
+        {
+            AlertId = alert.AlertId,
+            Title = alert.Title,
+            Message = alert.Message,
+            RequireAck = alert.RequireAck,
+            Attempt = 1
+        });
+
+        await twoAcks.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(2, acks.Count);
+        Assert.All(acks, ack => Assert.False(ack.Success));
+        Assert.All(acks, ack => Assert.Contains("unsupported-real-alert-ui", ack.Detail, StringComparison.Ordinal));
+        Assert.Null(executor.ActiveAlertTitle);
+    }
+
+    [Fact]
+    public void AlertNoAckConflictAndCapacityDoNotEmitAlertRead()
+    {
+        var acks = new List<AckResponsePayload>();
+        var executor = new RemoteControlExecutor(
+            "sim-01", "SIM-01", isSimulated: true,
+            ack => { acks.Add(ack); return Task.CompletedTask; },
+            dedupCapacity: 1);
+
+        executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
+        {
+            AlertId = "alert-a", Title = "A", Message = "A", RequireAck = false
+        });
+        executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
+        {
+            AlertId = "alert-a", Title = "B", Message = "B", RequireAck = false
+        });
+        executor.ExecuteEmergencyAlert(new EmergencyAlertPayload
+        {
+            AlertId = "alert-b", Title = "B", Message = "B", RequireAck = false
+        });
+
+        Assert.Empty(acks);
     }
 
     [Fact]
@@ -985,6 +1108,17 @@ public sealed class RemoteControlExecutorTests
             capacity,
             retention,
             delay);
+    }
+
+    private sealed class CountingInputLockAdapter : IInputLockAdapter
+    {
+        public int SetLockedCalls { get; private set; }
+
+        public InputLockResult SetLocked(bool locked)
+        {
+            SetLockedCalls++;
+            return InputLockResult.Success;
+        }
     }
 
     private sealed class FakeClock

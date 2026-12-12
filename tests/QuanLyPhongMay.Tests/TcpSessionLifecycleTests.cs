@@ -16,6 +16,7 @@ namespace QuanLyPhongMay.Tests;
 /// Regression cho vòng đời phiên TCP phía Server (P1a): thay phiên cùng ClientId, EOF,
 /// cancel và dừng server — kể cả phiên chưa handshake. Chỉ dùng loopback + cổng do OS cấp.
 /// </summary>
+[Collection("NetworkLifecycle")]
 public sealed class TcpSessionLifecycleTests
 {
     [Fact]
