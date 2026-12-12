@@ -34,7 +34,7 @@ Build Server Mac và Agent Windows từ cùng nhánh, với `dotnet build -c Rel
 | Ca kiểm thử | Quan sát |
 |---|---|
 | Đăng ký và ảnh lưới | TCP TLS 1.2 thành công. Chrome đăng nhập Host và giải mã ảnh desktop Windows, ảnh mẫu 444×269. Nhật ký Server ghi thêm 5 JPEG sau khoảng 5,2 giây. |
-| Xem riêng | Nhận 39 khung MJPEG trong cửa sổ đo 3 giây, xấp xỉ 13 FPS. Với hai máy giả lập bản Release, đo 37 khung trong khoảng 2 giây, máy thứ hai ngừng gửi và cả hai quay về lưới khi đóng luồng. |
+| Xem riêng | Nhận 39 khung MJPEG trong cửa sổ đo 3 giây, xấp xỉ 13 FPS. Trong Chrome, chọn ảnh 444 px để mở ảnh xem riêng 888 px, rồi nhấn Escape để trở về lưới. Với hai máy giả lập bản Release, đo 37 khung trong khoảng 2 giây, máy thứ hai ngừng gửi và cả hai quay về lưới khi đóng luồng. |
 | Tắt demo và hủy | Dashboard ghi bắt đầu đếm ngược 15 giây ở chế độ demo. Lệnh hủy nhận ACK và bỏ trạng thái chờ. |
 | Hủy tắt thật | Hủy một lệnh tắt thật 30 giây trước hạn. Agent nhận lệnh mới sau khi hủy. |
 | Tắt thật | Lệnh mới đếm ngược 5 giây, Server nhận `SHUTDOWN_COMPLETED` thành công lúc 14:18:40. UTM chuyển từ `started` sang `stopped`, sau đó được khởi động lại. Agent kết nối mTLS trở lại lúc 14:20:26. |

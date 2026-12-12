@@ -382,6 +382,13 @@ function closeZoomModal() {
   document.getElementById('zoom-modal').classList.remove('open');
 }
 
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && zoomedClientId &&
+      !document.querySelector('.modal-backdrop.open:not(#zoom-modal)')) {
+    closeZoomModal();
+  }
+});
+
 function updateZoomModalIfOpen() {
   if (!zoomedClientId) return;
   const ws = workstationsCache.find((w) => w.clientId === zoomedClientId);
