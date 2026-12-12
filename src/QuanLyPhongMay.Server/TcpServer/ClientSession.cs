@@ -206,9 +206,15 @@ public sealed class ClientSession : IAsyncDisposable
             // Vòng nào kết thúc trước cũng kết thúc phiên; vòng còn lại được cancel và chờ ở finally.
             await Task.WhenAny(readTask, pingTask).ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex)
         {
-            _telemetry.Trace("TCP", $"Session interrupted peer={RemoteIp}; socket/authentication/cancellation ended session");
+            // Keep the failure reason in the grouped diagnostic log. The previous generic message made
+            // a real Windows/UTM mTLS failure indistinguishable from a normal disconnect.
+            string detail = ex is OperationCanceledException
+                ? "cancelled/timeout"
+                : $"{ex.GetType().Name}: {SanitizeDiagnostic(ex.Message)}";
+            _telemetry.Trace("AUTH", $"Session failed peer={RemoteIp}; {detail}");
+            _telemetry.Trace("TCP", $"Session interrupted peer={RemoteIp}; {detail}");
         }
         finally
         {
@@ -248,6 +254,17 @@ public sealed class ClientSession : IAsyncDisposable
                 // Stream ownership ends only after both session tasks have joined.
             }
         }
+    }
+
+    private static string SanitizeDiagnostic(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return "no message";
+        }
+
+        string compact = string.Join(' ', message.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return compact.Length <= 300 ? compact : compact[..300] + "...";
     }
 
     private bool ValidateClientCertificate(

@@ -324,9 +324,13 @@ public sealed class TcpClientAgent
             {
                 // Stop: finally dọn phiên rồi thoát khỏi vòng.
             }
-            catch
+            catch (Exception ex)
             {
-                // Kết nối thất bại hoặc bị ngắt -> chuyển sang chờ kết nối lại.
+                // TLS failures used to be silent on the Agent, leaving only an EOF on the Server.
+                // Report the type and a bounded, single-line message without certificate/key contents.
+                string detail = string.Join(' ', ex.Message.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+                if (detail.Length > 300) detail = detail[..300] + "...";
+                Console.Error.WriteLine($"[TCP Reconnect] {ex.GetType().Name}: {detail}");
             }
             finally
             {

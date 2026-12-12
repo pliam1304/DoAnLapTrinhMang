@@ -1,20 +1,20 @@
-# Chạy Mac Server và Windows 11 UTM Client qua Tailscale
+# Chạy Mac Server và Windows 11 UTM Client trên cùng LAN
 
-Ngày soạn: 12/12/2026. Đây là hướng dẫn thao tác, chưa phải biên bản kiểm thử trên VM. Tiếp nối [hướng dẫn Tailscale](10-demo-mang-rieng-tailscale.md).
+Ngày cập nhật: 12/12/2026. Đây là hướng dẫn thao tác, chưa phải biên bản kiểm thử trên VM. Không cần Tailscale. Hai máy dùng IP khác nhau trong cùng subnet; tuyệt đối không đặt trùng IP.
 
 ## 1. Mục tiêu và giới hạn
 
 ```text
 Mac hiện tại                         Windows 11 trong UTM
 Server .NET + Dashboard HTTPS        Agent .NET
-Tailscale IP của Mac  <------------>  Tailscale IP của Windows
+IP LAN của Mac  <------------>  IP LAN của Windows
 TCP 8888: mTLS, JPEG, heartbeat, lệnh và ACK
 TCP 5050: Dashboard HTTPS (mở trên Mac)
 ```
 
-Chạy **một Server trên Mac, một Agent trong Windows**. Không chạy launcher simulator trên Mac. Windows cần cài Tailscale riêng và tham gia cùng tailnet; cài ở Mac chưa đủ.
+Chạy **một Server trên Mac, một Agent trong Windows**. Không chạy launcher simulator trên Mac. Dùng mạng UTM Bridged để Windows tham gia LAN của Mac.
 
-Tailscale là mạng riêng định tuyến IP, không phải LAN Ethernet lớp 2. Ca này dùng `--server` để kiểm tra đường TCP; **không nghiệm thu UDP broadcast tự phát hiện qua Tailscale**. Muốn nghiệm thu UDP cần ca riêng trên LAN phù hợp.
+Ca chính chạy Agent không có `--server`: Server phát UDP DISCOVER, Agent nhận và gửi ANNOUNCE, sau đó thiết lập TCP mTLS. Cần quan sát cả UDP lẫn TCP để nghiệm thu discovery tự động.
 
 Ở source hiện tại, Agent Windows thật vẫn có các giới hạn:
 
@@ -26,7 +26,7 @@ Một VM chạy chung tài nguyên với Server chỉ đủ kiểm tra chức n�
 
 ## 2. Chuẩn bị UTM, SDK và source
 
-1. Tắt VM trước khi sửa cấu hình UTM. Chọn mạng **Shared Network** phù hợp backend đang dùng, để Windows truy cập Internet qua Mac. Không cần bridged hay port forwarding cho mô hình hai node Tailscale. Tên lựa chọn tùy backend: [UTM QEMU network](https://docs.getutm.app/settings-qemu/devices/network/network/), [UTM Apple network](https://docs.getutm.app/settings-apple/devices/network/).
+1. Tắt VM trước khi sửa cấu hình UTM. Vào Edit → Network → chọn **Bridged**, chọn interface Mac đang nối LAN. Ưu tiên Ethernet nếu có; bridge Wi-Fi có thể cần cấu hình thêm. Không bật Isolate Guest from Host. Tên lựa chọn tùy backend: [UTM QEMU network](https://docs.getutm.app/settings-qemu/devices/network/network/), [UTM Apple network](https://docs.getutm.app/settings-apple/devices/network/). Shared Network cũng cho host/guest giao tiếp trong một số backend, không được kết luận mọi Shared Network đều chặn broadcast; runbook này chọn Bridged và xác minh bằng gói tin thực tế.
 2. Khởi động Windows, kiểm tra trình duyệt truy cập Internet. Nếu chưa có mạng, xử lý driver/card mạng guest trước khi chạy ứng dụng.
 3. Cài .NET 8 SDK phù hợp kiến trúc guest, không chỉ Runtime. Windows ARM64 trên Apple Silicon dùng SDK ARM64; kiểm tra bằng `dotnet --info`. Project hiện target `net8.0`.
 4. Copy/clone cùng phiên bản dự án vào Windows, ví dụ `C:\Projects\DoAnLapTrinhMang`. Không copy `bin/obj` của Mac sang dùng như bản build Windows. Nếu Mac có sửa đổi chưa commit, chỉ checkout cùng commit chưa đủ: cần đồng bộ cả source đang test hoặc chốt một bản source chung trước.
@@ -50,37 +50,47 @@ $ClientId
 
 Ghi lại ClientId chính xác để cấp chứng thư. Ví dụ `host-win11-utm`; không dùng ví dụ nếu hostname thực khác. Không đổi tên Windows sau khi cấp cert, trừ khi cấp lại cert tương ứng.
 
-## 3. Nối hai máy vào tailnet
+## 3. Xác nhận cùng subnet và mở UDP
 
-Làm theo [cài Tailscale macOS](https://tailscale.com/docs/install/mac) và [cài Tailscale Windows](https://tailscale.com/docs/install/windows). Đăng nhập cùng tailnet, duyệt thiết bị nếu có yêu cầu. Tailnet policy phải cho Windows tới Mac TCP 8888; cho thiết bị quản trị tới Mac TCP 5050.
+Cho Windows nhận IP bằng DHCP của LAN. Ví dụ Mac `192.168.1.20/24`, Windows `192.168.1.45/24`, subnet mask `255.255.255.0`. Đây chỉ là ví dụ; không tự gán các IP này nếu mạng thật khác. Nếu cần IP ổn định, dùng DHCP reservation trên router hoặc IP tĩnh đã kiểm tra không trùng và đúng subnet/gateway. Không chỉ sửa IP để che việc bridge chưa hoạt động.
 
-Trên cả hai máy:
+Trên Mac lấy interface và địa chỉ:
 
 ```text
-tailscale ip -4
-tailscale status
+networksetup -listallhardwareports
+ifconfig
 ```
 
-Nếu CLI chưa có trong PATH, mở ứng dụng Tailscale để lấy IP và làm theo tài liệu CLI của bản đã cài; không nhầm với IP Wi-Fi Mac hay IP NAT của Windows.
+Trên Windows chạy `ipconfig /all`; đối chiếu IPv4 và subnet mask với interface Mac đã chọn. IP `169.254.x.x` thường cho thấy chưa nhận được DHCP. Nếu bridge Wi-Fi không hoạt động, kiểm tra hạn chế AP/client isolation hoặc thử Ethernet; không giả định có cùng prefix IP là broadcast chắc chắn đi được.
 
 Điền bảng trước khi tiếp tục:
 
 | Giá trị | Giá trị thật của phiên test |
 |---|---|
-| IP Tailscale Mac Server | … |
-| IP Tailscale Windows | … |
+| IP LAN Mac Server | … |
+| IP LAN Windows | … |
 | ClientId Windows | … |
 | Commit và thay đổi chưa commit | … |
 
-Trong toàn bộ ví dụ bên dưới, **thay `100.90.80.70` bằng IP Tailscale Mac thật**.
+Trong toàn bộ ví dụ bên dưới, **thay `192.168.1.20` bằng IP LAN Mac thật**.
 
 Windows:
 
 ```powershell
-tailscale ping 100.90.80.70
+ping 192.168.1.20
 ```
 
-Ghi direct hay relay theo [tài liệu loại kết nối](https://tailscale.com/docs/reference/connection-types). Ping thành công mới chứng minh kết nối Tailscale, chưa chứng minh Server mở TCP hay mTLS hợp lệ.
+Ping bị firewall chặn không tự chứng minh mạng hỏng. Kiểm tra TCP ở bước 7 và UDP bằng log/capture riêng.
+
+PowerShell Administrator trên Windows, thay IP Mac thật:
+
+```powershell
+New-NetFirewallRule -DisplayName 'PhongMay-UTM-UDP-Discovery' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 9999 -RemoteAddress 192.168.1.20 -Profile Any
+```
+
+Nếu máy có policy chặn outbound, cho phép Agent gửi UDP 9999 và nối TCP 8888 tới Mac. Trên Mac cho phép ứng dụng Server nhận UDP 9999 và TCP 8888/5050 qua firewall hiện có; không tắt toàn bộ firewall. Đặt `PHONGMAY_UDP_PORT=9999` ở cả hai process nếu `.env` đang dùng cổng khác.
+
+Để kiểm chứng, trên Mac chọn đúng interface từ `ifconfig` (ví dụ `en0`) và chạy `sudo tcpdump -ni en0 udp port 9999`. Trên Windows dùng Wireshark ở card mạng bridged, filter `udp.port == 9999`. Cần thấy DISCOVER đến Windows và ANNOUNCE trả về Mac. Capture có thể chứa thông tin nhận dạng máy, chỉ lưu phần cần cho báo cáo.
 
 ## 4. Chuẩn bị chứng thư lab trên Mac
 
@@ -89,7 +99,7 @@ Nếu nhóm đã có cert đúng CA/SAN/EKU, dùng bộ đó và bỏ qua bướ
 Trong Terminal Mac, thay hai giá trị đầu bằng dữ liệu thật:
 
 ```bash
-SERVER_IP='100.90.80.70'
+SERVER_IP='192.168.1.20'
 CLIENT_ID='host-win11-utm'
 CERT_DIR="$(mktemp -d "$HOME/phongmay-utm-certs.XXXXXX")"
 chmod 700 "$CERT_DIR"
@@ -150,7 +160,7 @@ Quay lại repo. Nếu mở Terminal mới, gán lại `CERT_DIR` bằng đườ
 ```bash
 cd /Users/caotiendattx/Developer/DoAnLapTrinhMang
 export PHONGMAY_SECURITY_PROFILE=lan
-export PHONGMAY_BIND_HOST='100.90.80.70'
+export PHONGMAY_BIND_HOST='192.168.1.20'
 export PHONGMAY_CLUSTER_KEY='<THAY-BANG-KEY-RIENG-CHUNG-HAI-MAY>'
 export PHONGMAY_ADMIN_PIN='<THAY-BANG-PIN-RIENG>'
 export PHONGMAY_REQUIRE_PIN_ON_LOCALHOST=true
@@ -177,7 +187,7 @@ lsof -nP -iTCP:8888 -sTCP:LISTEN
 lsof -nP -iTCP:5050 -sTCP:LISTEN
 ```
 
-Phải có process Server nghe trên IP đã chọn. Trong cấu hình này URL là `https://<IP-Tailscale-Mac>:5050`, không dùng `http://localhost:5050`.
+Phải có process Server nghe trên IP đã chọn. Trong cấu hình này URL là `https://<IP-LAN-Mac>:5050`, không dùng `http://localhost:5050`.
 
 ## 6. Mở bảy Terminal xem log trên Mac
 
@@ -210,7 +220,7 @@ bash scripts/demo-logs-macos.sh view '/tmp/phongmay-utm-logs.THAY-GIA-TRI-THAT' 
 |---|---|
 | Server chính | Lỗi startup, cấu hình không hợp lệ, dừng process |
 | startup | Vòng đời Server |
-| discovery | Sự kiện discovery cục bộ; không chứng minh UDP đi qua tailnet |
+| discovery | Sự kiện discovery cục bộ; theo dõi DISCOVER và ANNOUNCE qua LAN |
 | connection | Kết nối TCP/TLS, mở/đóng session |
 | heartbeat | PING/PONG, RTT và dấu hiệu mất kết nối |
 | commands | Gửi lệnh, retry, ACK và kết quả |
@@ -227,7 +237,7 @@ PowerShell tại repo, thay IP và key chung. ClientId tự tính đúng với n
 
 ```powershell
 Set-Location C:\Projects\DoAnLapTrinhMang
-$ServerIp = '100.90.80.70'
+$ServerIp = '192.168.1.20'
 $ClientId = 'host-' + [Environment]::MachineName.ToLowerInvariant()
 $env:PHONGMAY_SECURITY_PROFILE = 'lan'
 $env:PHONGMAY_BIND_HOST = '127.0.0.1'
@@ -245,17 +255,17 @@ $env:PHONGMAY_ALLOW_REAL_SHUTDOWN = 'false'
 $env:PHONGMAY_ALLOW_OS_CAPTURE = 'false'
 Test-NetConnection $ServerIp -Port 8888
 Test-NetConnection $ServerIp -Port 5050
-dotnet run --project .\src\QuanLyPhongMay.Agent\QuanLyPhongMay.Agent.csproj --no-launch-profile -- --server $ServerIp
+dotnet run --project .\src\QuanLyPhongMay.Agent\QuanLyPhongMay.Agent.csproj --no-launch-profile
 ```
 
 `TcpTestSucceeded` cần là `True` trước khi điều tra mTLS. Kết nối probe có thể tạo log TCP mở rồi đóng mà chưa handshake: đây không phải session Agent thành công.
 
-Không thêm `--simulate` hay `--name`: `--simulate` không được phép trong LAN; nhánh `--name` hiện tạo workstation synthetic. `PHONGMAY_BIND_HOST=127.0.0.1` ở Agent không đổi đích kết nối: đích do `--server` quyết định. Agent chủ động nối ra Mac nên không cần mở inbound 8888 trên Windows cho ca này.
+Không thêm `--simulate` hay `--name`: `--simulate` không được phép trong LAN; nhánh `--name` hiện tạo workstation synthetic. `PHONGMAY_BIND_HOST=127.0.0.1` ở Agent không đổi đích kết nối: đích được tìm qua UDP discovery. Agent chủ động nối ra Mac nên không cần mở inbound 8888 trên Windows cho ca này.
 
 ## 8. Mở Dashboard trên Mac
 
 1. Import **CA public `ca.pem`** của lab vào Keychain Access trên Mac, trong keychain `login`; thiết lập trust cho SSL của CA lab nếu trình duyệt yêu cầu. Không import `ca.key`.
-2. Mở `https://<IP-Tailscale-Mac>:5050`. Địa chỉ phải trùng IP SAN; kiểm tra không còn lỗi chứng thư. Không bỏ qua cảnh báo rồi ghi nhận HTTPS đạt.
+2. Mở `https://<IP-LAN-Mac>:5050`. Địa chỉ phải trùng IP SAN; kiểm tra không còn lỗi chứng thư. Không bỏ qua cảnh báo rồi ghi nhận HTTPS đạt.
 3. Đăng nhập tài khoản `admin`, mật khẩu là `PHONGMAY_ADMIN_PIN` đã đặt.
 4. Xác nhận một Agent với ClientId Windows thật xuất hiện, trạng thái online và ảnh cập nhật.
 
@@ -265,37 +275,37 @@ Nếu muốn mở Dashboard trong Windows, cần thêm CA public vào kho Truste
 
 | Bước | Thao tác | Minh chứng/kết quả cần ghi |
 |---|---|---|
-| 1 — 1 phút | Giới thiệu Mac Server, Windows UTM Agent, IP tailnet | Hai node online; nói rõ manual discovery |
+| 1 — 1 phút | Giới thiệu Mac Server, Windows UTM Agent, IP LAN | Hai IP khác nhau cùng subnet; Agent không có --server |
 | 2 — 1 phút | Chạy Agent khi Server đang chạy | TCP/TLS và đăng ký ClientId thành công, không chỉ TCP probe |
 | 3 — 2 phút | Hiển thị Dashboard và log heartbeat | Online, PING/PONG tiếp tục; ghi RTT quan sát |
 | 4 — 1 phút | Mở ảnh máy trạm/zoom nếu UI hỗ trợ | JPEG cập nhật; nói rõ ảnh dựng, chưa phải desktop Windows |
 | 5 — 2 phút | Gửi một thông báo, thử khóa/mở khóa | Đối chiếu command ID/ACK với kết quả unsupported/failed; không tuyên bố side effect thành công |
 | 6 — 1 phút | Ctrl+C Agent trong Windows | Session đóng; ghi thời gian UI chuyển offline thực tế |
 | 7 — 1 phút | Chạy lại lệnh Agent trong cùng PowerShell | Cùng ClientId kết nối lại, heartbeat phục hồi, không tăng thành hai máy giả |
-| 8 — 1 phút | Tổng kết bằng bảng pass/fail | Tách transport đạt, OS adapter còn thiếu và UDP chưa test |
+| 8 — 1 phút | Tổng kết bằng bảng pass/fail | Ghi kết quả UDP, TCP và các OS adapter riêng |
 
-Kiểm tra thêm sau demo: giữ chạy 10–15 phút, quan sát reconnect bất thường, tài nguyên Mac/VM, stream có dừng hay không. Nếu cần thử mất mạng đột ngột, ngắt Tailscale **trong VM** rồi nối lại khi bạn đang điều khiển VM bằng cửa sổ UTM; đo thời gian phát hiện thực tế, không áp ngưỡng tự suy đoán. Không nhầm graceful Ctrl+C với mất mạng đột ngột.
+Kiểm tra thêm sau demo: giữ chạy 10–15 phút, quan sát reconnect bất thường, tài nguyên Mac/VM, stream có dừng hay không. Nếu cần thử mất mạng đột ngột, ngắt card mạng **trong VM** rồi nối lại khi bạn đang điều khiển VM bằng cửa sổ UTM; đo thời gian phát hiện thực tế, không áp ngưỡng tự suy đoán. Không nhầm graceful Ctrl+C với mất mạng đột ngột.
 
 Không đưa shutdown thật vào vòng đầu. Tham khảo [runbook Windows](06-huong-dan-chay-va-test-windows.md) để tổ chức một ca riêng có lưu dữ liệu và xác nhận tác động OS khi sẵn sàng.
 
-Lời dẫn đề xuất: “Mac là Server, Windows UTM là một máy trạm riêng. Hai máy dùng mạng IP riêng Tailscale, kết nối TCP được xác thực bằng mTLS. Hôm nay kiểm tra giao thức, JPEG, heartbeat và đường lệnh/ACK. UDP broadcast và tác động Windows native được đánh giá riêng.”
+Lời dẫn đề xuất: “Mac là Server, Windows UTM là một máy trạm riêng. Hai máy dùng mạng LAN qua bridge UTM, kết nối TCP được xác thực bằng mTLS. Hôm nay kiểm tra giao thức, JPEG, heartbeat và đường lệnh/ACK. UDP broadcast tự tìm máy được đối chiếu bằng DISCOVER và ANNOUNCE; tác động Windows native được đánh giá riêng.”
 
 ## 10. Chẩn đoán theo thứ tự
 
 | Lỗi | Kiểm tra / xử lý |
 |---|---|
-| Windows không vào Internet | NIC/driver UTM, Shared Network, trước khi kiểm Tailscale |
-| Không thấy peer | Cùng tailnet, đăng nhập, approval, thiết bị online |
-| Ping được nhưng TCP fail | Server còn chạy, bind IP đúng, `lsof`, tailnet policy và firewall Mac |
+| Windows không vào Internet | NIC/driver UTM, bridge, DHCP và gateway |
+| Không thấy peer | Cùng subnet, bridge đúng interface, không có client isolation |
+| Ping được nhưng TCP fail | Server còn chạy, bind IP đúng, `lsof`, cấu hình bridge và firewall Mac |
 | Address already in use | Có Server cũ chiếm 8888/5050; dừng đúng process, không chạy hai launcher |
-| Cannot assign requested address | IP bind không thuộc Mac hoặc Tailscale chưa lên |
+| Cannot assign requested address | IP bind không thuộc Mac hoặc card mạng chưa lên |
 | TLS/cert lỗi | Đường dẫn, key tương ứng cert, CA, hạn cert, giờ hai máy, EKU và SAN |
 | TLS lên nhưng Agent không online | URI SAN đúng ClientId chữ thường, cùng cluster key, xem log handshake/console Agent |
 | Máy nhận tên host-master-pc | Biến mask chưa đặt đúng process; chạy lại Agent sau khi đặt false và dùng cert phù hợp |
-| Browser cert lỗi | Trust CA public, URL đúng IP SAN; không dùng localhost với cert chỉ có Tailscale IP |
-| Không tự tìm Server | Dùng `--server`; không chờ broadcast qua tailnet |
+| Browser cert lỗi | Trust CA public, URL đúng IP SAN; không dùng localhost với cert chỉ có IP LAN |
+| Không tự tìm Server | Kiểm capture DISCOVER và ANNOUNCE, UDP 9999, firewall, cluster key; --server chỉ dùng chẩn đoán TCP riêng |
 | Windows không bị khóa/không có popup | Giới hạn native adapter hiện tại; ghi failed/unsupported, không chỉnh firewall để chữa lỗi này |
-| Chậm, RTT cao | Direct/relay, tải host và VM, Internet; ghi điều kiện đo |
+| Chậm, RTT cao | Tải host và VM, đường mạng bridge; ghi điều kiện đo |
 
 ## 11. Lưu kết quả và kết thúc
 
@@ -307,16 +317,16 @@ Commit Mac / Windows và thay đổi chưa commit:
 macOS / UTM / Windows / kiến trúc / .NET:
 CPU, RAM cấp VM; tải nền của Mac:
 IP Server / IP Agent / ClientId:
-Tailscale direct hay relay:
+Chế độ UTM, interface, subnet mask:
 TCP / mTLS / đăng ký / JPEG / heartbeat: PASS, FAIL hoặc CHƯA TEST
 Lệnh + ACK: kết quả giao thức và tác động OS ghi riêng
 Ngắt / nối lại: thời gian và kết quả thực tế
-UDP broadcast: CHƯA TEST trong mô hình tailnet
+UDP broadcast: PASS, FAIL hoặc CHƯA TEST; đính kèm DISCOVER và ANNOUNCE
 Native capture / khóa input / alert / shutdown: trạng thái từng mục
 Log, ảnh minh chứng đã che secrets:
 Lỗi còn lại và bước tái hiện:
 ```
 
-Dừng Agent, sau đó Server bằng Ctrl+C; các cửa sổ tail dừng riêng bằng Ctrl+C. Copy log khỏi `/tmp` nếu cần giữ bằng chứng vì thư mục tạm không phải nơi lưu lâu dài. Gỡ trust CA lab khi không còn dùng, xóa private key/bản chia sẻ không cần thiết và thu hồi node tailnet demo khi phù hợp.
+Dừng Agent, sau đó Server bằng Ctrl+C; các cửa sổ tail dừng riêng bằng Ctrl+C. Copy log khỏi `/tmp` nếu cần giữ bằng chứng vì thư mục tạm không phải nơi lưu lâu dài. Gỡ trust CA lab khi không còn dùng, xóa private key/bản chia sẻ không cần thiết và vô hiệu hóa rule firewall riêng của phiên test khi không còn dùng.
 
-Hướng dẫn này đã đối chiếu cách tạo ClientId, cấu hình bảo mật, launcher log và giới hạn adapter trong source. Chưa xác nhận UTM, Tailscale, browser trust hoặc thao tác native bằng một phiên chạy thực tế trên Windows.
+Hướng dẫn này đã đối chiếu cách tạo ClientId, cấu hình bảo mật, launcher log và giới hạn adapter trong source. Chưa xác nhận UTM, UDP qua bridge, browser trust hoặc thao tác native bằng một phiên chạy thực tế trên Windows.
