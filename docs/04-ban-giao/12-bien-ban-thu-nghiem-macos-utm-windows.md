@@ -10,6 +10,130 @@ Trên Windows, `Test-NetConnection 172.20.10.4 -Port 8888` trả `TcpTestSucceed
 
 Source Windows nằm tại `C:\Projects\DoAnLapTrinhMang`; `dotnet clean`/`dotnet build` Agent thành công với 0 warning, 0 error. Source đã pull bản sửa Windows TLS ở commit `8e0bee2` trên branch `codex/nguyen-network-hardening`. Không lưu phiên bản UTM/.NET SDK hay commit chính xác của lần chạy thành công sau cùng; người lặp lại cần ghi bổ sung.
 
+## Nhật ký lệnh đã chạy và ý nghĩa
+
+Các lệnh dưới đây được trích từ terminal đã gửi trong phiên. Giá trị khóa bí mật được thay bằng `KEY-GIỐNG-MAC`, không ghi khóa thật vào tài liệu.
+
+### 1. Cấu hình Agent trên Windows
+
+```powershell
+Set-Location C:\Projects\DoAnLapTrinhMang
+$env:PHONGMAY_SECURITY_PROFILE = 'lan'
+$env:PHONGMAY_BIND_HOST = '127.0.0.1'
+$env:PHONGMAY_TCP_PORT = '8888'
+$env:PHONGMAY_UDP_PORT = '9999'
+$env:PHONGMAY_EXPECTED_SERVER_IDENTITY_TYPE = 'ip'
+$env:PHONGMAY_EXPECTED_SERVER_IDENTITY = '172.20.10.4'
+$env:PHONGMAY_CLUSTER_KEY = 'KEY-GIỐNG-MAC'
+$env:PHONGMAY_CA_CERTIFICATE_PATH = 'C:\PhongMayCerts\ca.pem'
+$env:PHONGMAY_AGENT_CERTIFICATE_PATH = 'C:\PhongMayCerts\agent.pem'
+$env:PHONGMAY_AGENT_PRIVATE_KEY_PATH = 'C:\PhongMayCerts\agent.key'
+$env:PHONGMAY_AGENT_IDENTITY_TYPE = 'uri'
+$env:PHONGMAY_MASK_HOST_IDENTITY = 'false'
+```
+
+`Set-Location` chọn đúng source. Các biến `PHONGMAY_*` chỉ có hiệu lực trong cửa sổ PowerShell hiện tại và các process con; chúng chọn profile LAN, cổng, địa chỉ Server, cluster key, CA và cặp certificate của Agent. `PHONGMAY_BIND_HOST=127.0.0.1` chỉ là địa chỉ bind cục bộ của Agent, không phải địa chỉ Server.
+
+Kiểm tra biến và file certificate:
+
+```powershell
+'[' + $env:PHONGMAY_SECURITY_PROFILE + ']'
+'[' + $env:PHONGMAY_EXPECTED_SERVER_IDENTITY + ']'
+Test-Path 'C:\PhongMayCerts\ca.pem'
+Test-Path 'C:\PhongMayCerts\agent.pem'
+Test-Path 'C:\PhongMayCerts\agent.key'
+```
+
+Kết quả đã nhận là `[lan]`, `[172.20.10.4]`, sau đó ba dòng `True`. Điều này chỉ xác nhận biến và file tồn tại; không xác nhận certificate đúng CA hay đúng SAN.
+
+### 2. Kiểm tra đường TCP trước khi chạy Agent
+
+```powershell
+Test-NetConnection 172.20.10.4 -Port 8888
+```
+
+Lệnh này thử TCP từ Windows đến cổng mTLS của Mac. Kết quả `TcpTestSucceeded : True`, `SourceAddress : 172.20.10.2`, `RemoteAddress : 172.20.10.4` chứng minh firewall/định tuyến cho phép mở socket. Nó chưa chứng minh TLS, cluster key hoặc handshake ứng dụng đúng.
+
+### 3. Kiểm tra certificate
+
+Trên Mac đã chạy:
+
+```bash
+openssl x509 -in /Users/caotiendattx/phongmay-utm-certs.kvhTpM/server.pem \\
+  -noout -dates -ext subjectAltName -ext extendedKeyUsage
+```
+
+Lệnh đọc thời hạn, SAN và EKU của certificate Server; kết quả có EKU `TLS Web Server Authentication`. Trên Windows đã dùng `certutil -dump C:\PhongMayCerts\agent.pem` để xem certificate Agent. Hai bước này giúp phân biệt lỗi certificate/SAN với lỗi giao thức, nhưng không in private key.
+
+### 4. Khởi chạy Agent
+
+```powershell
+dotnet run --project .\src\QuanLyPhongMay.Agent\QuanLyPhongMay.Agent.csproj `
+  --no-launch-profile `
+  --server 172.20.10.4
+```
+
+`--no-launch-profile` tránh biến môi trường ẩn từ `launchSettings`; `--server` chỉ định Server bằng IP để loại UDP discovery trong bài kiểm tra TCP đầu tiên. Khi thành công, terminal in:
+
+```text
+[QuanLyPhongMay.Agent] Đang khởi chạy Máy trạm thật: DESKTOP-78339H3 (172.20.10.2) -> Kết nối tới Server 172.20.10.4:8888
+[TCP Connected] DESKTOP-78339H3 (172.20.10.2) đã kết nối tới Server 172.20.10.4:8888
+```
+
+### 5. Đọc log Server trên Mac
+
+```bash
+tail -n 15 /private/tmp/phongmay-utm-logs.xT86Xa/connection.log
+tail -n 15 /private/tmp/phongmay-utm-logs.xT86Xa/auth.log
+```
+
+`tail` lấy các dòng mới nhất để đối chiếu thời điểm Agent kết nối. `connection.log` cho biết socket/TLS; `auth.log` cho biết xác thực ứng dụng. Có thể xem thêm heartbeat và luồng ảnh:
+
+```bash
+tail -n 30 /private/tmp/phongmay-utm-logs.xT86Xa/heartbeat.log
+tail -n 30 /private/tmp/phongmay-utm-logs.xT86Xa/stream.log
+```
+
+### 6. Mở Dashboard
+
+Trên Mac mở `https://172.20.10.4:5050`. Dashboard phải hiển thị máy `DESKTOP-78339H3`; bộ đếm máy trạm tăng lên và log giao thức có TCP/heartbeat/stream. Cảnh báo “Not Secure” chỉ liên quan browser chưa tin CA, không phải bằng chứng TCP thất bại.
+
+## Lỗi gặp phải, nguyên nhân và cách sửa
+
+1. `Cannot determine the frame size or a corrupted frame was received`: TCP đã nhận dữ liệu nhưng TLS/application framing chưa hợp lệ. Kiểm tra lại Agent đang nói đúng cổng `8888`, đúng profile và không chạy nhầm process; đọc log Agent cùng thời điểm thay vì kết luận chỉ từ Server.
+
+2. `Received an unexpected EOF or 0 bytes from the transport stream`: peer đóng socket trong lúc handshake. Đây là triệu chứng của lần handshake thất bại, không phải lỗi UDP. Sau khi sửa lỗi certificate/TLS, lỗi này biến mất.
+
+3. `Authentication failed because the platform does not support ephemeral keys`: Windows Schannel không chấp nhận private key ephemeral được tạo khi nạp PEM. Loader đã được sửa để đóng gói cặp PEM thành PKCS#12 và dùng `PersistKeySet` (commit `8e0bee2`), rồi build/test lại.
+
+4. Dashboard báo `Sai khóa xác thực PHONGMAY_CLUSTER_KEY`: TLS đã qua nhưng handshake ứng dụng từ chối vì Server và Agent dùng hai cluster key khác nhau. Đặt cùng một giá trị trong **hai terminal chạy process**, khởi động lại cả hai process. Kiểm tra `$env:PHONGMAY_CLUSTER_KEY` ở terminal Agent và `printf '%s\\n' "$PHONGMAY_CLUSTER_KEY"` ở đúng terminal Server; mở terminal mới không tự kế thừa biến của terminal cũ.
+
+5. Dashboard vẫn 0 dù Agent in `[TCP Connected]`: dòng console chỉ nói socket kết nối, không đủ chứng minh application handshake. Cần chờ `TLS authenticated`, `PONG accepted`, frame JPEG tăng và Dashboard có card máy trạm.
+
+## Bộ lệnh tái hiện kết nối thành công
+
+Trên Mac, trong **cùng terminal chạy Server**, đặt profile LAN, bind Server vào địa chỉ có thể nhận từ VM (`172.20.10.4` hoặc cấu hình tương đương), cổng `8888/9999/5050`, certificate Server/CA và cluster key. Khởi động Server rồi giữ terminal đó mở để không mất biến môi trường. Không đưa giá trị cluster key thật vào shell history hoặc tài liệu.
+
+Trên Windows PowerShell:
+
+```powershell
+Set-Location C:\Projects\DoAnLapTrinhMang
+$env:PHONGMAY_SECURITY_PROFILE='lan'
+$env:PHONGMAY_TCP_PORT='8888'; $env:PHONGMAY_UDP_PORT='9999'
+$env:PHONGMAY_EXPECTED_SERVER_IDENTITY_TYPE='ip'
+$env:PHONGMAY_EXPECTED_SERVER_IDENTITY='172.20.10.4'
+$env:PHONGMAY_CLUSTER_KEY='KEY-GIỐNG-MAC'
+$env:PHONGMAY_CA_CERTIFICATE_PATH='C:\PhongMayCerts\ca.pem'
+$env:PHONGMAY_AGENT_CERTIFICATE_PATH='C:\PhongMayCerts\agent.pem'
+$env:PHONGMAY_AGENT_PRIVATE_KEY_PATH='C:\PhongMayCerts\agent.key'
+$env:PHONGMAY_AGENT_IDENTITY_TYPE='uri'
+$env:PHONGMAY_MASK_HOST_IDENTITY='false'
+Test-NetConnection 172.20.10.4 -Port 8888
+dotnet run --project .\src\QuanLyPhongMay.Agent\QuanLyPhongMay.Agent.csproj --no-launch-profile --server 172.20.10.4
+```
+
+Kỳ vọng theo thứ tự: `TcpTestSucceeded : True`; Agent in `[TCP Connected]`; Server ghi `Session accepted ... tls=True` và `TLS authenticated ... Tls12`; sau đó `heartbeat.log` có `PONG accepted`, `stream.log` có `JPEG frames received total` tăng, Dashboard hiển thị máy. Chỉ khi chuỗi này đạt mới chuyển sang kiểm UDP: dừng Agent, chạy lại không có `--server`, bắt gói UDP `9999` và xác nhận DISCOVER/ANNOUNCE.
+
 ## Diễn biến lỗi và cách xử lý
 
 | Giai đoạn | Bằng chứng quan sát | Nguyên nhân đã xác định / xử lý |
