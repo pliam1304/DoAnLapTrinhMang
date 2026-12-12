@@ -67,6 +67,12 @@ public sealed class ScreenCaptureService
 
     private static async Task<byte[]?> TryCaptureRealOsScreenJpegAsync(int maxWidth, int quality, CancellationToken ct)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return await Task.Run(() => WindowsDesktopCapture.TryCaptureJpeg(maxWidth, quality), ct)
+                .ConfigureAwait(false);
+        }
+
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
         {
             return null;

@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
+
 namespace QuanLyPhongMay.Agent.Control;
 
 public readonly record struct InputLockResult(bool Applied, string? FailureCode = null)
@@ -25,6 +28,50 @@ public sealed class UnsupportedInputLockAdapter : IInputLockAdapter
     public InputLockResult SetLocked(bool locked) => InputLockResult.Unsupported();
 }
 
+/// <summary>BlockInput must be released by the same thread that acquired it.</summary>
+public sealed class WindowsInputLockAdapter : IInputLockAdapter
+{
+    private readonly BlockingCollection<(bool Locked, TaskCompletionSource<InputLockResult> Reply)> _requests = new();
+    private readonly Thread _owner;
+
+    public WindowsInputLockAdapter()
+    {
+        _owner = new Thread(Run) { IsBackground = true, Name = "PhongMay input lock owner" };
+        _owner.Start();
+    }
+
+    public InputLockResult SetLocked(bool locked)
+    {
+        if (!OperatingSystem.IsWindows()) return InputLockResult.Unsupported();
+        var reply = new TaskCompletionSource<InputLockResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _requests.Add((locked, reply));
+        return reply.Task.Wait(TimeSpan.FromSeconds(3))
+            ? reply.Task.Result
+            : InputLockResult.Unsupported("input-lock-owner-timeout");
+    }
+
+    private void Run()
+    {
+        foreach (var request in _requests.GetConsumingEnumerable())
+        {
+            try
+            {
+                request.Reply.SetResult(BlockInput(request.Locked)
+                    ? InputLockResult.Success
+                    : InputLockResult.Unsupported($"block-input-win32-{Marshal.GetLastWin32Error()}"));
+            }
+            catch (Exception ex)
+            {
+                request.Reply.SetResult(InputLockResult.Unsupported(ex.GetType().Name));
+            }
+        }
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool BlockInput([MarshalAs(UnmanagedType.Bool)] bool block);
+}
+
 public readonly record struct AlertDisplayResult(bool Applied, string? FailureCode = null)
 {
     public static AlertDisplayResult Success => new(true);
@@ -48,4 +95,27 @@ public sealed class SimulatedAlertAdapter : IAlertAdapter
 public sealed class UnsupportedAlertAdapter : IAlertAdapter
 {
     public AlertDisplayResult Show(string title, string message) => AlertDisplayResult.Unsupported();
+}
+
+public sealed class WindowsAlertAdapter : IAlertAdapter
+{
+    public AlertDisplayResult Show(string title, string message)
+    {
+        if (!OperatingSystem.IsWindows()) return AlertDisplayResult.Unsupported();
+        try
+        {
+            var thread = new Thread(() => MessageBoxW(IntPtr.Zero, message, title, 0x00040040));
+            thread.IsBackground = true;
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            return AlertDisplayResult.Success;
+        }
+        catch (Exception ex)
+        {
+            return AlertDisplayResult.Unsupported(ex.GetType().Name);
+        }
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int MessageBoxW(IntPtr hwnd, string text, string caption, uint type);
 }

@@ -123,10 +123,10 @@ public sealed class RemoteControlExecutor
         _isSimulated = isSimulated;
         _inputLockAdapter = inputLockAdapter ?? (isSimulated
             ? new SimulatedInputLockAdapter()
-            : new UnsupportedInputLockAdapter());
+            : OperatingSystem.IsWindows() ? new WindowsInputLockAdapter() : new UnsupportedInputLockAdapter());
         _alertAdapter = alertAdapter ?? (isSimulated
             ? new SimulatedAlertAdapter()
-            : new UnsupportedAlertAdapter());
+            : OperatingSystem.IsWindows() ? new WindowsAlertAdapter() : new UnsupportedAlertAdapter());
         _sendAckCallback = sendAckCallback;
         _now = now ?? (() => DateTimeOffset.UtcNow);
         _dedupCapacity = dedupCapacity;
