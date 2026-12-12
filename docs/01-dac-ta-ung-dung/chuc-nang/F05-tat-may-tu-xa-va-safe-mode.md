@@ -11,11 +11,10 @@ sidebar_position: 5
 Chức năng `F05` cho phép kết thúc ca thực hành bằng lệnh tắt nguồn hàng loạt hoặc đơn lẻ (`0x04 CMD_SHUTDOWN`), đồng thời thiết lập các hàng rào an toàn nghiêm ngặt để phòng tránh mất dữ liệu khi kiểm thử hoặc thao tác nhầm.
 
 ### Các yêu cầu cốt lõi
-* **Đếm ngược có kiểm soát (`5..300 giây`) & Hủy lệnh khẩn cấp (`cancel`):** Khi phát lệnh tắt máy, máy trạm bắt đầu đếm ngược và gửi ngay `ACK (SHUTDOWN)`. Trong khoảng trễ trước khi hết giờ, người quản trị có thể bấm Hủy tắt máy (`action: "cancel"`) để hủy `CancellationTokenSource` đếm ngược (và chạy `shutdown /a` nếu là Windows thật).
-* **Safe Mode / Dry-Run cưỡng chế mặc định:** Dù giao diện có tùy chọn gửi `DryRun`, máy chủ và máy trạm đều kiểm tra lại biến môi trường `PHONGMAY_ALLOW_REAL_SHUTDOWN`. Khi biến này là `false` (mặc định trong `.env.example` và `QuanLyPhongMayRuntimeConfig`), cờ `effectiveDryRun = cmd.DryRun || !QuanLyPhongMayRuntimeConfig.Current.AllowRealShutdown` luôn ép chạy mô phỏng đếm ngược an toàn, tuyệt đối không tắt máy thật.
-* **Kháng tấn công Shell Injection:** Chuỗi lý do tắt máy (`Reason`) được đưa qua hàm [`SanitizeShutdownComment`](../../../src/QuanLyPhongMay.Agent/Control/RemoteControlExecutor.cs#L219-L224) loại bỏ ký tự điều khiển và `"`, `&`, `|`, `;`, cắt tối đa 80 ký tự trước khi gọi tiến trình hệ điều hành với `UseShellExecute = false`.
 
----
+- **Đếm ngược và hủy.** Agent quản lý thời gian chờ 5–300 giây và gửi ACK `SHUTDOWN` khi bắt đầu. Trong thời gian chờ, lệnh hủy dừng đồng hồ của Agent và trả ACK `CANCEL_SHUTDOWN`.
+- **Chế độ demo mặc định.** Dashboard bật ô demo khi mở hộp thoại. Để tắt thật, khởi động Server và Windows Agent với `PHONGMAY_ALLOW_REAL_SHUTDOWN=true`, rồi bỏ chọn demo trước khi gửi lệnh. Dashboard hiển thị thông báo cấu hình khi Server chưa cho phép. Agent từ chối bằng ACK lỗi nếu nhận lệnh tắt thật nhưng chưa bật cấu hình.
+- **Gọi Windows khi hết giờ.** Agent chạy `shutdown.exe /s /t 0` với danh sách đối số, cắt lý do tối đa 80 ký tự và bỏ ký tự điều khiển. Mã thoát khác 0 được trả trong ACK lỗi `SHUTDOWN_COMPLETED`. Mã 0 cho biết Windows đã tiếp nhận yêu cầu. Xác nhận tắt nguồn bằng trạng thái VM hoặc máy thật. [Tài liệu shutdown của Microsoft](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown/)
 
 ## 2. Luồng Thực Thi & Hủy Tắt Máy (Sequence Diagram)
 
@@ -28,8 +27,8 @@ sequenceDiagram
     participant Reg as WorkstationRegistry
 
     Admin->>API: Chọn DelaySeconds (VD: 15s), Reason, DryRun
+    API->>API: Kiểm quyền, đích và cấu hình tắt thật
     API->>TCP_S: SendShutdownCommandAsync(...)
-    TCP_S->>TCP_S: effectiveDryRun = dryRun || !AllowRealShutdown
     TCP_S->>Exec: 0x04 CmdShutdown (Action="shutdown", DelaySeconds, DryRun)
     Exec->>Exec: Tính toán _shutdownTargetUtc & tạo CancellationTokenSource
     Exec-->>TCP_S: 0x07 Ack (CommandType="SHUTDOWN")
@@ -38,12 +37,12 @@ sequenceDiagram
     alt Admin bấm Hủy lệnh trước khi hết giờ
         Admin->>API: action = "cancel"
         TCP_S->>Exec: 0x04 CmdShutdown (Action="cancel")
-        Exec->>Exec: Cancel CTS (+ shutdown /a nếu Windows thật)
+        Exec->>Exec: Hủy đồng hồ đếm ngược
         Exec-->>TCP_S: 0x07 Ack (CommandType="CANCEL_SHUTDOWN")
         TCP_S->>Reg: IsShutdownPending = false
     else Đếm ngược hoàn tất về 0
-        opt !_isSimulated && !effectiveDryRun && Windows
-            Exec->>Exec: Process.Start("shutdown", "/s /t ...")
+        opt Windows thật đã bật cấu hình tắt thật
+            Exec->>Exec: Chạy shutdown.exe /s /t 0 và kiểm tra mã thoát
         end
         Exec-->>TCP_S: 0x07 Ack (CommandType="SHUTDOWN_COMPLETED")
         TCP_S->>Reg: IsShutdownPending = false
@@ -57,3 +56,6 @@ sequenceDiagram
 * **Kiểm soát cờ Safe Mode & điều phối:** [`src/QuanLyPhongMay.Server/TcpServer/TcpControlServer.cs`](../../../src/QuanLyPhongMay.Server/TcpServer/TcpControlServer.cs), [`src/QuanLyPhongMay.Common/Security/QuanLyPhongMayRuntimeConfig.cs`](../../../src/QuanLyPhongMay.Common/Security/QuanLyPhongMayRuntimeConfig.cs)
 * **Thực thi đếm ngược & làm sạch tham số:** [`src/QuanLyPhongMay.Agent/Control/RemoteControlExecutor.cs`](../../../src/QuanLyPhongMay.Agent/Control/RemoteControlExecutor.cs)
 * **Kiểm thử tự động:** [`tests/QuanLyPhongMay.Tests/RemoteControlExecutorTests.cs`](../../../tests/QuanLyPhongMay.Tests/RemoteControlExecutorTests.cs)
+
+
+Bài kiểm thử Mac–UTM ghi lại cả ACK hủy và trạng thái VM khi tắt thật. [Biên bản kiểm thử](../../04-ban-giao/15-tinh-nang-phong-may-lan.md)

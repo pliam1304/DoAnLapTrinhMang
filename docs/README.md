@@ -82,6 +82,7 @@ docs/
 - Muốn tìm một tính năng cụ thể: mở tài liệu tương ứng từ `01-dac-ta-ung-dung/chuc-nang/`.
 - Muốn xem kết quả, test hoặc hướng dẫn chạy: vào `02-ket-qua-dat-duoc/`.
 - Muốn xem lịch sử, quyết định hoặc sự cố: vào `03-nhat-ky-va-minh-chung/`.
+- Muốn thử giám sát, tắt máy, trình chiếu và chuyển tệp trên Mac–UTM, xem [biên bản và hướng dẫn tính năng LAN](04-ban-giao/15-tinh-nang-phong-may-lan.md).
 - Muốn chuẩn bị bàn giao, thuyết trình hoặc demo: vào `04-ban-giao/`.
 - Muốn xem kế hoạch và trạng thái phát triển: vào `05-dinh-huong-phat-trien/`.
 - Muốn biết cần chuẩn bị máy/mạng gì: `05-dinh-huong-phat-trien/11-viec-can-nguoi-dung-ho-tro.md`.

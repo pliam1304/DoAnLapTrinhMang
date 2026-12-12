@@ -16,11 +16,7 @@ Chạy **một Server trên Mac, một Agent trong Windows**. Không chạy laun
 
 Ca chính chạy Agent không có `--server`: Server phát UDP DISCOVER, Agent nhận và gửi ANNOUNCE, sau đó thiết lập TCP mTLS. Cần quan sát cả UDP lẫn TCP để nghiệm thu discovery tự động.
 
-Ở source hiện tại, Agent Windows thật vẫn có các giới hạn:
-
-- JPEG có thể truyền được nhưng ảnh được dựng bởi chương trình; chưa có chụp desktop Windows thật.
-- Adapter khóa input và hiển thị cảnh báo native chưa hoàn chỉnh; kết quả unsupported/failed phải được ghi nhận đúng, không tính là chức năng đã đạt.
-- Giữ tắt máy thật ở chế độ an toàn trong runbook này. ACK hoặc đồng hồ đếm ngược không chứng minh Windows đã shutdown.
+Agent có thể chụp desktop Windows thật khi chạy trong phiên desktop với `PHONGMAY_ALLOW_OS_CAPTURE=true`. Khi thử theo runbook kết nối, giữ chế độ tắt máy demo. Xem [biên bản tính năng LAN](15-tinh-nang-phong-may-lan.md) để chạy các ca giám sát, tắt thật, trình chiếu và chuyển tệp trên nhánh tính năng.
 
 Một VM chạy chung tài nguyên với Server chỉ đủ kiểm tra chức năng và giao thức cơ bản, không chứng minh tải 30 máy.
 
