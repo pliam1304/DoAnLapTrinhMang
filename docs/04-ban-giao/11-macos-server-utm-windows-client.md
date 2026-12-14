@@ -1,6 +1,107 @@
 # Chạy Mac Server và Windows 11 UTM Client trên cùng LAN
 
-Ngày cập nhật: 12/12/2026. Đây là hướng dẫn thao tác, chưa phải biên bản kiểm thử trên VM. Không cần Tailscale. Hai máy dùng IP khác nhau trong cùng subnet; tuyệt đối không đặt trùng IP.
+Cập nhật ngày 14/12/2026. Nếu đã có bộ chứng thư, bắt đầu từ kiểm tra mạng rồi chọn **chạy bằng script** hoặc **cập nhật thủ công**. Nếu cài lần đầu, sau khi kiểm tra mạng hãy làm các mục 2–4 để chuẩn bị UTM, mã nguồn và chứng thư.
+
+## Bước đầu tiên — xác định địa chỉ Mac và Windows
+
+Trong Terminal trên Mac, chạy lần lượt hai lệnh sau.
+
+```bash
+networksetup -listallhardwareports
+ifconfig
+```
+
+1. Trong kết quả lệnh đầu, tìm `Hardware Port: Wi-Fi` hoặc cổng Ethernet đang nối LAN với Windows. Ghi tên ở dòng `Device` ngay bên dưới, ví dụ `en0`.
+2. Trong kết quả `ifconfig`, tìm đúng khối bắt đầu bằng `en0:`. Chọn địa chỉ ở dòng `inet` của cổng đang hoạt động. Nếu có nhiều cổng hoạt động, chọn cổng UTM đang bridge.
+3. Có thể xem riêng cổng đó bằng `ifconfig en0` hoặc lấy nhanh IPv4 bằng `ipconfig getifaddr en0`. Thay `en0` theo kết quả bước 1.
+
+Ví dụ trích từ một mạng Wi-Fi của Mac.
+
+```text
+en0: flags=...
+    inet 172.16.1.67 netmask 0xfffffc00 broadcast 172.16.3.255
+    status: active
+```
+
+| Trường | Cách dùng |
+|---|---|
+| `status: active` | Cổng có liên kết mạng. Kiểm tra tiếp dòng IPv4 và khả năng kết nối TCP. |
+| `inet 172.16.1.67` | IPv4 của Mac. Dùng cho địa chỉ Server lắng nghe, chứng thư Server, đích Agent và URL dashboard. |
+| `netmask 0xfffffc00` | Mặt nạ `255.255.252.0` hay `/22`. Mạng này có dải địa chỉ máy từ `172.16.0.1` đến `172.16.3.254`. |
+| `broadcast 172.16.3.255` | Địa chỉ quảng bá UDP của mạng. Agent nối TCP trực tiếp tới IPv4 của Mac. |
+| `ether`, `inet6`, `lo0` | Lần lượt là địa chỉ phần cứng, địa chỉ IPv6 và giao diện vòng lặp cục bộ. Bài thử này dùng IPv4 LAN. |
+
+Trên Windows UTM chạy `ipconfig /all` trong PowerShell. Đọc **IPv4 Address**, **Subnet Mask** và **Default Gateway** của Ethernet đang kết nối. Ví dụ Windows `172.16.2.30/22` cùng mạng với Mac `172.16.1.67/22`. Hai máy cần IP riêng. Gateway là địa chỉ bộ định tuyến. Tham số `-ServerIp` luôn lấy IPv4 của Mac. Nếu hai máy khác mạng, kiểm tra định tuyến với `Test-NetConnection` sau khi Server chạy. UDP broadcast thường chỉ tới các máy cùng miền quảng bá.
+
+## Đối chiếu cấu hình trước khi chạy
+
+Ở thư mục gốc dự án trên Mac, chọn đúng thư mục chứng thư đã tạo ở mục 4. Đường dẫn dưới đây là ví dụ của máy lab.
+
+```bash
+export PHONGMAY_NETWORK_INTERFACE=en0
+SERVER_IP="$(ipconfig getifaddr "$PHONGMAY_NETWORK_INTERFACE")"
+CERT_DIR="$HOME/phongmay-utm-certs.kvhTpM"
+printf 'IPv4 Mac = %s\n' "$SERVER_IP"
+openssl x509 -in "$CERT_DIR/server.pem" -noout -dates -ext subjectAltName
+```
+
+Nếu IPv4 rỗng, quay lại bước chọn cổng. So sánh IPv4 với `IP Address` trong Subject Alternative Name (SAN), tức danh tính mà chứng thư xác nhận. Kiểm tra hạn `notAfter` của chứng thư. Nếu chưa có bộ chứng thư, chuyển đến mục 4.
+
+| Vị trí | Khi Mac đổi IP |
+|---|---|
+| Mac, `server.pem` | Cấp lại cho IP mới nếu SAN khác. Dùng lại `server.key`, `ca.pem` và `ca.key` còn hợp lệ. |
+| Mac, `.env` hoặc Terminal | Đặt `PHONGMAY_BIND_HOST` và `PHONGMAY_SERVER_IDENTITY` bằng IP mới, giữ loại danh tính `ip`. |
+| Windows, `.env` hoặc PowerShell | Đặt `PHONGMAY_EXPECTED_SERVER_IDENTITY` và đối số `--server` bằng IP mới. Bind cục bộ của Agent vẫn là `127.0.0.1`. |
+| Windows, `C:\PhongMayCerts` | Giữ `ca.pem`, `agent.pem`, `agent.key` khi chỉ đổi IP Mac. Nếu đổi CA, cập nhật CA công khai và cặp chứng thư Agent được CA mới ký. Khi đổi ClientId hoặc chứng thư Agent hết hạn, cấp lại chứng thư Agent và chỉ thay khóa nếu đã tạo khóa mới. |
+| Dashboard | Mở `https://<IPv4-Mac>:5050`. Nếu đổi cổng HTTP, dùng cổng hiển thị khi Server khởi động. |
+
+Ứng dụng đọc biến môi trường trước, sau đó lấy giá trị còn thiếu từ `.env` tại thư mục dự án. Nếu dùng `.env`, mỗi máy có tệp riêng. Đặt cùng `PHONGMAY_CLUSTER_KEY` ở hai đầu và đặt `PHONGMAY_ADMIN_PIN` riêng trên Mac. Giữ bí mật các giá trị này. Sau khi sửa cấu hình, dừng chương trình cũ bằng Ctrl+C rồi chạy lại. Các script đặt biến cho tiến trình con, giữ nguyên nội dung `.env`.
+
+## Cách A — chạy bằng script khi đã có chứng thư
+
+Trên Mac, dùng cùng Terminal đã đặt `CERT_DIR` ở trên. Script mặc định dùng TCP 8888, UDP 9999 và HTTPS 5050. Nếu dùng cổng khác, đặt biến môi trường tương ứng trước khi chạy.
+
+```bash
+export PHONGMAY_CERT_DIR="$CERT_DIR"
+export PHONGMAY_SECURITY_PROFILE=lan
+zsh scripts/lan-server-macos.sh
+```
+
+Script đọc IP của cổng đã chọn, thử cổng mặc định nếu cổng đó thiếu IPv4, rồi so sánh SAN. Nếu khác, script sao lưu chứng thư cũ, tạo yêu cầu ký mới và cấp lại `server.pem`. Kiểm tra IP mà Server in ra. **Script chỉ so sánh IP, chưa tự gia hạn chứng thư cùng IP đã hết hạn.** Khi đó dùng cách B với CA còn hạn.
+
+Trên Windows, mở PowerShell ở thư mục dự án. Thay IP ví dụ bằng IPv4 Mac vừa kiểm tra. Chạy dòng cuối sau khi thấy `TcpTestSucceeded : True`.
+
+```powershell
+Set-Location C:\Projects\DoAnLapTrinhMang
+$ServerIp = '172.16.1.67'
+Test-NetConnection $ServerIp -Port 8888
+.\scripts\lan-agent-windows.ps1 -ServerIp $ServerIp
+```
+
+Script Windows cần nhập IP mỗi lần chạy. Nó kiểm tra sự hiện diện của ba tệp chứng thư, bật chụp desktop, đặt tắt máy ở chế độ demo rồi chạy Agent từ mã nguồn. Khi chỉ đổi IP, không cần chép tệp sang Windows. Hai script không đồng bộ tệp giữa hai máy. Tiếp tục ở mục 8 để kiểm tra dashboard.
+
+## Cách B — cập nhật thủ công khi đã có chứng thư
+
+Nếu SAN khớp và chứng thư còn hạn, đi thẳng tới mục 5. Nếu cần cấp lại, chạy trong Terminal đã đặt `SERVER_IP` và `CERT_DIR`. Khối dưới đây tạo bản mới trong thư mục tạm, kiểm tra trước khi thay chứng thư đang dùng.
+
+```bash
+(
+  set -eu
+  cd "${CERT_DIR:?Chưa chọn thư mục chứng thư}"
+  work="$(mktemp -d ./renew.XXXXXX)"
+  openssl req -new -key server.key -out "$work/server.csr" -subj '/CN=PhongMay Mac Server'
+  printf '%s\n' 'basicConstraints=critical,CA:FALSE' \
+    'keyUsage=critical,digitalSignature,keyEncipherment' 'extendedKeyUsage=serverAuth' \
+    "subjectAltName=IP:${SERVER_IP:?Chưa có IPv4 Mac}" > "$work/server.ext"
+  openssl x509 -req -in "$work/server.csr" -CA ca.pem -CAkey ca.key -CAcreateserial \
+    -out "$work/server.pem" -days 14 -sha256 -extfile "$work/server.ext"
+  openssl verify -CAfile ca.pem -purpose sslserver -verify_ip "$SERVER_IP" "$work/server.pem"
+  if [ -f server.pem ]; then cp server.pem "$work/server.pem.bak"; fi
+  mv "$work/server.pem" server.pem
+)
+```
+
+Khi xác minh trả về `OK`, chạy Server theo mục 5 và Agent theo mục 7. Để thử TCP trực tiếp như cách A, thêm `--server $ServerIp` vào cuối lệnh chạy Agent ở mục 7.
 
 ## 1. Mục tiêu và giới hạn
 
@@ -48,7 +149,7 @@ Ghi lại ClientId chính xác để cấp chứng thư. Ví dụ `host-win11-ut
 
 ## 3. Xác nhận cùng subnet và mở UDP
 
-Cho Windows nhận IP bằng DHCP của LAN. Ví dụ Mac `192.168.1.20/24`, Windows `192.168.1.45/24`, subnet mask `255.255.255.0`. Đây chỉ là ví dụ; không tự gán các IP này nếu mạng thật khác. Nếu cần IP ổn định, dùng DHCP reservation trên router hoặc IP tĩnh đã kiểm tra không trùng và đúng subnet/gateway. Không chỉ sửa IP để che việc bridge chưa hoạt động.
+Cho Windows nhận IP bằng DHCP của LAN. Ví dụ Mac `172.16.1.67/22`, Windows `172.16.2.30/22`, subnet mask `255.255.252.0`. Đây chỉ là ví dụ; không tự gán các IP này nếu mạng thật khác. Nếu cần IP ổn định, dùng DHCP reservation trên router hoặc IP tĩnh đã kiểm tra không trùng và đúng subnet/gateway. Không chỉ sửa IP để che việc bridge chưa hoạt động.
 
 Trên Mac lấy interface và địa chỉ:
 
@@ -68,12 +169,12 @@ Trên Windows chạy `ipconfig /all`; đối chiếu IPv4 và subnet mask với 
 | ClientId Windows | … |
 | Commit và thay đổi chưa commit | … |
 
-Trong toàn bộ ví dụ bên dưới, **thay `192.168.1.20` bằng IP LAN Mac thật**.
+Trong toàn bộ ví dụ bên dưới, **thay `172.16.1.67` bằng IP LAN Mac thật**.
 
 Windows:
 
 ```powershell
-ping 192.168.1.20
+ping 172.16.1.67
 ```
 
 Ping bị firewall chặn không tự chứng minh mạng hỏng. Kiểm tra TCP ở bước 7 và UDP bằng log/capture riêng.
@@ -81,7 +182,7 @@ Ping bị firewall chặn không tự chứng minh mạng hỏng. Kiểm tra TCP
 PowerShell Administrator trên Windows, thay IP Mac thật:
 
 ```powershell
-New-NetFirewallRule -DisplayName 'PhongMay-UTM-UDP-Discovery' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 9999 -RemoteAddress 192.168.1.20 -Profile Any
+New-NetFirewallRule -DisplayName 'PhongMay-UTM-UDP-Discovery' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 9999 -RemoteAddress 172.16.1.67 -Profile Any
 ```
 
 Nếu máy có policy chặn outbound, cho phép Agent gửi UDP 9999 và nối TCP 8888 tới Mac. Trên Mac cho phép ứng dụng Server nhận UDP 9999 và TCP 8888/5050 qua firewall hiện có; không tắt toàn bộ firewall. Đặt `PHONGMAY_UDP_PORT=9999` ở cả hai process nếu `.env` đang dùng cổng khác.
@@ -95,7 +196,7 @@ Nếu nhóm đã có cert đúng CA/SAN/EKU, dùng bộ đó và bỏ qua bướ
 Trong Terminal Mac, thay hai giá trị đầu bằng dữ liệu thật:
 
 ```bash
-SERVER_IP='192.168.1.20'
+SERVER_IP="$(ipconfig getifaddr "${PHONGMAY_NETWORK_INTERFACE:-en0}")"
 CLIENT_ID='host-win11-utm'
 CERT_DIR="$(mktemp -d "$HOME/phongmay-utm-certs.XXXXXX")"
 chmod 700 "$CERT_DIR"
@@ -156,7 +257,7 @@ Quay lại repo. Nếu mở Terminal mới, gán lại `CERT_DIR` bằng đườ
 ```bash
 cd /Users/caotiendattx/Developer/DoAnLapTrinhMang
 export PHONGMAY_SECURITY_PROFILE=lan
-export PHONGMAY_BIND_HOST='192.168.1.20'
+export PHONGMAY_BIND_HOST="${SERVER_IP:?Chưa đặt IPv4 Mac}"
 export PHONGMAY_CLUSTER_KEY='<THAY-BANG-KEY-RIENG-CHUNG-HAI-MAY>'
 export PHONGMAY_ADMIN_PIN='<THAY-BANG-PIN-RIENG>'
 export PHONGMAY_REQUIRE_PIN_ON_LOCALHOST=true
@@ -233,7 +334,7 @@ PowerShell tại repo, thay IP và key chung. ClientId tự tính đúng với n
 
 ```powershell
 Set-Location C:\Projects\DoAnLapTrinhMang
-$ServerIp = '192.168.1.20'
+$ServerIp = '172.16.1.67'
 $ClientId = 'host-' + [Environment]::MachineName.ToLowerInvariant()
 $env:PHONGMAY_SECURITY_PROFILE = 'lan'
 $env:PHONGMAY_BIND_HOST = '127.0.0.1'

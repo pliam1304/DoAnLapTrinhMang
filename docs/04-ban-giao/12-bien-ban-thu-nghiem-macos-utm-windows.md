@@ -2,7 +2,64 @@
 
 Ngày thử: 12/12/2026 (giờ Việt Nam). Biên bản này tổng hợp thao tác đã báo trong phiên, ảnh Dashboard và log Server còn trên Mac. [Runbook cấu hình](11-macos-server-utm-windows-client.md) là tài liệu để lặp lại; kết quả dưới đây là của một máy ảo, chưa phải thử tải 30 máy.
 
-## Môi trường và cách kiểm tra mạng
+## Kiểm tra mạng trước khi lặp lại bài thử
+
+**Địa chỉ `172.20.10.4` trong nhật ký là IP Mac ngày 12/12/2026.** Khi chạy lại, lấy địa chỉ ở thời điểm thử và ghi vào bảng dưới đây. Các lệnh trong phần nhật ký lưu lại phiên cũ.
+
+Trên Mac, chạy hai lệnh sau theo thứ tự.
+
+```bash
+networksetup -listallhardwareports
+ifconfig
+```
+
+Tìm dòng `Device` dưới `Hardware Port: Wi-Fi` hoặc Ethernet đang kết nối với UTM. Trong kết quả lệnh thứ hai, tìm khối cùng tên thiết bị, kiểm tra `status: active` và đọc IPv4 sau `inet`. Ví dụ `inet 172.16.1.67 netmask 0xfffffc00 broadcast 172.16.3.255` cho biết Mac ở mạng `172.16.0.0/22`. Dùng `172.16.1.67` cho kết nối trực tiếp. Địa chỉ cuối dòng dùng để quảng bá UDP.
+
+Trên Windows, chạy `ipconfig /all` và đọc IPv4 cùng Subnet Mask của Ethernet đang hoạt động. Với mặt nạ `255.255.252.0`, Windows có thể ở `172.16.2.x` và vẫn cùng mạng với Mac trong ví dụ. Nếu Windows có IP `169.254.x.x`, kiểm tra DHCP và cổng bridge của UTM trước.
+
+| Ghi nhận cho lần chạy mới | Giá trị đo được |
+|---|---|
+| Ngày giờ, nhánh và commit | … |
+| Cổng Mac, IPv4, mặt nạ, broadcast | … |
+| Cổng Windows, IPv4, mặt nạ, ClientId | … |
+| IP trong SAN và hạn của `server.pem` | … |
+| TCP, UDP, HTTPS và URL dashboard | … |
+
+### Chọn cách cấu hình và khởi chạy
+
+Đọc [hướng dẫn 11](11-macos-server-utm-windows-client.md) để đối chiếu tệp, cấu hình khóa cụm giống nhau và chuẩn bị chứng thư nếu đây là lần đầu. Chỉ chọn một trong hai cách cho mỗi lần thử.
+
+**Dùng script.** Chạy từ thư mục gốc dự án trên Mac. Đổi tên cổng và đường dẫn theo máy đang dùng.
+
+```bash
+export PHONGMAY_NETWORK_INTERFACE=en0
+export PHONGMAY_CERT_DIR="$HOME/phongmay-utm-certs.kvhTpM"
+zsh scripts/lan-server-macos.sh
+```
+
+Ghi nhận script giữ hay cấp lại `server.pem`. Sau khi Server lắng nghe, chạy trên Windows với IP Mac vừa đo. Nếu kiểm tra TCP thất bại, kiểm tra IP, cổng, firewall và định tuyến trước khi chạy Agent.
+
+```powershell
+Set-Location C:\Projects\DoAnLapTrinhMang
+$ServerIp = '172.16.1.67'
+Test-NetConnection $ServerIp -Port 8888
+.\scripts\lan-agent-windows.ps1 -ServerIp $ServerIp
+```
+
+**Cấu hình thủ công.** Làm theo cách B của tài liệu 11. Cập nhật SAN trong `server.pem` khi IP thay đổi. Trên Mac, đặt `PHONGMAY_BIND_HOST` và `PHONGMAY_SERVER_IDENTITY` trong `.env` hoặc Terminal. Trên Windows, đặt `PHONGMAY_EXPECTED_SERVER_IDENTITY` và truyền cùng IP vào `--server`. Khi chỉ đổi mạng, giữ bộ tệp `C:\PhongMayCerts` hiện có. Nếu dùng cổng TCP khác, thay 8888 trong phép thử và đặt cùng cổng ở hai đầu.
+
+### Đọc kết quả theo từng lớp
+
+| Dấu hiệu | Điều đã xác nhận |
+|---|---|
+| `TcpTestSucceeded : True` | Windows mở được kết nối TCP đến cổng Server. |
+| `TLS authenticated` | Bắt tay TLS thành công. Tiếp tục kiểm tra danh tính và khóa cụm. |
+| `PONG accepted` và máy hiện Online | Server đã nhận phản hồi từ phiên Agent. |
+| Bộ đếm JPEG tăng và ảnh thay đổi khi thao tác trên Windows | Luồng ảnh tới được dashboard. Mở `https://<IPv4-Mac>:5050` với cổng thực tế của phiên. |
+
+Nếu cần lưu log như phiên cũ, đặt `export PHONGMAY_DEMO_LOG_DIR="$(mktemp -d /tmp/phongmay-utm-logs.XXXXXX)"` và cấu hình PIN quản trị trước khi chạy Server. Dùng đường dẫn vừa tạo khi đọc log. Xem mục 6 của tài liệu 11.
+
+## Môi trường đã ghi nhận ngày 12/12/2026
 
 Mac chạy Server/Dashboard trên `172.20.10.4`, Windows 11 UTM chạy Agent thật với hostname `DESKTOP-78339H3`, địa chỉ `172.20.10.2`. Server nghe UDP `9999`, TCP mTLS `8888`, Dashboard HTTPS `5050`; profile `lan`, simulator tắt. UTM có interface Windows hiển thị `Ethernet 2`. Hai địa chỉ thuộc cùng dải `172.20.10.x`, nhưng chưa lưu subnet mask, mode network UTM hay packet capture để chứng minh chung broadcast domain.
 
@@ -106,33 +163,9 @@ Trên Mac mở `https://172.20.10.4:5050`. Dashboard phải hiển thị máy `D
 
 3. `Authentication failed because the platform does not support ephemeral keys`: Windows Schannel không chấp nhận private key ephemeral được tạo khi nạp PEM. Loader đã được sửa để đóng gói cặp PEM thành PKCS#12 và dùng `PersistKeySet` (commit `8e0bee2`), rồi build/test lại.
 
-4. Dashboard báo `Sai khóa xác thực PHONGMAY_CLUSTER_KEY`: TLS đã qua nhưng handshake ứng dụng từ chối vì Server và Agent dùng hai cluster key khác nhau. Đặt cùng một giá trị trong **hai terminal chạy process**, khởi động lại cả hai process. Kiểm tra `$env:PHONGMAY_CLUSTER_KEY` ở terminal Agent và `printf '%s\\n' "$PHONGMAY_CLUSTER_KEY"` ở đúng terminal Server; mở terminal mới không tự kế thừa biến của terminal cũ.
+4. Dashboard báo `Sai khóa xác thực PHONGMAY_CLUSTER_KEY` khi hai tiến trình dùng khóa khác nhau. Đặt cùng khóa trong cấu hình cục bộ của hai máy, kiểm tra biến môi trường cũ có ghi đè `.env` hay không, rồi khởi động lại cả hai. Giữ giá trị khóa ngoài ảnh chụp và nhật ký.
 
 5. Dashboard vẫn 0 dù Agent in `[TCP Connected]`: dòng console chỉ nói socket kết nối, không đủ chứng minh application handshake. Cần chờ `TLS authenticated`, `PONG accepted`, frame JPEG tăng và Dashboard có card máy trạm.
-
-## Bộ lệnh tái hiện kết nối thành công
-
-Trên Mac, trong **cùng terminal chạy Server**, đặt profile LAN, bind Server vào địa chỉ có thể nhận từ VM (`172.20.10.4` hoặc cấu hình tương đương), cổng `8888/9999/5050`, certificate Server/CA và cluster key. Khởi động Server rồi giữ terminal đó mở để không mất biến môi trường. Không đưa giá trị cluster key thật vào shell history hoặc tài liệu.
-
-Trên Windows PowerShell:
-
-```powershell
-Set-Location C:\Projects\DoAnLapTrinhMang
-$env:PHONGMAY_SECURITY_PROFILE='lan'
-$env:PHONGMAY_TCP_PORT='8888'; $env:PHONGMAY_UDP_PORT='9999'
-$env:PHONGMAY_EXPECTED_SERVER_IDENTITY_TYPE='ip'
-$env:PHONGMAY_EXPECTED_SERVER_IDENTITY='172.20.10.4'
-$env:PHONGMAY_CLUSTER_KEY='KEY-GIỐNG-MAC'
-$env:PHONGMAY_CA_CERTIFICATE_PATH='C:\PhongMayCerts\ca.pem'
-$env:PHONGMAY_AGENT_CERTIFICATE_PATH='C:\PhongMayCerts\agent.pem'
-$env:PHONGMAY_AGENT_PRIVATE_KEY_PATH='C:\PhongMayCerts\agent.key'
-$env:PHONGMAY_AGENT_IDENTITY_TYPE='uri'
-$env:PHONGMAY_MASK_HOST_IDENTITY='false'
-Test-NetConnection 172.20.10.4 -Port 8888
-dotnet run --project .\src\QuanLyPhongMay.Agent\QuanLyPhongMay.Agent.csproj --no-launch-profile --server 172.20.10.4
-```
-
-Kỳ vọng theo thứ tự: `TcpTestSucceeded : True`; Agent in `[TCP Connected]`; Server ghi `Session accepted ... tls=True` và `TLS authenticated ... Tls12`; sau đó `heartbeat.log` có `PONG accepted`, `stream.log` có `JPEG frames received total` tăng, Dashboard hiển thị máy. Chỉ khi chuỗi này đạt mới chuyển sang kiểm UDP: dừng Agent, chạy lại không có `--server`, bắt gói UDP `9999` và xác nhận DISCOVER/ANNOUNCE.
 
 ## Diễn biến lỗi và cách xử lý
 
@@ -175,6 +208,6 @@ Người vận hành xác nhận Dashboard đã hiển thị máy trạm. Từ t
 
 Phiên thành công dùng Agent với `--server 172.20.10.4`, tức đường chỉ định IP thủ công. Server log có phát UDP nhưng không có bằng chứng DISCOVER/ANNOUNCE hợp lệ từ VM, nên **UDP broadcast tự nhận diện chưa được nghiệm thu**. Cần chạy Agent không có `--server`, bắt gói UDP `9999` trên cả hai interface và ghi DISCOVER, ANNOUNCE, rồi kiểm tra Agent xuất hiện tự động.
 
-Log JPEG chứng minh Server nhận frame; source Agent Windows hiện dùng ảnh dựng khi chưa có adapter chụp desktop Windows. Không ghi nhận chụp màn hình Windows thật, khóa chuột/bàn phím native, popup khẩn native hoặc shutdown thật là đạt. Chưa có ca gửi lệnh/ACK trong phiên thành công; cần test riêng và chụp kết quả theo từng lệnh. Dashboard browser trust cũng còn mở.
+Phiên kết nối ban đầu chỉ xác nhận Server nhận JPEG. Các bài thử sau đã kiểm tra ảnh desktop Windows, tắt thật, trình chiếu và chuyển tệp trên cùng VM. Xem [biên bản tính năng LAN](15-tinh-nang-phong-may-lan.md).
 
 Để lặp lại, dùng [runbook Mac/UTM](11-macos-server-utm-windows-client.md), giữ cùng CA/cert/ClientId và đặt cùng cluster key qua cấu hình cục bộ trên hai process. Kiểm tra `Test-NetConnection`, rồi chạy Agent `--server` trước để nghiệm thu TCP/TLS; sau đó bỏ `--server` để kiểm UDP discovery. Lưu log `startup`, `discovery`, `connection`, `heartbeat`, `stream`, `auth`, `commands` cùng ảnh Dashboard đã che thông tin nhạy cảm. Log phiên này nằm ở `/private/tmp/phongmay-utm-logs.xT86Xa/` và có thể mất khi hệ thống dọn thư mục tạm.
