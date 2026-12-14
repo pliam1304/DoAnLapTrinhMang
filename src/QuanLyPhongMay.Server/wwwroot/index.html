@@ -161,6 +161,40 @@
         </details>
       </section>
 
+      <details id="classroom-monitor" class="phongmay-card" hidden style="padding:1rem;">
+        <summary>Theo dõi hoạt động máy trạm</summary>
+        <div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:end;margin-top:0.75rem;">
+          <label for="monitor-workstation">Máy Windows
+            <select id="monitor-workstation" class="form-select">
+              <option value="">Chọn máy</option>
+            </select>
+          </label>
+          <label for="monitor-mode">Chế độ theo dõi
+            <select id="monitor-mode" class="form-select" disabled>
+              <option value="files">Thay đổi tệp lớp học (ổ Z:)</option>
+              <option value="live">Hoạt động hiện tại</option>
+              <option value="history">Lịch sử ứng dụng</option>
+            </select>
+          </label>
+          <button id="monitor-start" class="btn btn-primary" type="button" disabled>Bật chế độ</button>
+          <button id="monitor-stop" class="btn btn-secondary" type="button" disabled>Dừng theo dõi</button>
+          <span id="monitor-download-group" hidden><a id="monitor-download" class="btn btn-secondary" download>Tải nhật ký JSONL</a></span>
+        </div>
+        <p style="font-size:0.8rem;color:hsl(var(--muted-foreground));margin:0.75rem 0;">
+          Chọn “Tải tệp” trên dòng sự kiện nếu Server có quyền đọc thư mục chia sẻ. Học viên cũng có thể dùng <code>nop-tep</code> để gửi tệp vào <a href="#classroom-submissions" id="monitor-submissions">Bài nộp từ máy trạm</a>.
+          Hoạt động hiện tại và lịch sử ứng dụng cần người dùng Windows xác nhận tại máy. Nhật ký ghi ứng dụng đang sử dụng và thời gian hoạt động hoặc không thao tác.
+          Thu gọn bảng vẫn tiếp tục ghi. Chọn “Dừng theo dõi” để kết thúc.
+        </p>
+        <p id="monitor-status" role="status"></p>
+        <div style="overflow-x:auto;">
+          <table class="phongmay-table">
+            <thead><tr><th scope="col">Sự kiện</th><th scope="col">Tên</th><th scope="col">Bắt đầu</th><th scope="col">Kết thúc</th><th scope="col">Thời lượng</th><th scope="col">Chi tiết</th></tr></thead>
+            <tbody id="monitor-events"></tbody>
+          </table>
+        </div>
+        <p id="monitor-empty" style="font-size:0.8rem;color:hsl(var(--muted-foreground));"></p>
+      </details>
+
       <!-- VIEW 1: GRID VIEW -->
       <section id="view-grid">
         <div class="workstation-grid" id="workstation-grid-container"></div>
@@ -524,6 +558,7 @@
 
   <script src="/js/classroom-files.js"></script>
   <script src="/js/teacher-screen.js"></script>
+  <script src="/js/classroom-monitor.js"></script>
   <script src="/js/phongmay-app.js"></script>
 </body>
 </html>

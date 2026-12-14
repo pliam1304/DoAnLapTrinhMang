@@ -477,6 +477,7 @@ public sealed class TcpControlServer : BackgroundService
         Interlocked.Decrement(ref _liveConnections);
 
         _runningSessions.TryRemove(session, out _);
+        session.Journal?.Finish();
 
         string? clientId = session.ClientId;
         if (string.IsNullOrEmpty(clientId))

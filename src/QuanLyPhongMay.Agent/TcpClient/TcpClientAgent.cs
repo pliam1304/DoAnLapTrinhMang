@@ -496,6 +496,7 @@ public sealed class TcpClientAgent
                 IsSimulated = _isSimulated,
                 SupportsTeacherScreen = OperatingSystem.IsWindows() && !_isSimulated,
                 SupportsClassroomFiles = SupportsClassroomFiles,
+                SupportsMonitoring = SupportsClassroomFiles,
                 TimestampUnixMs = hsTs,
                 AuthTag = PacketAuthHelper.ComputeTag(cfgSec.ClusterKey, _clientId, _hostname, hsTs.ToString())
             });
@@ -758,6 +759,9 @@ public sealed class TcpClientAgent
 
     private async Task CommandReceiverLoopAsync(TcpConnection connection, CancellationToken ct)
     {
+        await using var monitoring = SupportsClassroomFiles
+            ? new MonitorRelay(packet => TryWriteAsync(connection, packet.Type, packet.Payload, ct))
+            : null;
         await using var teacherScreen = OperatingSystem.IsWindows() && !_isSimulated
             && (_tlsOptions is not null || (System.Net.IPAddress.TryParse(connection.Endpoint.Ip, out var address)
                 && System.Net.IPAddress.IsLoopback(address)))
@@ -832,6 +836,10 @@ public sealed class TcpClientAgent
                         break;
                     }
 
+                    case PacketType.MonitorCommand when monitoring is not null && packet.Payload.Length <= 512:
+                        if (packet.DeserializeJson<MonitorCommand>() is { } command)
+                            monitoring.Configure(command);
+                        break;
                     case PacketType.ClassroomFile when SupportsClassroomFiles:
                     {
                         if (!ClassroomFile.TryDecode(packet.Payload, out string name, out var content))

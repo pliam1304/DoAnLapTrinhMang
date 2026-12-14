@@ -62,6 +62,7 @@ public sealed class ClientSession : IAsyncDisposable
     internal bool AcceptsClassroomFiles { get; private set; }
     public string RemoteIp { get; }
     internal bool SupportsTeacherScreen { get; private set; }
+    internal MonitorJournal? Journal { get; private set; }
 
     internal bool IsClosedForRetry => Volatile.Read(ref _closed) != 0;
 
@@ -470,6 +471,11 @@ public sealed class ClientSession : IAsyncDisposable
                     break;
                 }
 
+                case PacketType.MonitorReport when Journal is not null && packet.Payload.Length <= 8192:
+                    if (packet.DeserializeJson<MonitorReport>() is { } report)
+                        Journal.Accept(report);
+                    break;
+
                 case PacketType.ClassroomFile when AcceptsClassroomFiles:
                 {
                     if (ClassroomFile.TryDecode(packet.Payload, out string name, out var content))
@@ -616,6 +622,8 @@ public sealed class ClientSession : IAsyncDisposable
         }
 
         AcceptsClassroomFiles = _tlsOptions is not null && !hs.IsSimulated && hs.SupportsClassroomFiles;
+        if (_tlsOptions is not null && !hs.IsSimulated && hs.SupportsMonitoring)
+            Journal = new MonitorJournal(hs.ClientId);
         ClientId = hs.ClientId;
         SupportsTeacherScreen = hs.SupportsTeacherScreen && !hs.IsSimulated
             && (_tlsOptions is not null ||

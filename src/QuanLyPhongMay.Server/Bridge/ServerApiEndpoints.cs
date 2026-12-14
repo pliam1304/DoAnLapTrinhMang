@@ -276,6 +276,7 @@ public static class ServerApiEndpoints
             });
 
         protectedApi.MapClassroomFileEndpoints(CanControl);
+        protectedApi.MapMonitoring(CanControl);
 
         // 1. Tổng quan trạng thái toàn bộ phòng máy
         protectedApi.MapGet("/overview", (

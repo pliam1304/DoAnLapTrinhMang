@@ -77,6 +77,8 @@ docs/
 
 ## Tìm nhanh theo nhu cầu
 
+- [Theo dõi thư mục Z và lịch sử ứng dụng trên Windows](04-ban-giao/17-theo-doi-hoat-dong.md)
+
 - Muốn biết ứng dụng làm gì: `01-dac-ta-ung-dung/01-tong-quan-yeu-cau.md`.
 - Muốn hiểu hệ thống hoặc giao thức: các tài liệu `02-kien-truc-he-thong.md` và `03-giao-thuc-va-du-lieu.md` trong `01-dac-ta-ung-dung/`.
 - Muốn tìm một tính năng cụ thể: mở tài liệu tương ứng từ `01-dac-ta-ung-dung/chuc-nang/`.

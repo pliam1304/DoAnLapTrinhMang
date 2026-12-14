@@ -78,6 +78,7 @@ function applyRolePermissionsToUi(user) {
     simNav.style.display = currentUser.canControl ? 'flex' : 'none';
   }
   setFileTransferAccess(currentUser.canControl);
+  setClassroomMonitorAccess(currentUser.canControl);
 
   const shareBtn = document.getElementById('btn-share-access');
   if (shareBtn) {
@@ -135,6 +136,7 @@ async function fetchOverview() {
       isAuthenticated = false;
       setScreenBroadcastAccess(false);
       setFileTransferAccess(false);
+      setClassroomMonitorAccess(false);
       closeZoomModal();
       document.getElementById('auth-modal').classList.add('open');
       return;
@@ -163,6 +165,7 @@ async function fetchOverview() {
     document.getElementById('metric-cmd-count').textContent = `${data.metrics.commandsSent} lệnh`;
 
     workstationsCache = data.workstations || [];
+    updateClassroomMonitorWorkstations(workstationsCache);
     renderWorkstations(workstationsCache);
     renderTable(workstationsCache);
     renderAlertsHistory(data.alerts || []);
@@ -690,6 +693,7 @@ async function submitAdminPin() {
 async function logoutSession() {
   setScreenBroadcastAccess(false);
   setFileTransferAccess(false);
+  setClassroomMonitorAccess(false);
   closeZoomModal();
   await fetch('/api/auth/logout', { method: 'POST' });
   isAuthenticated = false;

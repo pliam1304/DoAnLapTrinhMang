@@ -15,6 +15,7 @@ public sealed class HandshakePayload
     public bool IsSimulated { get; set; }
     public bool SupportsTeacherScreen { get; set; }
     public bool SupportsClassroomFiles { get; set; }
+    public bool SupportsMonitoring { get; set; }
     public long TimestampUnixMs { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     public string AuthTag { get; set; } = string.Empty;
 }
