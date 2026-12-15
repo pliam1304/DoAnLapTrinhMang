@@ -1,3 +1,4 @@
+const teacherScreenLabel = document.getElementById('cast-label');
 const teacherScreenButton = document.getElementById('btn-teacher-screen');
 const teacherScreenStatus = document.getElementById('teacher-screen-status');
 let teacherScreen = null;
@@ -15,7 +16,7 @@ function stopTeacherScreen(message = '') {
   broadcast.socket?.close();
   broadcast.stream?.getTracks().forEach((track) => track.stop());
   broadcast.video.srcObject = null;
-  teacherScreenButton.textContent = 'Chiếu màn hình';
+  teacherScreenLabel.textContent = 'Chiếu màn hình';
   teacherScreenStatus.textContent = message;
   if (message) showToast(message);
 }
@@ -32,7 +33,7 @@ async function toggleTeacherScreen() {
 
   const broadcast = { video: document.createElement('video') };
   teacherScreen = broadcast;
-  teacherScreenButton.textContent = 'Dừng chiếu màn hình';
+  teacherScreenLabel.textContent = 'Dừng chiếu màn hình';
   try {
     const stream = await navigator.mediaDevices.getDisplayMedia({
       video: { frameRate: { ideal: 4, max: 4 } },
@@ -81,8 +82,8 @@ async function toggleTeacherScreen() {
     socket.addEventListener('message', (event) => {
       if (teacherScreen !== broadcast) return;
       const status = `Dừng chiếu (${event.data} máy Windows)`;
-      if (teacherScreenButton.textContent !== status) {
-        teacherScreenButton.textContent = status;
+      if (teacherScreenLabel.textContent !== status) {
+        teacherScreenLabel.textContent = status;
         teacherScreenStatus.textContent = `Đang chiếu tới ${event.data} máy Windows.`;
       }
       broadcast.timer = setTimeout(sendFrame, 250);

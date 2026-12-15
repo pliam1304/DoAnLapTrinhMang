@@ -34,5 +34,8 @@ public enum PacketType : byte
     /// <summary>Server gửi JPEG màn hình giảng viên. Payload rỗng kết thúc phiên trình chiếu.</summary>
     TeacherScreenFrame = 0x0A,
     MonitorCommand = 0x0B,
-    MonitorReport = 0x0C
+    MonitorReport = 0x0C,
+    LessonRequest = 0x0D,
+    LessonView = 0x0E,
+    LessonChunk = 0x0F
 }

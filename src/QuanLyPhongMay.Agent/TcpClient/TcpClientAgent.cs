@@ -23,7 +23,7 @@ namespace QuanLyPhongMay.Agent.TcpClient;
 /// - Tự động kết nối lại (Auto-Reconnect, exponential backoff có trần + jitter) và tự mở khóa
 ///   Fail-safe nếu mất kết nối Server quá 30 giây.
 /// </summary>
-public sealed class TcpClientAgent
+public sealed partial class TcpClientAgent
 {
     private readonly string _clientId;
     private readonly string _hostname;
@@ -373,6 +373,7 @@ public sealed class TcpClientAgent
                         connection.LastValidInboundTicks) >= HealthySessionMinDuration;
 
                 _isConnected = false;
+                _lesson = null;
                 if (ReferenceEquals(Volatile.Read(ref _activeConnection), connection))
                 {
                     Volatile.Write(ref _activeConnection, null);
@@ -475,6 +476,7 @@ public sealed class TcpClientAgent
         using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct, connection.Lifetime.Token);
         Task? senderTask = null;
         Task? receiverTask = null;
+        Task? lessonTask = null;
 
         try
         {
@@ -497,6 +499,7 @@ public sealed class TcpClientAgent
                 SupportsTeacherScreen = OperatingSystem.IsWindows() && !_isSimulated,
                 SupportsClassroomFiles = SupportsClassroomFiles,
                 SupportsMonitoring = SupportsClassroomFiles,
+                SupportsLessons = SupportsClassroomFiles,
                 TimestampUnixMs = hsTs,
                 AuthTag = PacketAuthHelper.ComputeTag(cfgSec.ClusterKey, _clientId, _hostname, hsTs.ToString())
             });
@@ -531,6 +534,7 @@ public sealed class TcpClientAgent
             Interlocked.Increment(ref _liveSessionTasks);
             receiverTask = CommandReceiverLoopAsync(connection, sessionCts.Token);
 
+            if (SupportsClassroomFiles) lessonTask = PollLessonsAsync(connection, sessionCts.Token);
             await Task.WhenAny(senderTask, receiverTask).ConfigureAwait(false);
         }
         finally
@@ -540,6 +544,7 @@ public sealed class TcpClientAgent
             sessionCts.Cancel();
             connection.Abort();
 
+            if (lessonTask is not null) await ObserveCompletionAsync(lessonTask).ConfigureAwait(false);
             if (senderTask is not null)
             {
                 await ObserveCompletionAsync(senderTask).ConfigureAwait(false);
@@ -759,6 +764,7 @@ public sealed class TcpClientAgent
 
     private async Task CommandReceiverLoopAsync(TcpConnection connection, CancellationToken ct)
     {
+        var prompt = new LessonTransfer();
         await using var monitoring = SupportsClassroomFiles
             ? new MonitorRelay(packet => TryWriteAsync(connection, packet.Type, packet.Payload, ct))
             : null;
@@ -836,6 +842,12 @@ public sealed class TcpClientAgent
                         break;
                     }
 
+                    case PacketType.LessonView when SupportsClassroomFiles:
+                        _lesson = packet.DeserializeJson<LessonView>();
+                        break;
+                    case PacketType.LessonChunk when SupportsClassroomFiles && packet.Payload.Length <= 100_000:
+                        await ReceivePromptAsync(connection, prompt, packet, ct).ConfigureAwait(false);
+                        break;
                     case PacketType.MonitorCommand when monitoring is not null && packet.Payload.Length <= 512:
                         if (packet.DeserializeJson<MonitorCommand>() is { } command)
                             monitoring.Configure(command);

@@ -141,6 +141,7 @@ public sealed class UdpDiscoveryService : BackgroundService
                     continue; // Bỏ qua máy trạm không khớp PHONGMAY_CLUSTER_KEY
                 }
 
+                _telemetry.Network.Udp("RX", result.RemoteEndPoint.ToString(), "ANNOUNCE", result.Buffer.Length, "Xác thực hợp lệ");
                 _telemetry.IncrementUdpPackets();
                 var (state, isNew) = _registry.UpsertFromUdpDiscovery(announce, result.RemoteEndPoint.Address.ToString());
                 if (isNew)
@@ -186,12 +187,14 @@ public sealed class UdpDiscoveryService : BackgroundService
         {
             try
             {
-                await udpClient.SendAsync(payload, payload.Length, new IPEndPoint(broadcastIp, _udpPort)).ConfigureAwait(false);
+                var target = new IPEndPoint(broadcastIp, _udpPort);
+                int sent = await udpClient.SendAsync(payload, payload.Length, target).ConfigureAwait(false);
+                _telemetry.Network.Udp("TX", target.ToString(), "DISCOVER", sent, "Phát tìm máy trạm");
                 _telemetry.IncrementUdpPackets();
             }
             catch
             {
-                // Bỏ qua các card mạng không hỗ trợ route broadcast trực tiếp
+                _telemetry.Network.Udp("ERR", new IPEndPoint(broadcastIp, _udpPort).ToString(), "DISCOVER", 0, "Không gửi được");
             }
         }
     }

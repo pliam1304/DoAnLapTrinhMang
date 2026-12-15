@@ -64,6 +64,9 @@ public sealed class TcpControlServer : BackgroundService
     /// <summary>Cổng thực tế listener đang giữ; hữu ích khi cấu hình cổng 0 để OS cấp cổng.</summary>
     public int BoundPort { get; private set; }
 
+    internal LessonStore Lessons { get; init; } = new(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "QuanLyPhongMay", "Lessons"));
+
     public TcpControlServer(
         WorkstationRegistry registry,
         TelemetryService telemetry,
@@ -187,7 +190,7 @@ public sealed class TcpControlServer : BackgroundService
                     _pingIntervalMs,
                     _pongTimeoutMs,
                     OnSessionWriteFailure,
-                    _tlsOptions);
+                    _tlsOptions) { Lessons = Lessons };
 
                 // Theo dõi cả phiên chưa handshake để dừng server không bỏ sót socket nào.
                 Task run = session.RunSessionAsync(stoppingToken);

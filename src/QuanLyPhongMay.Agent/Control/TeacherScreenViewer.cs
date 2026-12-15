@@ -1,13 +1,15 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Threading.Channels;
 
 namespace QuanLyPhongMay.Agent.Control;
 
 internal sealed class TeacherScreenViewer : IAsyncDisposable
 {
-    // The script is fixed. Network bytes travel as JPEG data over standard input.
+    // The script is fixed. Network bytes travel as JPEG data through a per-session local pipe, separate from PowerShell stdin.
     private const string ViewerScript = """
+        $ErrorActionPreference = 'Stop'
         Add-Type -AssemblyName System.Windows.Forms, System.Drawing
         $form = New-Object System.Windows.Forms.Form
         $form.Text = 'Quan Ly Phong May - Man hinh giang vien'
@@ -19,7 +21,13 @@ internal sealed class TeacherScreenViewer : IAsyncDisposable
         $picture.BackColor = [System.Drawing.Color]::Black
         $picture.SizeMode = 'Zoom'
         $form.Controls.Add($picture)
-        $inputReader = New-Object System.IO.StreamReader([Console]::OpenStandardInput())
+        $pipe = [System.IO.Pipes.NamedPipeClientStream]::new('.', $env:PHONGMAY_VIEWER_PIPE, [System.IO.Pipes.PipeDirection]::In)
+        $pipe.Connect(10000)
+        $inputReader = [System.IO.StreamReader]::new($pipe)
+        $form.Add_Shown({
+            $form.Activate()
+            [Console]::Error.WriteLine('Viewer opened')
+        })
         $timer = New-Object System.Windows.Forms.Timer
         $timer.Interval = 50
         $timer.Add_Tick({
@@ -39,8 +47,12 @@ internal sealed class TeacherScreenViewer : IAsyncDisposable
                 } finally { $stream.Dispose() }
                 $previous = $picture.Image
                 $picture.Image = $next
+                if (!$previous) { [Console]::Error.WriteLine('First frame displayed') }
                 if ($previous) { $previous.Dispose() }
-            } catch { $form.Close() }
+            } catch {
+                [Console]::Error.WriteLine($_.Exception.Message)
+                $form.Close()
+            }
         })
         try {
             $script:nextFrame = $inputReader.ReadLineAsync()
@@ -48,6 +60,7 @@ internal sealed class TeacherScreenViewer : IAsyncDisposable
             [void]$form.ShowDialog()
         } finally {
             $timer.Dispose()
+            $inputReader.Dispose()
             if ($picture.Image) { $picture.Image.Dispose() }
             $form.Dispose()
         }
@@ -96,7 +109,7 @@ internal sealed class TeacherScreenViewer : IAsyncDisposable
         {
             FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
             UseShellExecute = false,
-            RedirectStandardInput = true,
+            RedirectStandardError = true,
             CreateNoWindow = true
         };
         foreach (string argument in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-Sta", "-Command", ViewerScript })
@@ -107,6 +120,10 @@ internal sealed class TeacherScreenViewer : IAsyncDisposable
         try
         {
             stop.ThrowIfCancellationRequested();
+            string name = $"PhongMay-{Guid.NewGuid():N}";
+            using var pipe = new NamedPipeServerStream(name, PipeDirection.Out, 1,
+                PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            launch.Environment["PHONGMAY_VIEWER_PIPE"] = name;
             using Process process = Process.Start(launch)!;
             using var cancelViewer = lifetime.Token.Register(() =>
             {
@@ -114,20 +131,27 @@ internal sealed class TeacherScreenViewer : IAsyncDisposable
                 catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { }
             });
 
+            process.ErrorDataReceived += (_, e) =>
+            {
+                if (!string.IsNullOrWhiteSpace(e.Data)) Console.Error.WriteLine($"[Teacher Screen] {e.Data}");
+            };
+            process.BeginErrorReadLine();
+            Console.WriteLine("[Teacher Screen] Đã nhận ảnh, đang mở cửa sổ.");
+            await pipe.WaitForConnectionAsync(lifetime.Token).ConfigureAwait(false);
+            using var writer = new StreamWriter(pipe) { AutoFlush = true };
             while (!process.HasExited)
             {
                 byte[] jpeg = await frames.ReadAsync(lifetime.Token).ConfigureAwait(false);
                 lifetime.CancelAfter(TimeSpan.FromSeconds(15));
-                await process.StandardInput.WriteLineAsync(Convert.ToBase64String(jpeg).AsMemory(), lifetime.Token)
+                await writer.WriteLineAsync(Convert.ToBase64String(jpeg).AsMemory(), lifetime.Token)
                     .ConfigureAwait(false);
-                await process.StandardInput.FlushAsync(lifetime.Token).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or Win32Exception)
         {
-            if (ex is Win32Exception)
+            if (!stop.IsCancellationRequested)
             {
-                Console.WriteLine($"[Teacher Screen] Không thể mở cửa sổ trình chiếu: {ex.Message}");
+                Console.WriteLine($"[Teacher Screen] Phiên chiếu bị gián đoạn, hãy dừng và chiếu lại: {ex.Message}");
             }
         }
     }

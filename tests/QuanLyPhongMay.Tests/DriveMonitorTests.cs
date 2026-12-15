@@ -70,5 +70,20 @@ public sealed class DriveMonitorTests
         monitor.Configure("files");
         MonitorEvent status = await reports.Reader.ReadAsync(timeout.Token);
         Assert.Equal(("status", "unavailable"), (status.Kind, status.Name));
+        Assert.Contains("PHONGMAY_CLASSROOM_Z_FOLDER", status.Detail);
+    }
+
+    [Fact]
+    public async Task ReportsAccessDeniedWithoutDisclosingPath()
+    {
+        var reports = Channel.CreateUnbounded<MonitorEvent>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var monitor = new DriveMonitor(item => reports.Writer.TryWrite(item),
+            () => throw new UnauthorizedAccessException("private-path"));
+        monitor.Configure("files");
+        var status = await reports.Reader.ReadAsync(timeout.Token);
+        Assert.Equal("unavailable", status.Name);
+        Assert.Contains("quyền", status.Detail);
+        Assert.DoesNotContain("private-path", status.Detail);
     }
 }

@@ -16,6 +16,7 @@ public sealed class PacketEnvelope
 
     public PacketType Type { get; }
     public byte[] Payload { get; }
+    public DateTimeOffset? FirstPayloadAt { get; internal init; }
 
     public PacketEnvelope(PacketType type, byte[] payload)
     {

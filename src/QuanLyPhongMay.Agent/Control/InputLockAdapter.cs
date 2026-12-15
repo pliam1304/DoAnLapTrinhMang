@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 
 namespace QuanLyPhongMay.Agent.Control;
 
@@ -56,9 +57,22 @@ public sealed class WindowsInputLockAdapter : IInputLockAdapter
         {
             try
             {
-                request.Reply.SetResult(BlockInput(request.Locked)
-                    ? InputLockResult.Success
-                    : InputLockResult.Unsupported($"block-input-win32-{Marshal.GetLastWin32Error()}"));
+                if (BlockInput(request.Locked))
+                {
+                    request.Reply.SetResult(InputLockResult.Success);
+                    continue;
+                }
+
+                int error = Marshal.GetLastWin32Error();
+                string detail = $"block-input-win32-{error}";
+                if (OperatingSystem.IsWindows())
+                {
+                    using var identity = WindowsIdentity.GetCurrent();
+                    bool admin = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+                    detail += $", admin={admin}, interactive={Environment.UserInteractive}";
+                }
+                Console.Error.WriteLine($"[Input] {detail}");
+                request.Reply.SetResult(InputLockResult.Unsupported(detail));
             }
             catch (Exception ex)
             {

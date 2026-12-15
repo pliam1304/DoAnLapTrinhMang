@@ -341,7 +341,7 @@ public sealed class TcpTlsLoopbackIntegrationTests
             return request.CreateSelfSigned(now.AddDays(-1), now.AddDays(1));
         }
 
-        private static X509Certificate2 CreateLeaf(
+        internal static X509Certificate2 CreateLeaf(
             X509Certificate2 ca,
             CertificateRole role,
             CertificateIdentity identity,

@@ -1,0 +1,83 @@
+<Window x:Class="QuanLyPhongMay.Client.Wpf.MainWindow"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="Phòng máy • Học viên" Width="1050" Height="730" MinWidth="820" MinHeight="560"
+ Background="#0D172B" WindowStartupLocation="CenterScreen" Closing="Window_Closing">
+ <Window.Resources>
+  <Style TargetType="Border" x:Key="Card">
+   <Setter Property="Background" Value="{StaticResource Panel}"/>
+   <Setter Property="CornerRadius" Value="14"/>
+   <Setter Property="Padding" Value="20"/>
+   <Setter Property="Margin" Value="0,0,0,14"/>
+  </Style>
+ </Window.Resources>
+ <Grid Margin="24">
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <DockPanel Margin="0,0,0,18">
+   <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center" HorizontalAlignment="Right">
+    <TextBlock x:Name="StatusText" Foreground="#55D6BE" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+    <TextBlock x:Name="HostText" Foreground="#9BAECD" Margin="0,6,0,0"/>
+   </StackPanel>
+   <StackPanel>
+    <TextBlock Text="PHÒNG MÁY    /    HỌC VIÊN" Foreground="#55D6BE" FontWeight="Bold"/>
+    <TextBlock x:Name="IdentityText" FontSize="26" FontWeight="Bold" Margin="0,5,16,0" TextTrimming="CharacterEllipsis"/>
+   </StackPanel>
+  </DockPanel>
+  <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+   <StackPanel Margin="0,0,5,0">
+    <Border Style="{StaticResource Card}">
+     <StackPanel>
+      <DockPanel>
+       <TextBlock Text="IP máy chủ" VerticalAlignment="Center" Margin="0,0,14,0"/>
+       <Button x:Name="ConnectButton" DockPanel.Dock="Right" Content="Kết nối và lưu" Click="Connect_Click"/>
+       <TextBox x:Name="ServerBox" AutomationProperties.Name="Địa chỉ IPv4 máy chủ" Padding="9" Margin="0,4,8,4" Background="#243657" Foreground="White" CaretBrush="White" BorderThickness="0"/>
+      </DockPanel>
+      <WrapPanel Margin="0,10,0,0">
+       <CheckBox x:Name="Startup" Content="Mở khi đăng nhập Windows" Foreground="White" Click="Startup_Click" Margin="0,0,24,0"/>
+       <TextBlock Text="Chứng chỉ tại C:\PhongMayCerts" Foreground="#9BAECD"/>
+      </WrapPanel>
+     </StackPanel>
+    </Border>
+    <Grid>
+     <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+     <StackPanel Margin="0,0,14,0">
+      <Border Style="{StaticResource Card}">
+       <StackPanel>
+        <TextBlock Text="BÀI TẬP" FontWeight="Bold" Foreground="#9BAECD"/>
+        <ComboBox x:Name="Assignments" AutomationProperties.Name="Chọn bài tập" DisplayMemberPath="Title" SelectedValuePath="Id" Padding="8" FontSize="16" Margin="0,12" SelectionChanged="AssignmentChanged"/>
+        <TextBlock x:Name="CountdownText" FontSize="23" FontWeight="SemiBold" Foreground="#55D6BE"/>
+        <TextBlock x:Name="DeadlineText" Foreground="#9BAECD" Margin="0,4,0,12"/>
+        <Button x:Name="PromptButton" Content="Tải đề bài" Click="Prompt_Click"/>
+        <Separator Margin="0,15" Background="#314566"/>
+        <TextBlock x:Name="FileText" Text="Chưa chọn tệp · tối đa 5 MiB" TextWrapping="Wrap" Margin="4,0,0,10"/>
+        <WrapPanel>
+         <Button x:Name="PickButton" Content="Chọn tệp" Click="Pick_Click"/>
+         <Button x:Name="SubmitButton" Content="Nộp bài" Background="#157766" Click="Submit_Click"/>
+        </WrapPanel>
+        <TextBlock x:Name="ReceiptText" Margin="4,10,0,0" TextWrapping="Wrap" Foreground="#BDD2F5"/>
+       </StackPanel>
+      </Border>
+     </StackPanel>
+     <StackPanel Grid.Column="1">
+      <Border Style="{StaticResource Card}">
+       <StackPanel>
+        <TextBlock Text="Hỗ trợ" FontSize="17" FontWeight="SemiBold"/>
+        <TextBlock x:Name="HelpText" TextWrapping="Wrap" Margin="0,8" Foreground="#BDD2F5"/>
+        <Button x:Name="HandButton" Click="Hand_Click" Background="#805326"/>
+       </StackPanel>
+      </Border>
+      <Border Style="{StaticResource Card}">
+       <StackPanel>
+        <TextBlock Text="Tệp đã nhận" FontSize="17" FontWeight="SemiBold"/>
+        <ListBox x:Name="Received" AutomationProperties.Name="Tệp đã nhận gần đây" Background="Transparent" Foreground="White" BorderThickness="0" Margin="0,10" MaxHeight="112"/>
+        <Button Content="Mở thư mục" Click="OpenFolder_Click"/>
+       </StackPanel>
+      </Border>
+      <TextBlock x:Name="AlertText" TextWrapping="Wrap" Foreground="#FCC778"/>
+     </StackPanel>
+    </Grid>
+   </StackPanel>
+  </ScrollViewer>
+  <TextBlock Grid.Row="2" x:Name="FooterText" TextWrapping="Wrap" Foreground="#B9C9E4" Margin="0,14,0,0" AutomationProperties.LiveSetting="Polite"/>
+ </Grid>
+</Window>

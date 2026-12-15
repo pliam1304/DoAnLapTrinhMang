@@ -277,6 +277,13 @@ public static class ServerApiEndpoints
 
         protectedApi.MapClassroomFileEndpoints(CanControl);
         protectedApi.MapMonitoring(CanControl);
+        protectedApi.MapGet("/network-events", (HttpContext ctx, TelemetryService telemetry, long? after) =>
+        {
+            ctx.Response.Headers.CacheControl = "no-store";
+            return CanControl(ctx.Items["QuanLyPhongMaySession"] as ActiveSessionInfo)
+                ? Results.Ok(telemetry.Network.Read(after ?? 0)) : Results.StatusCode(403);
+        });
+        protectedApi.MapLessons(CanControl);
 
         // 1. Tổng quan trạng thái toàn bộ phòng máy
         protectedApi.MapGet("/overview", (

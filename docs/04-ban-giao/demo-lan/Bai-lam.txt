@@ -1,0 +1,4 @@
+BÀI THỰC HÀNH 01 — MÁY UTM
+
+1. Tổng độ dài khung ứng dụng là 199 + 7 = 206 byte, tương đương 1.648 bit.
+2. Đối chiếu mã lệnh, phiên máy trạm, loại phản hồi và lượt gửi. Kiểm tra thêm kết quả Agent báo trong ACK.

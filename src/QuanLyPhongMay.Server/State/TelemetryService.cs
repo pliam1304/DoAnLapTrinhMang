@@ -27,6 +27,7 @@ public sealed class AlertBroadcastRecord
 /// </summary>
 public sealed class TelemetryService
 {
+    internal NetworkJournal Network { get; } = new();
     private readonly DemoLogWriter? _demoLogs;
     private long _lastFrameSummary = Environment.TickCount64;
     public TelemetryService(DemoLogWriter? demoLogs = null) => _demoLogs = demoLogs;

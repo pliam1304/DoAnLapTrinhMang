@@ -69,6 +69,7 @@ internal sealed class DriveMonitor : IDisposable
     private void OpenWatcher(int generation)
     {
         FileSystemWatcher? watcher = null;
+        string? reason = null;
         try
         {
             string? path = _resolvePath();
@@ -90,6 +91,12 @@ internal sealed class DriveMonitor : IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
+            reason = ex switch
+            {
+                UnauthorizedAccessException => "Không có quyền đọc thư mục lớp học.",
+                DirectoryNotFoundException or FileNotFoundException => "Không tìm thấy thư mục lớp học trên Z:.",
+                _ => $"Không mở được thư mục lớp học ({ex.GetType().Name})."
+            };
             watcher?.Dispose();
             watcher = null;
         }
@@ -112,7 +119,10 @@ internal sealed class DriveMonitor : IDisposable
             {
                 _timer.Change(ReportInterval, ReportInterval);
             }
-            EmitStatus(watcher is null ? "unavailable" : "active");
+            if (watcher is null)
+                EmitStatus("unavailable", reason ?? "Kiểm tra PHONGMAY_CLASSROOM_Z_FOLDER và ổ mạng Z: trong phiên chạy Agent.");
+            else
+                EmitStatus("active");
         }
     }
 
@@ -201,7 +211,7 @@ internal sealed class DriveMonitor : IDisposable
     private void EmitStatus(string state, string? detail = null) =>
         _emit(new MonitorEvent("status", state, DateTimeOffset.UtcNow, Detail: detail));
 
-    private static string? ResolveClassroomPath()
+    internal static string? ResolveClassroomPath()
     {
         if (!OperatingSystem.IsWindows()
             || !TryGetFolderParts(Environment.GetEnvironmentVariable("PHONGMAY_CLASSROOM_Z_FOLDER"), out string[] parts))

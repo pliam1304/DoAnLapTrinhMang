@@ -41,7 +41,7 @@ function toggleTheme() {
 
 function initTheme() {
   const saved = localStorage.getItem('phongmay-theme');
-  if (saved === 'light') {
+  if (saved !== 'dark') {
     document.documentElement.classList.remove('dark');
   } else {
     document.documentElement.classList.add('dark');
@@ -77,6 +77,12 @@ function applyRolePermissionsToUi(user) {
   if (simNav) {
     simNav.style.display = currentUser.canControl ? 'flex' : 'none';
   }
+  for (const id of ['nav-files', 'nav-system']) {
+    document.getElementById(id).hidden = !currentUser.canControl;
+    document.getElementById(id).style.display = currentUser.canControl ? 'flex' : 'none';
+  }
+  if (!currentUser.canControl && currentView === 'files') switchView('grid');
+  networkAccess(currentUser.canControl);
   setFileTransferAccess(currentUser.canControl);
   setClassroomMonitorAccess(currentUser.canControl);
 
@@ -93,10 +99,21 @@ function applyRolePermissionsToUi(user) {
 
 function switchView(viewName) {
   currentView = viewName;
-  ['grid', 'table', 'alerts', 'simulator'].forEach((v) => {
+  const stations = viewName === 'grid' || viewName === 'table';
+  document.querySelector('.station-heading').hidden = !stations;
+  document.querySelector('.station-filters').hidden = !stations;
+  document.getElementById('station-title').textContent = viewName === 'grid' ? 'Giám sát máy trạm' : 'Danh sách máy trạm';
+  document.getElementById('size-control').hidden = viewName !== 'grid';
+  document.querySelector('.phongmay-shell').dataset.view = viewName;
+  window.scrollTo(0, 0);
+  document.querySelector('.phongmay-shell').classList.toggle('network-layout', viewName === 'network');
+  networkOpen(viewName === 'network');
+  document.querySelector('.phongmay-shell').classList.toggle('lesson-layout', viewName === 'classroom');
+  if (viewName === 'classroom') classroomRefresh();
+  ['grid', 'table', 'alerts', 'simulator', 'classroom', 'network', 'files'].forEach((v) => {
     const sec = document.getElementById('view-' + v);
     const nav = document.getElementById('nav-' + v);
-    if (sec) sec.style.display = v === viewName ? 'block' : 'none';
+    if (sec) sec.style.display = v === viewName ? (v === 'classroom' ? 'flex' : 'block') : 'none';
     if (nav) nav.classList.toggle('active', v === viewName);
   });
 }
@@ -134,6 +151,8 @@ async function fetchOverview() {
     const res = await fetch('/api/overview', { cache: 'no-store' });
     if (res.status === 401) {
       isAuthenticated = false;
+      networkAccess(false);
+      clearLessonView();
       setScreenBroadcastAccess(false);
       setFileTransferAccess(false);
       setClassroomMonitorAccess(false);
@@ -179,6 +198,17 @@ async function fetchOverview() {
 function renderWorkstations(list) {
   const container = document.getElementById('workstation-grid-container');
   const filtered = list.filter(matchesFilter);
+  const empty = document.getElementById('grid-empty');
+  empty.hidden = filtered.length !== 0;
+  empty.textContent = list.length ? 'Không có máy trạm khớp với bộ lọc.' : 'Chưa có máy trạm. Mở Agent trên Windows để kết nối.';
+  const online = list.filter(w => w.isTcpConnected).length;
+  const locked = list.filter(w => w.isLocked).length;
+  const summary = online + ' / ' + list.length + ' máy kết nối · ' + locked + ' máy đã khóa';
+  const label = document.getElementById('station-summary');
+  if (label.textContent !== summary) label.textContent = summary;
+  container.classList.toggle('single', filtered.length === 1);
+  if (!container.classList.contains('sized'))
+    document.getElementById('tile-size').value = filtered.length === 1 ? 900 : 320;
   const validIds = new Set(filtered.map((w) => w.clientId));
 
   Array.from(container.children).forEach((child) => {
@@ -213,7 +243,7 @@ function renderWorkstations(list) {
           <div style="font-size:0.71rem;color:hsl(var(--muted-foreground));overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" class="ws-ack-text"></div>
           <div class="ws-action-btns" style="display:flex;gap:0.35rem;flex-shrink:0;">
             <button class="btn btn-secondary btn-sm ws-lock-btn"></button>
-            <button class="btn btn-secondary btn-sm ws-alert-btn" title="Gửi thông báo khẩn tới máy này">TB</button>
+            <button class="btn btn-secondary btn-sm ws-alert-btn" title="Gửi thông báo khẩn tới máy này">Thông báo</button>
             <button class="btn btn-destructive btn-sm ws-shutdown-btn" title="Tắt máy hoặc hủy tắt máy">Tắt</button>
           </div>
         </div>
@@ -226,19 +256,19 @@ function renderWorkstations(list) {
 
     card.classList.toggle('locked', ws.isLocked);
     card.querySelector('.ws-name-text').textContent = ws.hostname;
-    card.querySelector('.ws-sim-tag').textContent = ws.isSimulated ? 'Lab Agent' : 'Host thật';
+    card.querySelector('.ws-sim-tag').textContent = ws.isSimulated ? 'Giả lập' : '';
     card.querySelector('.ws-ip').textContent = `${ws.ipAddress} • ${ws.osDescription}`;
 
     const pill = card.querySelector('.status-pill');
     if (ws.status === 'Locked') {
       pill.className = 'status-pill status-locked';
-      pill.textContent = 'ĐÃ KHÓA';
+      pill.textContent = 'Đã khóa';
     } else if (ws.status === 'Online') {
       pill.className = 'status-pill status-online';
-      pill.textContent = 'ONLINE';
+      pill.textContent = 'Trực tuyến';
     } else {
       pill.className = 'status-pill status-offline';
-      pill.textContent = 'OFFLINE';
+      pill.textContent = 'Ngoại tuyến';
     }
 
     const screenButton = card.querySelector('.ws-screen-box');
@@ -277,13 +307,13 @@ function renderTable(list) {
       <td><b>${escapeHtml(ws.hostname)}</b><div style="font-size:0.7rem;color:hsl(var(--muted-foreground));">${escapeHtml(ws.clientId)}</div></td>
       <td>${escapeHtml(ws.ipAddress)}</td>
       <td>${escapeHtml(ws.osDescription)}</td>
-      <td><span class="status-pill ${ws.status === 'Locked' ? 'status-locked' : ws.status === 'Online' ? 'status-online' : 'status-offline'}">${escapeHtml(ws.status)}</span></td>
+      <td><span class="status-pill ${ws.status === 'Locked' ? 'status-locked' : ws.status === 'Online' ? 'status-online' : 'status-offline'}">${ws.status === 'Locked' ? 'Đã khóa' : ws.status === 'Online' ? 'Trực tuyến' : 'Ngoại tuyến'}</span></td>
       <td>${escapeHtml(ws.streamMode).toUpperCase()}</td>
       <td>${Number(ws.currentFps)} FPS • ${Number(ws.bandwidthKbps)} KB/s</td>
       <td>${Number(ws.pingMs)} ms</td>
       <td>
         <div style="display:flex;gap:0.35rem;">
-          <button class="btn btn-secondary btn-sm" onclick="openZoomModal('${escapeHtml(ws.clientId)}')">Zoom HD</button>
+          <button class="btn btn-secondary btn-sm" onclick="openZoomModal('${escapeHtml(ws.clientId)}')">Xem HD</button>
           ${
             currentUser.canControl
               ? `<button class="btn btn-secondary btn-sm" onclick="sendLockCommand('${escapeHtml(ws.clientId)}', ${!ws.isLocked})">${ws.isLocked ? 'Mở khóa' : 'Khóa'}</button>
@@ -296,7 +326,7 @@ function renderTable(list) {
     </tr>
   `
     )
-    .join('');
+    .join('') || '<tr><td colspan="8">Không có máy trạm phù hợp.</td></tr>';
 }
 
 function renderAlertsHistory(alerts) {
@@ -605,6 +635,25 @@ function copyAccountCredentials(username, password, role) {
 // --- LOGIN / LOGOUT ---
 async function bootstrapDashboard() {
   initTheme();
+  const slider = document.getElementById('tile-size');
+  const grid = document.getElementById('workstation-grid-container');
+  const auto = document.getElementById('auto-size');
+  auto.onclick = () => {
+    localStorage.removeItem('phongmay-tile');
+    auto.setAttribute('aria-pressed', 'true');
+    grid.classList.remove('sized');
+    grid.style.removeProperty('--tile-size');
+    slider.value = grid.classList.contains('single') ? 900 : 320;
+  };
+  function applySize() {
+    auto.setAttribute('aria-pressed', 'false');
+    grid.style.setProperty('--tile-size', slider.value + 'px');
+    grid.classList.add('sized');
+  }
+  const savedSize = localStorage.getItem('phongmay-tile');
+  if (savedSize) { slider.value = savedSize; applySize(); }
+  slider.oninput = applySize;
+  slider.onchange = () => localStorage.setItem('phongmay-tile', slider.value);
 
   // Kiểm tra nếu mở bằng Link Mời 1 chạm (?invite=...)
   const params = new URLSearchParams(window.location.search);
@@ -691,6 +740,7 @@ async function submitAdminPin() {
 }
 
 async function logoutSession() {
+  clearLessonView();
   setScreenBroadcastAccess(false);
   setFileTransferAccess(false);
   setClassroomMonitorAccess(false);

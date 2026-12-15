@@ -81,22 +81,25 @@ public static class PacketFramer
         }
 
         byte[] payload = length > 0 ? new byte[length] : Array.Empty<byte>();
+        DateTimeOffset? firstPayloadAt = null;
         if (length > 0)
         {
-            bool hasPayload = await ReadExactAsync(stream, payload, length, ct).ConfigureAwait(false);
+            // The deadline applies when the first chunk starts arriving, not when it finishes.
+            bool hasPayload = await ReadExactAsync(stream, payload, length, ct,
+                type == PacketType.LessonChunk ? () => firstPayloadAt = DateTimeOffset.UtcNow : null).ConfigureAwait(false);
             if (!hasPayload)
             {
                 return null;
             }
         }
 
-        return new PacketEnvelope(type, payload);
+        return new PacketEnvelope(type, payload) { FirstPayloadAt = firstPayloadAt };
     }
 
     /// <summary>
     /// Vòng lặp đọc cho đến khi gom đủ chính xác count bytes từ luồng TCP.
     /// </summary>
-    private static async Task<bool> ReadExactAsync(Stream stream, byte[] buffer, int count, CancellationToken ct)
+    private static async Task<bool> ReadExactAsync(Stream stream, byte[] buffer, int count, CancellationToken ct, Action? onFirstRead = null)
     {
         int offset = 0;
         while (offset < count)
@@ -106,6 +109,7 @@ public static class PacketFramer
             {
                 return false; // Kết nối đã đóng
             }
+            if (offset == 0) onFirstRead?.Invoke();
             offset += bytesRead;
         }
         return true;

@@ -1,3 +1,4 @@
+using QuanLyPhongMay.Common.Models;
 using System.Runtime.InteropServices;
 using QuanLyPhongMay.Agent.Discovery;
 using QuanLyPhongMay.Agent.TcpClient;
@@ -20,6 +21,7 @@ public sealed class WorkstationAgentInstance : IAsyncDisposable
     public bool IsSimulated { get; }
 
     private readonly UdpDiscoveryAgent _udpAgent;
+    private bool _manualTarget;
     private readonly TcpClientAgent _tcpAgent;
     private CancellationTokenSource? _cts;
     private Task? _runningTask;
@@ -28,6 +30,14 @@ public sealed class WorkstationAgentInstance : IAsyncDisposable
     public bool SupportsClassroomFiles => _tcpAgent.SupportsClassroomFiles;
     public Task<bool> SubmitClassroomFileAsync(string path, CancellationToken ct) =>
         _tcpAgent.SubmitClassroomFileAsync(path, ct);
+    public LessonView? Lesson => _tcpAgent.Lesson;
+    public string? LastAlert => _tcpAgent.ControlExecutor.ActiveAlertMessage;
+    public Task<bool> SubmitAssignmentAsync(Guid assignmentId, Guid requestId, string path, CancellationToken ct) =>
+        _tcpAgent.SubmitAssignmentAsync(assignmentId, requestId, path, ct);
+    public Task<bool> SetHelpAsync(Guid lessonId, bool raised, CancellationToken ct) =>
+        _tcpAgent.RequestAsync(new(raised ? "raise" : "cancel", lessonId), ct);
+    public Task<bool> RequestPromptAsync(Guid assignmentId, CancellationToken ct) =>
+        _tcpAgent.RequestAsync(new("prompt", assignmentId), ct);
     public bool IsLocked => _tcpAgent.ControlExecutor.IsLocked;
 
     public WorkstationAgentInstance(
@@ -68,12 +78,13 @@ public sealed class WorkstationAgentInstance : IAsyncDisposable
 
         _udpAgent.OnServerDiscovered += (serverIp, discoveredTcpPort) =>
         {
-            _tcpAgent.UpdateDiscoveredServer(serverIp, discoveredTcpPort);
+            if (!_manualTarget) _tcpAgent.UpdateDiscoveredServer(serverIp, discoveredTcpPort);
         };
     }
 
     public void SetTargetServer(string serverIp, int tcpPort = ProtocolConstants.DefaultTcpControlPort)
     {
+        _manualTarget = true;
         _tcpAgent.UpdateDiscoveredServer(serverIp, tcpPort);
     }
 

@@ -1,0 +1,16 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Thực hành 01 · Khung dữ liệu TCP</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b213b;color:#f3f7ff;font:clamp(16px,2vw,34px)/1.45 system-ui;display:grid;place-items:center;min-height:100vh}
+main{width:min(90%,1200px);padding:5vh 0}header{font-size:.75em;color:#69e1d4;font-weight:700;letter-spacing:.13em}
+h1{font-size:2em;line-height:1.14;letter-spacing:-.04em;margin:.6em 0 1em}
+section{display:flex;gap:.3em;flex-wrap:wrap}div{flex:1;padding:.7em;background:#1d4168;border-radius:.4em;white-space:nowrap}
+div:last-child{flex:2;background:#135e64}small{display:block;color:#cfe3f5}strong{font:600 1.1em monospace}
+p{color:#cfe3f5}button{font:inherit;font-weight:600;padding:.45em 1em;border:0;border-radius:.4em;background:#75edcf;color:#0b213b;cursor:pointer}output{display:block;margin-top:.65em;min-height:1.6em;color:#75edcf;font-weight:700}
+</style>
+<main><header>LẬP TRÌNH MẠNG &nbsp; / &nbsp; THỰC HÀNH 01</header>
+<h1>Một lệnh khóa dài bao nhiêu bit?</h1>
+<section><div><strong>AA 55</strong><small>Dấu đầu · 2 B</small></div><div><strong>03</strong><small>Loại · 1 B</small></div><div><strong>00 00 00 C7</strong><small>Độ dài · 4 B</small></div><div><strong>CmdLockInput</strong><small>Dữ liệu ví dụ · 199 B</small></div></section>
+<p>Chỉ tính khung ứng dụng truyền qua TCP.</p>
+<button onclick="const a=document.querySelector('output');a.textContent=a.textContent?'':'(2 + 1 + 4 + 199) × 8 = 1.648 bit';this.textContent=a.textContent?'Ẩn đáp án':'Hiện đáp án'">Hiện đáp án</button>
+<output aria-live="polite"></output></main></html>

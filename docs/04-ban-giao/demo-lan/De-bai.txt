@@ -1,0 +1,7 @@
+LẬP TRÌNH MẠNG — BÀI THỰC HÀNH 01
+
+Một khung CmdLockInput có 199 byte dữ liệu và 7 byte tiêu đề ứng dụng.
+1. Tính tổng số byte và số bit của khung.
+2. Dựa vào đâu để biết Agent đã phản hồi đúng lệnh?
+
+Ghi kết quả vào Bai-lam.txt.

@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/QuanLyPhongMay.Agent/QuanLyPhongMay.Agent.csproj" />
+    <Project Path="src/QuanLyPhongMay.Client.Wpf/QuanLyPhongMay.Client.Wpf.csproj" />
     <Project Path="src/QuanLyPhongMay.Common/QuanLyPhongMay.Common.csproj" />
     <Project Path="src/QuanLyPhongMay.Server/QuanLyPhongMay.Server.csproj" />
   </Folder>

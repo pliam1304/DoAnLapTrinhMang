@@ -1,39 +1,34 @@
 <!DOCTYPE html>
-<html lang="vi" class="dark">
+<html lang="vi">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Quản lí phòng máy</title>
   <link rel="icon" href="/favicon.ico" />
-  <link rel="stylesheet" href="/css/phongmay.css" />
+  <link rel="stylesheet" href="/css/phongmay.css?v=console3" />
 </head>
 <body>
-  <!-- TOP STICKY NAVBAR (Chuẩn natri-reborn Navbar.tsx) -->
   <header class="phongmay-navbar">
     <div class="phongmay-navbar-inner">
-      <div style="display:flex;align-items:center;gap:0.75rem;">
-        <a href="#" class="phongmay-brand" onclick="switchView('grid'); return false;">
-          <img src="/assets/logo.png" alt="Logo quản lí phòng máy" />
-          <span>Quản lí phòng máy</span>
-        </a>
-        <span class="phongmay-brand-tag" id="server-host-badge">UDP :9999 • TCP :8888</span>
-      </div>
+      <a href="#" class="phongmay-brand" onclick="switchView('grid');return false"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h18v13H3z M8 21h8 M12 16v5 M7 11l3-3 3 3 4-4"/></svg>Phòng máy</a>
+      <span id="server-host-badge"></span>
+      <div class="account-tools">        <span id="teacher-screen-status" role="status" style="position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;"></span>
 
-      <!-- Search Field -->
-      <div class="phongmay-search-wrap">
-        <input
-          type="text"
-          id="search-input"
-          class="phongmay-search-input"
-          placeholder="Tìm máy trạm theo tên, IP, hệ điều hành..."
-          oninput="onSearchInput(this.value)"
-        />
-      </div>
+        <span class="phongmay-brand-tag" id="current-user-pill" style="display:inline-flex;align-items:center;gap:0.35rem;">@host</span>
 
-      <!-- Quick Room Control Actions -->
-      <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
-        <div id="navbar-control-group" style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
-          <button class="btn btn-secondary" onclick="triggerUdpScan()" title="Phát gói UDP Broadcast DISCOVER cổng 9999">
+        <button class="btn btn-ghost btn-sm" id="btn-logout" onclick="logoutSession()" style="display:none;" title="Đăng xuất tài khoản">
+          Đăng xuất
+        </button>
+
+        <button class="btn btn-ghost" onclick="toggleTheme()" id="theme-btn" title="Chuyển chế độ Sáng / Tối">
+          <svg id="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+        </button>
+</div>
+    </div>
+    <div class="command-bar" aria-label="Điều khiển cả lớp">
+      <div id="navbar-control-group" style="display:none">
+        <strong>Cả lớp</strong>
+        <button class="btn btn-secondary" onclick="triggerUdpScan()" title="Phát gói UDP Broadcast DISCOVER cổng 9999">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
             <span>Quét LAN</span>
           </button>
@@ -50,100 +45,97 @@
 
           <button class="btn btn-secondary" onclick="openAlertModal('ALL')">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-            <span>Thông báo khẩn</span>
+            <span>Thông báo</span>
           </button>
 
-          <button class="btn btn-destructive" onclick="openShutdownModal('ALL')">
+
+        <button class="btn btn-secondary" id="btn-teacher-screen" type="button" style="display:none;" onclick="toggleTeacherScreen()"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h18v13H3z M12 16v5 M7 21h10 M8 10l4-4 4 4 M12 6v7"/></svg><span id="cast-label">Chiếu màn hình</span></button>
+        <button class="btn" onclick="switchView('files')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6V4h7l2 3h9v13H3z M12 18v-7 M9 14l3-3 3 3"/></svg>Chuyển tệp</button>
+        <button class="btn" onclick="switchView('files');document.getElementById('classroom-monitor').open=true;document.getElementById('classroom-monitor').scrollIntoView({block:'nearest'})"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Theo dõi</button>
+        <button class="btn btn-destructive" onclick="openShutdownModal('ALL')">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
             <span>Tắt máy</span>
           </button>
-        </div>
 
-        <button class="btn btn-primary" id="btn-share-access" onclick="openShareModal()" title="Cấp tài khoản, gửi Link và Mã QR cho máy khác">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
-          <span>Chia sẻ &amp; Cấp TK</span>
-        </button>
-
-        <button class="btn btn-secondary" id="btn-teacher-screen" type="button" style="display:none;" onclick="toggleTeacherScreen()">Chiếu màn hình</button>
-        <span id="teacher-screen-status" role="status" style="position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;"></span>
-
-        <span class="phongmay-brand-tag" id="current-user-pill" style="display:inline-flex;align-items:center;gap:0.35rem;">@host</span>
-
-        <button class="btn btn-ghost btn-sm" id="btn-logout" onclick="logoutSession()" style="display:none;" title="Đăng xuất tài khoản">
-          Đăng xuất
-        </button>
-
-        <button class="btn btn-ghost" onclick="toggleTheme()" id="theme-btn" title="Chuyển chế độ Sáng / Tối">
-          <svg id="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
-        </button>
       </div>
+      <button class="btn btn-primary" id="btn-share-access" onclick="openShareModal()" title="Cấp tài khoản, gửi Link và Mã QR cho máy khác">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+          <span>Chia sẻ</span>
+        </button>
     </div>
   </header>
 
-  <!-- 3-COLUMN SHELL (Chuẩn natri-reborn layout.tsx) -->
   <div class="phongmay-shell">
-    <!-- LEFT MENUBAR -->
-    <aside class="phongmay-card phongmay-menubar">
-      <div style="font-size:0.72rem;font-weight:700;color:hsl(var(--muted-foreground));padding:0.25rem 0.6rem;">
-        ĐIỀU HƯỚNG HỆ THỐNG
-      </div>
-
+    <aside class="phongmay-card phongmay-menubar" aria-label="Điều hướng">
+      <div class="nav-label">Máy trạm</div>
       <button class="menu-item active" id="nav-grid" onclick="switchView('grid')">
         <span class="menu-item-left">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
-          <span>Lưới Giám sát</span>
+          <span>Giám sát</span>
         </span>
         <span class="menu-badge" id="badge-online-count">0</span>
       </button>
-
       <button class="menu-item" id="nav-table" onclick="switchView('table')">
         <span class="menu-item-left">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-          <span>Danh sách Máy trạm</span>
+          <span>Danh sách</span>
         </span>
         <span class="menu-badge" id="badge-total-count">0</span>
       </button>
-
+      <div class="nav-label">Giảng dạy</div>
+      <button class="menu-item" id="nav-classroom" onclick="switchView('classroom')">
+        <span class="menu-item-left"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h7l2 2 2-2h7v14h-7l-2 2-2-2H3z M12 7v13"/></svg><span>Lớp học</span></span>
+        <span class="menu-badge" id="badge-classroom-count">0</span>
+      </button>
+      <button class="menu-item" id="nav-files" style="display:none" onclick="switchView('files')"><span class="menu-item-left"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6V4h7l2 3h9v13H3z M12 18v-7 M9 14l3-3 3 3"/></svg>Tệp &amp; hoạt động</span></button>
       <button class="menu-item" id="nav-alerts" onclick="switchView('alerts')">
         <span class="menu-item-left">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-          <span>Thông báo &amp; ACK</span>
+          <span>Thông báo</span>
         </span>
         <span class="menu-badge" id="badge-alert-count">0</span>
       </button>
-
+      <div class="nav-label" id="nav-system">Hệ thống</div>
+      <button class="menu-item" id="nav-network" style="display:none" onclick="switchView('network')">
+        <span class="menu-item-left"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg><span>Luồng mạng</span></span>
+      </button>
       <button class="menu-item" id="nav-simulator" onclick="switchView('simulator')">
         <span class="menu-item-left">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
-          <span>Phòng máy Giả lập</span>
+          <span>Máy giả lập</span>
         </span>
         <span class="menu-badge" id="badge-sim-count">5</span>
       </button>
-
-      <div style="margin-top:0.75rem;padding-top:0.75rem;border-top:1px solid hsl(var(--border));font-size:0.74rem;color:hsl(var(--muted-foreground));padding-left:0.5rem;padding-right:0.5rem;">
-        <div style="font-weight:700;color:hsl(var(--foreground));margin-bottom:0.25rem;">Trạng thái Giao thức</div>
-        <div>• UDP Broadcast: <b>:9999</b> (3s/lần)</div>
-        <div>• TCP Binary Frame: <b>:8888</b></div>
-        <div>• Magic Header: <b>0xAA 0x55</b></div>
-        <div>• Fail-safe Unlock: <b>30 giây</b></div>
-      </div>
     </aside>
 
     <!-- CENTER MAIN VIEWPORT -->
     <main style="display:flex;flex-direction:column;gap:1rem;">
-      <!-- Status Filter Bar -->
-      <div class="phongmay-card" style="padding:0.75rem 1rem;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.75rem;">
+      <div class="station-heading">
+        <div><h1 id="station-title">Giám sát máy trạm</h1><p id="station-summary" role="status">Đang kết nối…</p></div>
+              <div class="phongmay-search-wrap">
+        <input
+          type="text"
+          id="search-input"
+          class="phongmay-search-input"
+          placeholder="Tìm tên máy, IP hoặc hệ điều hành…"
+          oninput="onSearchInput(this.value)"
+        />
+      </div>
+
+</div>
+      <div class="station-filters">
         <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
           <button class="btn btn-sm btn-primary" id="filter-ALL" onclick="setStatusFilter('ALL')">Tất cả</button>
-          <button class="btn btn-sm btn-secondary" id="filter-Online" onclick="setStatusFilter('Online')">Đang Online</button>
-          <button class="btn btn-sm btn-secondary" id="filter-Locked" onclick="setStatusFilter('Locked')">Đang Khóa</button>
-          <button class="btn btn-sm btn-secondary" id="filter-Offline" onclick="setStatusFilter('Offline')">Offline</button>
+          <button class="btn btn-sm btn-secondary" id="filter-Online" onclick="setStatusFilter('Online')">Trực tuyến</button>
+          <button class="btn btn-sm btn-secondary" id="filter-Locked" onclick="setStatusFilter('Locked')">Đã khóa</button>
+          <button class="btn btn-sm btn-secondary" id="filter-Offline" onclick="setStatusFilter('Offline')">Ngoại tuyến</button>
         </div>
         <div style="font-size:0.76rem;color:hsl(var(--muted-foreground));">
-          Chọn ảnh máy trạm để xem riêng.
+          <div id="size-control"><label for="tile-size">Cỡ ảnh</label> <input type="range" min="220" max="900" step="20" value="320" id="tile-size" /><button id="auto-size" type="button" class="btn btn-sm" aria-pressed="true">Tự động</button></div>
         </div>
       </div>
 
+      <section id="view-files" style="display:none">
       <section id="classroom-files" class="phongmay-card" hidden style="padding:1rem;">
         <h2>Chuyển tệp lớp học</h2>
         <form id="classroom-file-form">
@@ -195,8 +187,10 @@
         <p id="monitor-empty" style="font-size:0.8rem;color:hsl(var(--muted-foreground));"></p>
       </details>
 
+      </section>
       <!-- VIEW 1: GRID VIEW -->
       <section id="view-grid">
+        <div class="station-empty phongmay-card" hidden id="grid-empty"></div>
         <div class="workstation-grid" id="workstation-grid-container"></div>
       </section>
 
@@ -267,29 +261,68 @@
           </div>
         </div>
       </section>
+
+      <section id="view-network" class="phongmay-card" style="display:none">
+        <div class="net-tools"><h2>Luồng mạng</h2><span id="net-state" role="status"></span>
+          <button class="btn btn-secondary" id="net-pause">Tạm dừng</button>
+          <button class="btn btn-secondary" onclick="triggerUdpScan()">Quét LAN</button>
+        </div>
+        <p>TX · Server gửi &nbsp; / &nbsp; RX · Server nhận &nbsp; / &nbsp; ACK · Phản hồi của Agent</p>
+        <div class="net-tools">
+          <select id="net-mode" aria-label="Loại lưu lượng">
+            <option value="main">Khám phá và điều khiển</option><option value="lock">Khóa, mở khóa và ACK</option>
+            <option value="UDP">UDP</option><option value="TCP">TCP</option><option value="all">Tất cả, gồm cả ảnh</option>
+          </select>
+          <input id="net-search" placeholder="Tìm IP, loại gói, mã lệnh…" aria-label="Tìm trong nhật ký mạng">
+          <span id="net-count"></span>
+        </div>
+        <div class="net-scroll"><table class="classroom-progress-table">
+          <thead><tr><th>Giờ nhận / gửi</th><th>Luồng</th><th>Đầu bên kia</th><th>Loại và mã</th><th>Kích thước</th><th>Diễn giải</th></tr></thead>
+          <tbody id="net-rows"></tbody>
+        </table></div>
+        <p>TCP tính cả 7 byte đầu khung ứng dụng (AA 55 · loại 1 B · độ dài 4 B). UDP chỉ tính dữ liệu ứng dụng. Không tính phần đóng gói TLS, TCP/UDP, IP hay Ethernet.</p>
+        <p>Chọn mã lệnh để ghép TX và ACK. TX chỉ xác nhận Server ghi xong. TX → ACK tính từ lúc ghi xong đến lúc Server kiểm tra phản hồi, gồm cả thời gian xử lý của Agent. UDP chỉ hiển thị DISCOVER và ANNOUNCE hợp lệ. Giữ tối đa 128 dòng mỗi nhóm UDP, TCP điều khiển và TCP nền trong RAM.</p>
+      </section>
+      <section id="view-classroom" style="display:none;" class="classroom-dashboard">
+        <div class="classroom-hero phongmay-card">
+          <div><span class="eyebrow">ĐIỀU PHỐI BUỔI HỌC</span><h2>Lớp học hôm nay</h2><p id="classroom-session-label">Chưa có buổi học đang mở</p></div>
+          <div class="classroom-actions" data-classroom-control>
+            <button class="btn btn-primary" type="button" onclick="classroomOpenLesson()">+ Tạo buổi học</button>
+            <button class="btn btn-secondary" type="button" onclick="classroomCloseLesson()">Đóng buổi học</button>
+            <button class="btn btn-destructive" type="button" onclick="classroomDeleteLesson()">Xóa</button>
+          </div>
+        </div>
+        <div class="classroom-stats" id="classroom-stats"></div>
+        <div class="classroom-grid">
+          <div class="phongmay-card classroom-panel"><div class="panel-heading"><div><h3>Bài tập</h3><p>Chọn bài để xem tiến độ theo máy.</p></div><button class="btn btn-secondary btn-sm" data-classroom-control onclick="classroomOpenAssignment()">+ Thêm bài</button></div><div id="classroom-assignments" class="assignment-list"></div></div>
+          <div class="phongmay-card classroom-panel"><div class="panel-heading"><div><h3>Hàng đợi trợ giúp</h3><p>Ưu tiên các yêu cầu đang chờ.</p></div><span class="queue-count" id="classroom-queue-count">0</span></div><div id="classroom-help-queue"></div></div>
+        </div>
+        <div class="phongmay-card classroom-panel"><div class="panel-heading"><div><h3>Tiến độ từng máy</h3><p id="classroom-progress-caption">Chưa chọn bài tập</p></div><button class="btn btn-secondary btn-sm" onclick="classroomRefresh()">Làm mới</button></div><div id="classroom-tools"></div><div class="progress-table-wrap"><table class="phongmay-table classroom-progress-table"><thead><tr><th>Máy</th><th>Tiến độ</th><th>Nhận bài</th><th>Nộp bài</th><th>Kết nối</th><th>Chẩn đoán</th><th>Thao tác</th></tr></thead><tbody id="classroom-progress-body"></tbody></table></div></div>
+        <details class="phongmay-card classroom-panel older-sessions"><summary>Chọn buổi học khác</summary><div id="classroom-history"></div></details>
+      </section>
     </main>
 
     <!-- RIGHT TELEMETRY & LOG SIDEBAR -->
     <aside class="phongmay-telemetry">
       <div class="phongmay-card" style="padding:1rem;">
         <div style="font-size:0.75rem;font-weight:700;color:hsl(var(--muted-foreground));">
-          THÔNG SỐ MẠNG THỜI GIAN THỰC
+          Hiệu suất phòng máy
         </div>
         <div class="metric-grid">
           <div class="metric-box">
-            <div class="metric-label">Tổng Băng thông</div>
+            <div class="metric-label">Băng thông</div>
             <div class="metric-value" id="metric-bw">0 KB/s</div>
           </div>
           <div class="metric-box">
-            <div class="metric-label">Tổng Khung hình</div>
+            <div class="metric-label">Khung hình</div>
             <div class="metric-value" id="metric-fps">0 FPS</div>
           </div>
           <div class="metric-box">
-            <div class="metric-label">Gói UDP :9999</div>
+            <div class="metric-label">Gói UDP</div>
             <div class="metric-value" id="metric-udp">0</div>
           </div>
           <div class="metric-box">
-            <div class="metric-label">Frame TCP :8888</div>
+            <div class="metric-label">Khung TCP</div>
             <div class="metric-value" id="metric-tcp">0</div>
           </div>
         </div>
@@ -298,7 +331,7 @@
       <div class="phongmay-card" style="padding:1rem;">
         <div style="display:flex;align-items:center;justify-content:space-between;">
           <span style="font-size:0.75rem;font-weight:700;color:hsl(var(--muted-foreground));">
-            NHẬT KÝ GIAO THỨC &amp; ACK
+            Hoạt động gần đây
           </span>
           <span style="font-size:0.7rem;color:hsl(var(--muted-foreground));" id="metric-cmd-count">0 lệnh</span>
         </div>
@@ -557,8 +590,10 @@
   <div class="toast-container" id="toast-container"></div>
 
   <script src="/js/classroom-files.js"></script>
-  <script src="/js/teacher-screen.js"></script>
+  <script src="/js/teacher-screen.js?v=console3"></script>
   <script src="/js/classroom-monitor.js"></script>
-  <script src="/js/phongmay-app.js"></script>
+  <script src="/js/classroom-dashboard.js"></script>
+  <script src="/js/network.js?v=console3"></script>
+  <script src="/js/phongmay-app.js?v=console3"></script>
 </body>
 </html>

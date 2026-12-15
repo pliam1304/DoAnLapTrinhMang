@@ -18,7 +18,7 @@ namespace QuanLyPhongMay.Server.TcpServer;
 /// - Luồng Ghi (SendPacketAsync): Đồng bộ hóa bằng SemaphoreSlim để tránh trộn byte giữa gói Ping và gói lệnh điều khiển.
 /// Vòng đời: mọi nhánh kết thúc (EOF, lỗi, cancel) đều đóng socket, chờ hai vòng lặp dừng rồi mới báo phiên đã đóng.
 /// </summary>
-public sealed class ClientSession : IAsyncDisposable
+public sealed partial class ClientSession : IAsyncDisposable
 {
     private readonly System.Net.Sockets.TcpClient _tcpClient;
     private readonly WorkstationRegistry _registry;
@@ -403,6 +403,22 @@ public sealed class ClientSession : IAsyncDisposable
                 {
                     await PacketFramer.WriteFrameAsync(stream, envelope.Type, envelope.Payload, sendCts.Token)
                         .ConfigureAwait(false);
+                    string detail = "";
+                    string? commandId = null;
+                    if (envelope.Type == PacketType.CmdLockInput)
+                    {
+                        try
+                        {
+                            var cmd = envelope.DeserializeJson<LockInputPayload>();
+                            if (cmd != null)
+                            {
+                                detail = (cmd.Locked ? "Khóa" : "Mở khóa") + $" · lượt {cmd.Attempt + 1}";
+                                commandId = cmd.CommandId;
+                            }
+                        }
+                        catch (System.Text.Json.JsonException) { /* Do not affect a completed write. */ }
+                    }
+                    _telemetry.Network.Tcp("TX", RemoteIp, envelope, detail, commandId);
                 }
                 if (envelope.Type is not (PacketType.PingPong or PacketType.TeacherScreenFrame))
                     _telemetry.Trace("COMMAND", $"TX peer={RemoteIp} type={envelope.Type} bytes={envelope.Payload.Length}; write complete, awaiting ACK if required");
@@ -443,6 +459,9 @@ public sealed class ClientSession : IAsyncDisposable
                 break; // Client đóng kết nối
             }
 
+            if (packet.Type != PacketType.Ack || ClientId is null)
+                _telemetry.Network.Tcp("RX", RemoteIp, packet);
+
             // Cổng handshake: phiên chỉ nhận gói nghiệp vụ sau khi handshake đầu tiên hợp lệ.
             if (ClientId is null)
             {
@@ -471,6 +490,10 @@ public sealed class ClientSession : IAsyncDisposable
                     break;
                 }
 
+                case PacketType.LessonRequest or PacketType.LessonChunk when _supportsLessons && Lessons is not null:
+                    await HandleLessonAsync(packet, ct).ConfigureAwait(false);
+                    break;
+
                 case PacketType.MonitorReport when Journal is not null && packet.Payload.Length <= 8192:
                     if (packet.DeserializeJson<MonitorReport>() is { } report)
                         Journal.Accept(report);
@@ -495,9 +518,16 @@ public sealed class ClientSession : IAsyncDisposable
 
                 case PacketType.Ack:
                 {
-                    var ack = packet.DeserializeJson<AckResponsePayload>();
+                    AckResponsePayload? ack;
+                    try { ack = packet.DeserializeJson<AckResponsePayload>(); }
+                    catch (System.Text.Json.JsonException)
+                    {
+                        _telemetry.Network.Tcp("RX", RemoteIp, packet, "ACK sai định dạng");
+                        throw;
+                    }
                     if (ack is null)
                     {
+                        _telemetry.Network.Tcp("RX", RemoteIp, packet, "ACK rỗng");
                         break;
                     }
 
@@ -505,6 +535,7 @@ public sealed class ClientSession : IAsyncDisposable
                     // Từ chối trước mọi cập nhật registry/telemetry để máy này không đổi trạng thái máy khác.
                     if (!string.Equals(ack.ClientId, ClientId, StringComparison.OrdinalIgnoreCase))
                     {
+                        _telemetry.Network.Tcp("RX", RemoteIp, packet, "Sai máy trạm");
                         _telemetry.AddLog("TCP", $"Từ chối ACK từ {RemoteIp}: ClientId '{ack.ClientId}' không khớp phiên '{ClientId}'");
                         break;
                     }
@@ -518,6 +549,10 @@ public sealed class ClientSession : IAsyncDisposable
                         this,
                         ack,
                         out IReadOnlyList<PendingCommandResult> finalized);
+                    _telemetry.Network.Tcp("RX", RemoteIp, packet,
+                        outcome != PendingAckOutcome.Accepted ? $"Từ chối · {outcome}" :
+                        (ack.Success ? "Agent báo thành công" : "Agent báo lỗi") + $" · lượt {ack.Attempt + 1}",
+                        ack.CommandId is { Length: <= 64 } ? ack.CommandId : null);
                     LogCommandResults(finalized);
                     _telemetry.Trace("ACK", $"RX peer={RemoteIp} attempt={ack.Attempt} accepted={outcome} success={ack.Success}; detail omitted");
                     if (outcome != PendingAckOutcome.Accepted)
@@ -622,6 +657,7 @@ public sealed class ClientSession : IAsyncDisposable
         }
 
         AcceptsClassroomFiles = _tlsOptions is not null && !hs.IsSimulated && hs.SupportsClassroomFiles;
+        _supportsLessons = AcceptsClassroomFiles && hs.SupportsLessons;
         if (_tlsOptions is not null && !hs.IsSimulated && hs.SupportsMonitoring)
             Journal = new MonitorJournal(hs.ClientId);
         ClientId = hs.ClientId;
