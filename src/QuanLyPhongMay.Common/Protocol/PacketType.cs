@@ -37,5 +37,7 @@ public enum PacketType : byte
     MonitorReport = 0x0C,
     LessonRequest = 0x0D,
     LessonView = 0x0E,
-    LessonChunk = 0x0F
+    LessonChunk = 0x0F,
+    FileDelivery = 0x10,
+    FileReceipt = 0x11
 }

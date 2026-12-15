@@ -765,22 +765,29 @@ public sealed class TcpControlServer : BackgroundService
         }
     }
 
-    public async Task<int> BroadcastClassroomFileAsync(PacketEnvelope packet, CancellationToken ct)
+    internal async Task<DeliveryStatus[]> BroadcastClassroomFileAsync(PacketEnvelope file,
+        FileDestination destination, CancellationToken ct)
     {
-        int sent = 0;
-        var targets = _sessions.Values.Where(session => session.AcceptsClassroomFiles);
+        var id = Guid.NewGuid();
+        var packet = FileDelivery.Encode(id, destination, file);
+        var results = new ConcurrentBag<DeliveryStatus>();
+        var targets = _sessions.Values.Where(session => session.AcceptsClassroomFiles).ToArray();
         await Parallel.ForEachAsync(targets, new ParallelOptions
         {
             MaxDegreeOfParallelism = _dispatchConcurrency,
             CancellationToken = ct
         }, async (session, token) =>
         {
-            if (await session.SendPacketAsync(packet, token).ConfigureAwait(false))
-            {
-                Interlocked.Increment(ref sent);
-            }
+            string client = session.ClientId ?? session.RemoteIp;
+            if (session.SupportsFileDestinations)
+                results.Add(await session.DeliverFileAsync(id, packet, token).ConfigureAwait(false));
+            else if (destination != FileDestination.Inbox)
+                results.Add(new(client, "Cần cập nhật Agent để lưu trên Z:"));
+            else if (await session.SendPacketAsync(file, token).ConfigureAwait(false))
+                results.Add(new(client, "Đã gửi · Agent cũ không xác nhận lưu", Legacy: true));
+            else results.Add(new(client, "Gửi thất bại"));
         }).ConfigureAwait(false);
-        return sent;
+        return results.OrderBy(x => x.Client).ToArray();
     }
 
     internal async Task<int> SendTeacherScreenAsync(byte[] jpeg)

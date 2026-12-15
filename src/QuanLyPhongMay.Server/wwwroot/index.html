@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Quản lí phòng máy</title>
   <link rel="icon" href="/favicon.ico" />
-  <link rel="stylesheet" href="/css/phongmay.css?v=console3" />
+  <link rel="stylesheet" href="/css/phongmay.css?v=dest1" />
 </head>
 <body>
   <header class="phongmay-navbar">
@@ -142,10 +142,18 @@
           <label for="classroom-file-input">Tệp gửi tới máy trạm Windows đang kết nối (tối đa 5 MiB)</label>
           <div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.5rem;">
             <input id="classroom-file-input" type="file" required />
+            <label for="file-destination">Lưu trên máy nhận</label>
+            <select id="file-destination" class="form-select">
+              <option value="inbox">Thư mục nhận mặc định</option>
+              <option value="z">Ổ Z:\ (thư mục gốc)</option>
+              <option value="classroom">Thư mục lớp của từng máy trên Z:</option>
+            </select>
             <button class="btn btn-primary" type="submit">Gửi tới cả lớp</button>
           </div>
         </form>
+        <p id="destination-hint"></p>
         <p id="classroom-file-status" role="status"></p>
+        <ul id="delivery-results"></ul>
         <details id="classroom-submissions">
           <summary>Bài nộp từ máy trạm</summary>
           <button id="refresh-classroom-submissions" class="btn btn-sm btn-secondary" type="button">Làm mới</button>
@@ -589,7 +597,7 @@
   <!-- TOAST CONTAINER -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="/js/classroom-files.js"></script>
+  <script src="/js/classroom-files.js?v=dest1"></script>
   <script src="/js/teacher-screen.js?v=console3"></script>
   <script src="/js/classroom-monitor.js"></script>
   <script src="/js/classroom-dashboard.js"></script>

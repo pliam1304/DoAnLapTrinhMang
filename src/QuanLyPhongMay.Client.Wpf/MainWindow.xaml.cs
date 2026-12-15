@@ -186,6 +186,11 @@ public partial class MainWindow : Window
             HandButton.IsEnabled = view?.Id != null;
             if (_agent?.LastAlert is string alert) AlertText.Text = alert;
             RefreshAssignment();
+            var latest = _agent?.LastDeliveryPath;
+            OpenNetworkFile.Visibility = latest?.StartsWith(@"Z:\", StringComparison.OrdinalIgnoreCase) == true
+                ? Visibility.Visible : Visibility.Collapsed;
+            OpenNetworkFile.Content = "Mở vị trí tệp mới trên Z:";
+            OpenNetworkFile.ToolTip = latest;
             if (Directory.Exists(Inbox))
             {
                 var files = new DirectoryInfo(Inbox).EnumerateFiles().Where(f => f.Name.Length > 33 && f.Name[32] == '_')
@@ -269,6 +274,13 @@ public partial class MainWindow : Window
         if (_agent != null && Selected is { } a)
             FooterText.Text = await _agent.RequestPromptAsync(a.Id, CancellationToken.None)
                 ? "Đang tải đề…" : "Không gửi được yêu cầu tải đề.";
+    }
+
+    private void OpenNetworkFile_Click(object sender, RoutedEventArgs e)
+    {
+        if (OpenNetworkFile.ToolTip is not string path || Path.GetDirectoryName(path) is not string folder) return;
+        try { Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true }); }
+        catch (Exception ex) { FooterText.Text = ex.Message; }
     }
 
     private void OpenFolder_Click(object sender, RoutedEventArgs e)

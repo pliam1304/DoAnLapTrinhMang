@@ -14,6 +14,7 @@ public sealed class HandshakePayload
     public int ScreenHeight { get; set; } = 1080;
     public bool IsSimulated { get; set; }
     public bool SupportsTeacherScreen { get; set; }
+    public bool SupportsFileDestinations { get; set; }
     public bool SupportsClassroomFiles { get; set; }
     public bool SupportsLessons { get; set; }
     public bool SupportsMonitoring { get; set; }

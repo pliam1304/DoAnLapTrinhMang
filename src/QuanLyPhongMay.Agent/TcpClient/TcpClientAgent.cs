@@ -498,6 +498,7 @@ public sealed partial class TcpClientAgent
                 IsSimulated = _isSimulated,
                 SupportsTeacherScreen = OperatingSystem.IsWindows() && !_isSimulated,
                 SupportsClassroomFiles = SupportsClassroomFiles,
+                SupportsFileDestinations = SupportsClassroomFiles,
                 SupportsMonitoring = SupportsClassroomFiles,
                 SupportsLessons = SupportsClassroomFiles,
                 TimestampUnixMs = hsTs,
@@ -762,6 +763,23 @@ public sealed partial class TcpClientAgent
         }
     }
 
+    // A slow SMB write must not block pings or control commands on this connection.
+    internal volatile string? LastDeliveryPath;
+    private Task _savingFile = Task.CompletedTask;
+
+    private async Task SaveDeliveryAsync(TcpConnection connection, Guid id, FileDestination destination,
+        string name, ReadOnlyMemory<byte> bytes, CancellationToken ct)
+    {
+        try
+        {
+            var result = await FileReceiver.SaveAsync(destination, name, bytes, ct, path => LastDeliveryPath = path).ConfigureAwait(false);
+            var response = FileDelivery.Receipt(id, result);
+            await TryWriteAsync(connection, response.Type, response.Payload, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) { Console.WriteLine($"[Tệp lớp học] Lỗi nhận tệp: {ex.Message}"); }
+    }
+
     private async Task CommandReceiverLoopAsync(TcpConnection connection, CancellationToken ct)
     {
         var prompt = new LessonTransfer();
@@ -852,6 +870,19 @@ public sealed partial class TcpClientAgent
                         if (packet.DeserializeJson<MonitorCommand>() is { } command)
                             monitoring.Configure(command);
                         break;
+                    case PacketType.FileDelivery when SupportsClassroomFiles:
+                    {
+                        if (!FileDelivery.TryDecode(packet.Payload, out var id, out var destination,
+                                out var fileName, out var bytes)) break;
+                        MarkInboundLiveness(connection, RemoteControlExecutor.CommandDisposition.Applied);
+                        if (_savingFile.IsCompleted)
+                            _savingFile = Task.Run(() => SaveDeliveryAsync(connection, id, destination, fileName, bytes, ct));
+                        else
+                            await TryWriteAsync(connection, PacketType.FileReceipt,
+                                FileDelivery.Receipt(id, FileSaveResult.Busy).Payload, ct).ConfigureAwait(false);
+                        break;
+                    }
+
                     case PacketType.ClassroomFile when SupportsClassroomFiles:
                     {
                         if (!ClassroomFile.TryDecode(packet.Payload, out string name, out var content))

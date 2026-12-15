@@ -499,6 +499,9 @@ public sealed partial class ClientSession : IAsyncDisposable
                         Journal.Accept(report);
                     break;
 
+                case PacketType.FileReceipt when SupportsFileDestinations:
+                    CompleteFileDelivery(packet.Payload);
+                    break;
                 case PacketType.ClassroomFile when AcceptsClassroomFiles:
                 {
                     if (ClassroomFile.TryDecode(packet.Payload, out string name, out var content))
@@ -657,6 +660,7 @@ public sealed partial class ClientSession : IAsyncDisposable
         }
 
         AcceptsClassroomFiles = _tlsOptions is not null && !hs.IsSimulated && hs.SupportsClassroomFiles;
+        SupportsFileDestinations = AcceptsClassroomFiles && hs.SupportsFileDestinations;
         _supportsLessons = AcceptsClassroomFiles && hs.SupportsLessons;
         if (_tlsOptions is not null && !hs.IsSimulated && hs.SupportsMonitoring)
             Journal = new MonitorJournal(hs.ClientId);

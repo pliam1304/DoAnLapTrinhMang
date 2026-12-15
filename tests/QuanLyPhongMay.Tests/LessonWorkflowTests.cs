@@ -133,7 +133,18 @@ public sealed class LessonWorkflowTests : IDisposable
             http.DefaultRequestHeaders.Remove("Cookie");
             http.DefaultRequestHeaders.Add("Cookie", "phongmay_session=" + session.SessionId);
         }
+        async Task<HttpStatusCode> Broadcast(string suffix)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/api/files/broadcast" + suffix);
+            request.Headers.Add("X-Classroom-Filename", "de.txt");
+            request.Content = new ByteArrayContent([42]);
+            request.Content.Headers.ContentType = new("application/octet-stream");
+            using var response = await http.SendAsync(request);
+            return response.StatusCode;
+        }
         Login("CoAdmin");
+        Assert.Equal(HttpStatusCode.OK, await Broadcast("/z"));
+        Assert.Equal(HttpStatusCode.BadRequest, await Broadcast("/other"));
         Assert.Equal(HttpStatusCode.OK, (await http.GetAsync("/api/network-events")).StatusCode);
         (await http.PostAsJsonAsync("create", new { title = "Lab" })).EnsureSuccessStatusCode();
         var lessonId = store.List().Single().Id;
@@ -144,12 +155,15 @@ public sealed class LessonWorkflowTests : IDisposable
         using var zip = new ZipArchive(new MemoryStream(await http.GetByteArrayAsync($"{id}/zip")));
         Assert.Equal("pc_secret.txt", zip.Entries.Single().Name);
         Login("Viewer");
+        Assert.Equal(HttpStatusCode.Forbidden, await Broadcast("/z"));
         Assert.Equal(HttpStatusCode.Forbidden, (await http.GetAsync("/api/network-events")).StatusCode);
         Assert.DoesNotContain("secret.txt", await http.GetStringAsync(""));
         Assert.Equal(HttpStatusCode.Forbidden, (await http.GetAsync($"{id}/file?clientId=pc")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await http.GetAsync($"{id}/zip")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await http.PostAsJsonAsync("delete", new { lessonId })).StatusCode);
         Login("Host");
+        Assert.Equal(HttpStatusCode.OK, await Broadcast(""));
+        Assert.Equal(HttpStatusCode.OK, await Broadcast("/classroom"));
         Assert.Equal(HttpStatusCode.OK, (await http.GetAsync("/api/network-events")).StatusCode);
         Assert.Equal(new byte[] { 42 }, await http.GetByteArrayAsync($"{id}/file?clientId=pc"));
         (await http.PostAsJsonAsync("delete", new { lessonId })).EnsureSuccessStatusCode();
@@ -201,7 +215,7 @@ public sealed class LessonWorkflowTests : IDisposable
             Task Send(PacketEnvelope p) => PacketFramer.WriteFrameAsync(ssl, p.Type, p.Payload, ct);
             Task Request(string action, Guid id) => Send(PacketEnvelope.FromJson(PacketType.LessonRequest, new LessonRequest(action, id)));
             async Task<PacketEnvelope> Read() => (await PacketFramer.ReadPacketAsync(ssl, ct))!;
-            var hs = new HandshakePayload { ClientId = client, Hostname = client, SupportsClassroomFiles = true, SupportsLessons = true };
+            var hs = new HandshakePayload { ClientId = client, Hostname = client, SupportsClassroomFiles = true, SupportsLessons = true, SupportsFileDestinations = count == 1 };
             hs.AuthTag = PacketAuthHelper.ComputeTag(QuanLyPhongMayRuntimeConfig.Current.ClusterKey, client, client, hs.TimestampUnixMs.ToString());
             await Send(PacketEnvelope.FromJson(PacketType.Handshake, hs));
             await Request("raise", lesson);
@@ -213,6 +227,32 @@ public sealed class LessonWorkflowTests : IDisposable
             Assert.True((await Read()).DeserializeJson<LessonView>()!.Assignments.Single().Received);
             if (Interlocked.Increment(ref ready) == count) allReady.SetResult();
             await allReady.Task.WaitAsync(ct);
+            if (count == 1)
+            {
+                var file = ClassroomFile.Encode("test.txt", [42]);
+                var sent = server.BroadcastClassroomFileAsync(file, FileDestination.ZRoot, ct);
+                var incoming = await Read();
+                Assert.Equal(PacketType.FileDelivery, incoming.Type);
+                Assert.True(FileDelivery.TryDecode(incoming.Payload, out var transfer, out var destination, out _, out var bytes));
+                Assert.Equal(FileDestination.ZRoot, destination);
+                Assert.Equal(new byte[] { 42 }, bytes.ToArray());
+                await Send(FileDelivery.Receipt(Guid.NewGuid(), FileSaveResult.Saved));
+                await Send(FileDelivery.Receipt(transfer, FileSaveResult.Denied));
+                var result = Assert.Single(await sent);
+                Assert.False(result.Saved);
+                Assert.Contains("quyền ghi", result.Message);
+                var again = server.BroadcastClassroomFileAsync(file, FileDestination.Classroom, ct);
+                Assert.True(FileDelivery.TryDecode((await Read()).Payload, out transfer, out destination, out _, out _));
+                Assert.Equal(FileDestination.Classroom, destination);
+                await Send(FileDelivery.Receipt(transfer, FileSaveResult.Saved));
+                Assert.True(Assert.Single(await again).Saved);
+            }
+            else if (client == "pc-01")
+            {
+                var skipped = await server.BroadcastClassroomFileAsync(ClassroomFile.Encode("test.txt", [42]), FileDestination.ZRoot, ct);
+                Assert.NotEmpty(skipped);
+                Assert.All(skipped, status => Assert.Contains("cập nhật", status.Message));
+            }
             var receipt = Guid.NewGuid();
             foreach (var frame in LessonChunk.Encode(aid, receipt, "answer.txt", new byte[70000])) await Send(frame);
             Assert.Equal(receipt, (await Read()).DeserializeJson<LessonView>()!.Assignments.Single().Receipt);

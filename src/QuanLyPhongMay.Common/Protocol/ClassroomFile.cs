@@ -6,7 +6,7 @@ namespace QuanLyPhongMay.Common.Protocol;
 public static class ClassroomFile
 {
     public const int MaxBytes = 5 * 1024 * 1024;
-    private const int MaxNameBytes = 180;
+    internal const int MaxNameBytes = 180;
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     public static bool IsSafeName(string? name) => IsSafeName(name, MaxNameBytes);

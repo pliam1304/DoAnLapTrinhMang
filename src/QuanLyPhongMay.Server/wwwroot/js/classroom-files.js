@@ -1,8 +1,22 @@
+const fileDestination = document.getElementById('file-destination');
+const deliveryResults = document.getElementById('delivery-results');
+function showDestination() {
+  document.getElementById('destination-hint').textContent = {
+    inbox: 'Windows · %LOCALAPPDATA%\\QuanLyPhongMay\\ReceivedFiles',
+    z: 'Mỗi máy lưu một bản ở Z:\\. Nếu cả lớp dùng chung một ổ, mọi máy có thể thấy nhiều bản.',
+    classroom: 'Dùng thư mục mạng đã cấu hình trên Agent, ví dụ Z:\\host-pc01. Thư mục phải tồn tại và cho phép ghi.'
+  }[fileDestination.value];
+}
+fileDestination.onchange = showDestination;
+showDestination();
+
 function setFileTransferAccess(canControl) {
   const panel = document.getElementById('classroom-files');
   panel.hidden = !canControl;
   if (!canControl) {
     document.getElementById('classroom-file-form').reset();
+    deliveryResults.replaceChildren();
+    showDestination();
     document.getElementById('classroom-file-status').textContent = '';
     document.getElementById('classroom-submissions').open = false;
     document.getElementById('classroom-submission-list').replaceChildren();
@@ -21,9 +35,14 @@ document.getElementById('classroom-file-form').addEventListener('submit', async 
   }
 
   button.disabled = true;
-  status.textContent = 'Đang gửi tệp…';
+  const destination = fileDestination.value;
+  const label = fileDestination.selectedOptions[0].textContent;
+  const input = document.getElementById('classroom-file-input');
+  input.disabled = fileDestination.disabled = true;
+  deliveryResults.replaceChildren();
+  status.textContent = 'Đang gửi và chờ máy trạm xác nhận lưu…';
   try {
-    const response = await fetch('/api/files/broadcast', {
+    const response = await fetch('/api/files/broadcast' + (destination === 'inbox' ? '' : '/' + destination), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/octet-stream',
@@ -31,15 +50,23 @@ document.getElementById('classroom-file-form').addEventListener('submit', async 
       },
       body: file
     });
-    const data = await response.json();
-    status.textContent = data.message || 'Không thể gửi tệp.';
-    if (response.ok && data.sent > 0) {
-      form.reset();
+    if (response.status === 404 || response.status === 405) {
+      status.textContent = 'Cần khởi động lại Server phiên bản mới để chọn nơi lưu.';
+      return;
     }
+    const data = await response.json();
+    if (document.getElementById('classroom-files').hidden) return;
+    status.textContent = file.name + ' → ' + label + ' · ' + (data.message || 'Không thể gửi tệp.');
+    for (const result of data.results || []) {
+      const row = document.createElement('li');
+      row.textContent = result.client + ' · ' + result.message;
+      deliveryResults.append(row);
+    }
+    if (response.ok && data.sent > 0 && (!data.results || data.sent === data.results.length)) input.value = '';
   } catch {
     status.textContent = 'Không thể gửi tệp.';
   } finally {
-    button.disabled = false;
+    input.disabled = fileDestination.disabled = button.disabled = false;
   }
 });
 

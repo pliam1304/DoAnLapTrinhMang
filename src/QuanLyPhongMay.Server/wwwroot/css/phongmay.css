@@ -773,3 +773,8 @@ html:not(.dark) .net-scroll .ERR { color:#b73919; }
   .phongmay-brand { font-size:.95rem; }
   .station-filters .btn { padding:.38rem .48rem; }
 }
+#classroom-file-form > div { align-items:center; }
+#classroom-file-form label, #destination-hint, #delivery-results { font-size:.83rem; }
+#file-destination { width:auto; max-width:100%; padding:.55rem; background:hsl(var(--card)); color:inherit; border:1px solid hsl(var(--border)); border-radius:.5rem; }
+#destination-hint { color:hsl(var(--muted-foreground)); margin:.75rem 0; }
+#delivery-results { padding-left:1.1rem; line-height:1.7; overflow-wrap:anywhere; }

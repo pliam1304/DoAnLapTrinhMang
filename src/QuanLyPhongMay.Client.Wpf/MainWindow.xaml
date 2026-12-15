@@ -70,7 +70,8 @@
        <StackPanel>
         <TextBlock Text="Tệp đã nhận" FontSize="17" FontWeight="SemiBold"/>
         <ListBox x:Name="Received" AutomationProperties.Name="Tệp đã nhận gần đây" Background="Transparent" Foreground="White" BorderThickness="0" Margin="0,10" MaxHeight="112"/>
-        <Button Content="Mở thư mục" Click="OpenFolder_Click"/>
+        <Button Content="Mở thư mục mặc định" Click="OpenFolder_Click"/>
+        <Button x:Name="OpenNetworkFile" Visibility="Collapsed" Click="OpenNetworkFile_Click" />
        </StackPanel>
       </Border>
       <TextBlock x:Name="AlertText" TextWrapping="Wrap" Foreground="#FCC778"/>

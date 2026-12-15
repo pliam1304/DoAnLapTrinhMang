@@ -18,6 +18,7 @@ internal static class ClassroomFileEndpoints
                 : ValueTask.FromResult<object?>(Results.StatusCode(StatusCodes.Status403Forbidden)));
 
         files.MapPost("/broadcast", BroadcastAsync);
+        files.MapPost("/broadcast/{destination}", BroadcastAsync);
         files.MapGet("/submissions", (HttpContext ctx) =>
         {
             ctx.Response.Headers.CacheControl = "no-store";
@@ -47,6 +48,15 @@ internal static class ClassroomFileEndpoints
             return Results.BadRequest(new { message = "Yêu cầu gửi tệp không hợp lệ." });
         }
 
+        FileDestination? destination = (ctx.Request.RouteValues["destination"] as string) switch
+        {
+            null or "inbox" => FileDestination.Inbox,
+            "z" => FileDestination.ZRoot,
+            "classroom" => FileDestination.Classroom,
+            _ => null
+        };
+        if (destination is null) return Results.BadRequest(new { message = "Nơi lưu không hợp lệ." });
+
         string name = Uri.UnescapeDataString(names.ToString());
         if (!ClassroomFile.IsSafeName(name))
         {
@@ -74,11 +84,13 @@ internal static class ClassroomFileEndpoints
 
             byte[] data = new byte[size];
             await ctx.Request.Body.ReadExactlyAsync(data, ctx.RequestAborted);
-            int sent = await server.BroadcastClassroomFileAsync(ClassroomFile.Encode(name, data), ctx.RequestAborted);
-            string message = sent > 0
-                ? $"Đã truyền tệp tới {sent} kết nối máy trạm."
-                : "Chưa truyền được tệp tới máy trạm Windows nào.";
-            return Results.Ok(new { sent, message });
+            var results = await server.BroadcastClassroomFileAsync(ClassroomFile.Encode(name, data),
+                destination.Value, ctx.RequestAborted);
+            int saved = results.Count(x => x.Saved);
+            int sent = saved + results.Count(x => x.Legacy);
+            string message = results.Length == 0 ? "Chưa có máy Windows hỗ trợ nhận tệp."
+                : $"{saved}/{results.Length} máy xác nhận đã lưu.";
+            return Results.Ok(new { sent, saved, message, results });
         }
         catch (EndOfStreamException)
         {
