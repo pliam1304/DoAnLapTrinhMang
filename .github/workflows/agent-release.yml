@@ -1,0 +1,42 @@
+name: Agent release
+on:
+  push:
+    tags: ['agent-v*']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - run: dotnet test tests/QuanLyPhongMay.Tests -c Release
+      - run: |
+          ./scripts/package-agent.sh
+          cp scripts/install-agent.ps1 out/
+          cd out
+          sha256sum Agent-Windows.zip install-agent.ps1 > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent
+          path: out/*
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent
+      - run: |
+          sha256sum -c SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "$GITHUB_REF_NAME" --notes "Windows Agent. Requires .NET 8 runtime and separately provisioned classroom certificates." Agent-Windows.zip install-agent.ps1 SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
