@@ -70,7 +70,7 @@ CI ở `.github/workflows/ci.yml` chạy restore, Release build và test. Test l
 Cấp riêng bộ chứng chỉ và khóa như hướng dẫn bên trên. Trong PowerShell, sửa IP rồi chạy một dòng sau. Máy sẽ chia sẻ màn hình và cho phép giáo viên điều khiển trong phiên Agent.
 
 ```powershell
-$p="$env:TEMP\install-agent.ps1"; Invoke-WebRequest -UseBasicParsing https://github.com/pliam1304/DoAnLapTrinhMang/releases/latest/download/install-agent.ps1 -OutFile $p; if ((Get-FileHash $p).Hash -eq '6b055979c51d4e9598ed27f9f7f5b231927478bcd355afd055f1f2ba1bcf1d84') { & $p -ServerIp 172.16.1.67 } else { throw 'Check installer hash' }
+$p="$env:TEMP\install-agent.ps1"; curl.exe -fsSL https://github.com/pliam1304/DoAnLapTrinhMang/releases/latest/download/install-agent.ps1 -o $p; if ($LASTEXITCODE -eq 0 -and (Get-FileHash $p).Hash -eq '6b055979c51d4e9598ed27f9f7f5b231927478bcd355afd055f1f2ba1bcf1d84') { powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $p -ServerIp 172.16.1.67 } else { throw 'Check installer hash' }
 ```
 
 Dùng phiên PowerShell cho phép chạy script nội bộ. Nếu thiếu .NET Runtime 8, script gọi WinGet. Thêm `-InstallOnly` sau IP để chỉ cài. Chạy lại Agent bằng `& "$env:LOCALAPPDATA\PhongMay\Agent\lan-agent-windows.ps1" -ServerIp 172.16.1.67`.
